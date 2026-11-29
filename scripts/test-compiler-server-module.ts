@@ -4490,10 +4490,11 @@ function importLineOrigin(generatedPath: string, token: string):
     column: before.at(-1)?.length ?? 0,
     bias: SourceMapConsumer.GREATEST_LOWER_BOUND
   });
-  const marker = `${path.sep}src${path.sep}`;
-  const source = original.source === null ? null
-    : original.source.includes(marker) ? original.source.slice(original.source.lastIndexOf(marker) + marker.length)
-    : original.source;
+  const normalized = original.source === null ? null : original.source.replace(/\\/g, "/");
+  const marker = "/src/";
+  const source = normalized === null ? null
+    : normalized.includes(marker) ? normalized.slice(normalized.lastIndexOf(marker) + marker.length)
+    : normalized;
   return { source, line: original.line, column: original.column };
 }
 

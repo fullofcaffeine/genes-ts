@@ -455,7 +455,8 @@ class Imports {
    * Everything about a holder comes from two facts only: the import and the
    * module whose typing makes it (the definer). Its name is a digest of
    * both. Its position, which the import line of the source map names, is
-   * the start of the definer's file (line 1, column 1), not the call site.
+   * the start of the definer's file (line 1, column 0 in the source map), not
+   * the call site.
    *
    * Why the name includes the definer (genes-f8vc.14.43): when two modules
    * share one holder, Haxe makes it while it types whichever module comes

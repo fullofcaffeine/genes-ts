@@ -430,13 +430,16 @@ owns resolution.
   imports).
 - For dotted exports (e.g. `"Dropdown.Menu"`), prefer using the helper from a
   local scope (it handles local aliasing correctly).
-- Each Haxe module gets its own hidden extern for each import: the name of
-  the extern includes the module that calls the helper. In the source map,
-  the import line points at line 1 of that module's file, not at a call.
-  So the map does not depend on the order in which Haxe types modules or
-  functions, and a warm compilation server writes the same maps as a cold
-  build. When a module holds the same import twice (its own call and an
-  inline function of another module), Genes prints one import line.
+- Each Haxe module gets its own hidden extern for each import that binds a
+  name (`defaultImport`, `namedImport`, `namespaceImport`, and helpers such
+  as `CssModule.imported`): the name of the extern includes the module that
+  calls the helper. In the source map, the import line points at line 1,
+  column 0 of that module's file, not at a call, so the map does not depend
+  on the order in which Haxe types modules or functions, and a warm
+  compilation server writes the same maps as a cold build.
+  `Imports.sideEffect` makes no holder; its line maps to the call. When a
+  module holds the same import twice (its own call and an inline function of
+  another module), Genes prints one import line.
 
 ---
 
