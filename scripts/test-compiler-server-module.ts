@@ -3994,6 +3994,85 @@ function displacedHolderGroup(): Group {
   };
 }
 
+/**
+ * Multi-entry files calling a cached project macro without an `import` line
+ * (review of genes-ts #274, round 4, on 98291deb). Skipping every block of a
+ * file that appears more than once in Haxe's dependency list is conservative
+ * for `edges` (`module-may-leave`), because a missing edge can only refuse a
+ * preview, but `macroModules` feeds `opaque-macro` refusals: dropping it lets
+ * a structural edit call a project macro that depends on `--main` and publish
+ * a stale preview.
+ *
+ * Three paths are covered on one server, each calling a macro whose output
+ * reads `Compiler.getConfiguration().mainClass` (`'Main'` in a full build,
+ * `'no-main'` in a module request):
+ *
+ * - `mr.reach.ViaBoth` (`entries == 2`, sorts after `genes.ts.imports.*`) adds
+ *   a qualified call to `mr.reach.MacroLib.makeText()`;
+ * - `a.reach.ViaBoth` (`entries == 2`, sorts before `genes.ts.imports.*`) adds
+ *   the same call, proving multi-block merging does not let the holder block
+ *   overwrite the caller block's `macroModules`;
+ * - `mr.reach.PlainCaller` (`entries == 1`) adds a qualified call to
+ *   `mr.reach.MultiMacroLib.makeText()`, where the macro module itself has
+ *   `entries == 2`.
+ *
+ * On 98291deb all three rows published `STALE` previews (`'no-main'` instead
+ * of `'Main'`); now each is refused with `opaque-macro`.
+ */
+function multiEntryOpaqueMacroGroup(): Group {
+  const macroBody = "  public static macro function makeText(): haxe.macro.Expr {\n"
+    + "    final main = haxe.macro.Compiler.getConfiguration().mainClass;\n"
+    + "    final text = main == null ? 'no-main' : main.name;\n"
+    + "    return macro $v{text};\n  }\n";
+  const viaBoth = (pack: string, fn: string): string => `package ${pack};\n\nclass ViaBoth {\n`
+    + "  public static function text(): String {\n"
+    + `    final call: (String, String) -> String = genes.ts.Imports.namedImport('node:path', '${fn}');\n`
+    + "    return 'both ' + call('a', 'b');\n  }\n}\n";
+  return {
+    name: "probe8b-multi-entry-opaque-macro",
+    dce: "std",
+    files: {
+      "mr/Main.hx": mainWith([
+        "trace(mr.reach.MacroLib.helper());",
+        "trace(mr.reach.MultiMacroLib.helper());",
+        "trace(mr.reach.ViaBoth.text());",
+        "trace(a.reach.ViaBoth.text());",
+        "trace(mr.reach.PlainCaller.text());"
+      ]),
+      "mr/reach/MacroLib.hx": "package mr.reach;\n\nclass MacroLib {\n"
+        + "  public static function helper(): String {\n    return 'helper';\n  }\n\n"
+        + macroBody + "}\n",
+      "mr/reach/MultiMacroLib.hx": "package mr.reach;\n\nclass MultiMacroLib {\n"
+        + "  public static function helper(): String {\n"
+        + "    final call: (String, String) -> String = genes.ts.Imports.namedImport('node:path', 'relative');\n"
+        + "    return 'multi ' + call('a', 'b');\n  }\n\n"
+        + macroBody + "}\n",
+      "mr/reach/ViaBoth.hx": viaBoth("mr.reach", "join"),
+      "a/reach/ViaBoth.hx": viaBoth("a.reach", "resolve"),
+      "mr/reach/PlainCaller.hx": "package mr.reach;\n\nclass PlainCaller {\n"
+        + "  public static function text(): String {\n"
+        + "    return 'plain ' + mr.Button.render();\n  }\n}\n"
+    },
+    steps: [
+      { id: "probe8b: multi-entry caller (mr.reach.ViaBoth) adds qualified call to cached project macro (opaque-macro)",
+        apply: () => editSource("mr/reach/ViaBoth.hx", "return 'both ' + call('a', 'b');",
+          "return 'both ' + call('a', 'b') + ' ' + mr.reach.MacroLib.makeText();"),
+        module: "mr.reach.ViaBoth", expect: "opaque-macro",
+        check: reasonNames("mr.reach.MacroLib") },
+      { id: "probe8b: multi-entry caller sorting before holder (a.reach.ViaBoth) adds qualified call to cached project macro (opaque-macro)",
+        apply: () => editSource("a/reach/ViaBoth.hx", "return 'both ' + call('a', 'b');",
+          "return 'both ' + call('a', 'b') + ' ' + mr.reach.MacroLib.makeText();"),
+        module: "a.reach.ViaBoth", expect: "opaque-macro",
+        check: reasonNames("mr.reach.MacroLib") },
+      { id: "probe8b: single-entry caller adds qualified call to multi-entry cached project macro (opaque-macro)",
+        apply: () => editSource("mr/reach/PlainCaller.hx", "return 'plain ' + mr.Button.render();",
+          "return 'plain ' + mr.Button.render() + ' ' + mr.reach.MultiMacroLib.makeText();"),
+        module: "mr.reach.PlainCaller", expect: "opaque-macro",
+        check: reasonNames("mr.reach.MultiMacroLib") }
+    ]
+  };
+}
+
 const groups: ReadonlyArray<Group> = [
   { name: "base", steps: baseSteps },
   ...chainGroups(),
@@ -4004,6 +4083,7 @@ const groups: ReadonlyArray<Group> = [
   ...importHolderGroups(),
   explicitModuleDependencyGroup(),
   displacedHolderGroup(),
+  multiEntryOpaqueMacroGroup(),
   ...privateAccessGroups(),
   {
     // M1: an enum kept only through the parameter type of a private function.

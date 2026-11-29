@@ -1125,15 +1125,18 @@ reference is refused before the `module-may-leave` check, by
 `public-shape-changed` for a public signature, or by `walkTargetFailure`
 (`walk-target-removed`) for a private signature or a body.
 
-No block of a file that is an entry of Haxe's list more than once counts:
-such a file also holds a type that a macro defined (`Context.defineType`
-takes the file of the module being typed, or of the module that its
-`moduleDependency` names), and Genes cannot yet tell whose block is whose.
-Two merges were tried in the review of #274 and each gave a stale preview,
-so until genes-f8vc.14.41 (record the module that made each
-`genes.ts.Imports` holder) a module with a holder or any other
+For `edges` (`module-may-leave`), no block of a file that is an entry of
+Haxe's list more than once counts: such a file also holds a type that a macro
+defined (`Context.defineType` takes the file of the module being typed, or of
+the module that its `moduleDependency` names), and Genes cannot yet tell
+whose block is whose. Two merges were tried in the review of #274 and each
+gave a stale preview, so until genes-f8vc.14.41 (record the module that made
+each `genes.ts.Imports` holder) a module with a holder or any other
 macro-defined type in its file carries no edge from Haxe's list, and
-previews refuse more often. The rows:
+previews refuse more often. `macroModules` works in the opposite direction
+(`opaque-macro` refusals), so `HaxeDependencies.collect` always merges every
+block of a file into `macroModules` and keeps every listed dependency with a
+macro function regardless of caller or callee entry count. The rows:
 
 - `probe5-inline-and-import-holder` and
   `probe5-inline-and-import-holder-a-package`: `<pack>.ViaBoth` calls the
@@ -1165,7 +1168,18 @@ previews refuse more often. The rows:
   which merged a file's blocks when every other module positioned there was
   a holder, gave the companion's lines to `Owner`: the second row was
   `STALE mr/reach/Hidden.ts` there and on da5b15e7, and is
-  `module-may-leave` now (also on def4b46f).
+  `module-may-leave` now (also on def4b46f);
+- `probe8b-multi-entry-opaque-macro` (review of #274, round 4, on 98291deb):
+  a multi-entry caller (`mr.reach.ViaBoth` sorting after `genes.ts.imports.*`,
+  and `a.reach.ViaBoth` sorting before it) adds a qualified call without an
+  `import` line to a cached runtime+macro module (`mr.reach.MacroLib.makeText()`),
+  and a single-entry caller (`mr.reach.PlainCaller`) adds a qualified call to
+  a multi-entry cached runtime+macro module (`mr.reach.MultiMacroLib.makeText()`),
+  where `makeText()` reads `Compiler.getConfiguration().mainClass`. On
+  98291deb skipping repeated entries dropped `macroModules` too, so all three
+  rows published `STALE` previews; now `macroModules` merges every block of a
+  file regardless of caller or callee entry count, and all three rows are
+  refused with `opaque-macro`.
 
 `yarn test` checks the reader of Haxe's list, also its Windows form
 (`tests/haxedependencies/HaxeDependenciesProbe.hx`).
