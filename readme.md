@@ -474,6 +474,58 @@ a split module must import it from `X.fields` (after `import "./X.js"`). See
 `tests/react-refresh-modules/README.md` for the rules, the evidence and the
 limits.
 
+### Module previews in a development session
+
+A development session can ask Genes to print only the edited module (a
+module request) and publish it only when it equals a full build. The module
+request leaves out the roots of the program, so it may leave out only the
+roots that Genes reads from the full request: `--main`, class-name arguments
+and `--macro include(...)` lines with literal arguments. Every other macro
+that adds modules to the program must stay in the module request. See
+`genes.incremental.ProgramRoots` and `tooling/README.md`.
+
+Under `-dce std` a preview is refused when a full build may drop a module's
+file (`module-may-leave`). To know which modules stay, Genes also reads
+Haxe's own list of the modules that each module loads, because the typed
+code no longer names the class of an inline function, an inline constant or
+a macro that it calls. Haxe writes these lists when `-D dump-dependencies`
+is set, and Genes sets it in the requests that need them. The development
+session gives `-D dump-path=<request folder>/haxe-dependencies`, so Haxe
+writes both lists, the program's and its macro context's, into that folder,
+and Genes deletes nothing there. A hand-run request without that define gets
+a `dump-path` beside the request descriptor for the program's list, and the
+macro context's list goes to `dump/macro` of the working folder (Haxe copies
+the defines into its macro context before Genes runs); Genes deletes those
+two files after it reads them and leaves the folders. See
+`genes.incremental.HaxeDependencies`.
+
+Genes reads the Haxe arguments with the Haxe 4.3.7 option table
+(`genes.incremental.HaxeArguments`), so `--macro=x` counts the same as
+`--macro x`. An init macro given before `--macro genes.Generator.use()` can
+make Haxe type a module from old text, so after a file change Genes refuses
+the first request once, and the client sends it again. Give
+`--macro genes.Generator.use()` first to avoid this extra request. An
+argument that Genes cannot read counts as such an init macro.
+
+A module request also compares what the plans of other modules read. With
+React Fast Refresh, the edited component asks whether each imported
+component module is split, and Genes builds the plan of that module to
+answer. The facts that this plan reads (for example the field types of a
+private typedef of the import) belong to the imported module, and each one
+must equal the answer of the last full request. A typedef of the edited
+module that writes facts at fields of another file, such as
+`{ > Base.BaseProps, ... }`, must write the same facts as in the full
+request (`foreign-facts-changed` otherwise): another module prints those
+fields, and a preview prints only the edited module. For the same reason
+the fields of other files that its typedefs copy must stay the same, also
+without a fact (`foreign-fields-changed`): a module that extends such a
+typedef writes its facts there.
+
+A typedef that copies the fields of a generic typedef (`typedef Writer =
+{> Frame<Tone>, w: Int}`) no longer changes how that typedef prints: the
+generic declaration prints with its own type parameters (`value: T`), and
+the copy prints its own field types (genes-f8vc.14.31).
+
 ## Async/await sugar (optional)
 
 genes-ts includes an `@:async` + `await(...)` macro that emits native

@@ -268,8 +268,9 @@ structure `inc.Env.Envelope` and so writes the signature fact of its field
 (both directions), a macro of another module and an after-typing macro
 (`inc.MetaMacro`, `inc.MarkMacro`) that add `@:ts.returnType` to a field of
 `inc.MetaTarget`, which Haxe does not type again, and a value of the enum
-abstract `inc.Color` that `inc.Env` spells through a fact that
-`inc.ColorFacts` writes (only rule 7, the witness, makes `inc.Env` dirty), private types
+abstract `inc.Color` that the copy in `inc.ColorFacts` spells (`inc.ColorFacts`
+must be dirty; before genes-f8vc.14.31 the generic `inc.Env.Bag` spelled the
+values too, and only rule 7, the witness, made `inc.Env` dirty), private types
 with one name, enum abstract values, new, edited, deleted and renamed
 declarations, type errors, a generation diagnostic, a failure in
 `onGenerate` and one after the commit (`inc.FailMacro` and flag files), a
@@ -877,7 +878,11 @@ Round 3 of Fable on 58bff340 added three groups:
   calls that only record a define, metadata or a class path
   (`--macro mr.Spy.install()`) makes every private field count, because it
   can change code without leaving metadata. This one does nothing, so the
-  row previewed on 58bff340; it guards the rule.
+  row previewed on 58bff340; it guards the rule;
+- `std-private-init-macro-inline` (genes-f8vc.14.22): the same macro
+  written as one argument, `--macro=mr.Spy.install()`. On d1f7735f Genes
+  did not see it, and the private method previewed; now the module request
+  is refused (`public-shape-changed`) with the same reason.
 
 Each refused row's `check` names the module and the reason of the refusal.
 `std-private-access` also has a private static extension that takes a call
@@ -901,6 +906,452 @@ which keeps the strict rule (`signature-changed`). On Genes before the rule
 (`GENES_TEST_SOURCE`), every preview row of `std-structural` gets
 `signature-changed` or `uses-changed`, and so does every row with a new
 code except `public-shape-changed` and the two `other-modules-typed` rows.
+
+The `anon-` groups (genes-f8vc.14.27) are React Fast Refresh programs
+shaped like the Caffeine components that a module request refused on
+2026-11-25 (`-D genes.react_refresh_modules`, with Genes' `InlineMarkup`
+and `ReactDiagnosticsMacro`, as in Caffeine). When the edited component
+prints an import of a component module, it asks whether Genes splits that
+module. A module request builds the dependency plan of the import late to
+answer, and the plan reads the anonymous-field facts (`anonTs`,
+`anonSource`) of the fields of its typedefs. Before the fix those answers
+were recorded for the edited module, whose stored entry never asked them,
+so the request was refused (`answers-changed`). Now
+`IncrementalShadow.planOf` records them for the module whose plan reads
+them, and `ModuleRequest.planFactAnswers` requires that each one equals the
+answer of the stored full request:
+
+- `anon-private-typedef`: `mr.Creation` renders `mr.Timeline`, whose
+  private typedef `SampleClip` has the field `scene: Int`. On ad63a932 the
+  first literal edit of `mr.Creation` gave `answers-changed`. With only the
+  report change, the reason lists three differences, each "full request:
+  not asked": `anonTs mr/Timeline.hx:72:89` (`scene`), `:90:107` (`start`)
+  and `:134:154` (`selected` of `TimelineProps`). Now it previews, equal to
+  cold. The second edit
+  and an edit of `mr.Timeline` preview on both. The second edit previewed
+  on ad63a932 too, because its full request takes the stored walk steps
+  of `mr.Timeline` and so built that plan during the print of
+  `mr.Creation`. For the same reason the entry that a preview stored
+  differed from the entry of the next full request before `planOf` held in
+  every request;
+- `anon-transitive`: `mr.Idea` renders `mr.Draft`, whose class reads
+  `result.history` of the typedef `HistTransition` of `mr.Hist`; `mr.Idea`
+  names nothing of `mr.Hist`. On ad63a932: `answers-changed`. With only the
+  report change, the reason lists the three differences: `anonTs
+  mr/Draft.hx:506:525`, `mr/Hist.hx:91:111` (`history`) and
+  `mr/Hist.hx:114:134` (`label`), each "full request: not asked". Now it
+  previews, equal to cold.
+
+The plan check can only refuse. The edited module's own files depend on
+the plan of an import through its own `refreshSplit` and `cycle` answers,
+which are compared with the stored ones. The files of other modules are
+guarded by `foreign-facts-changed`: a typedef of the edited module that
+copies the fields of a typedef of another file (`{> Frame<Tone>, ...}`)
+writes facts at those fields, which that file prints. Two groups from the
+review of genes-ts #273 (row of Fable) check it, both under `-dce std`:
+
+- `anon-foreign-facts`: `mr.Card` has `private typedef Unused = {>
+  Frame<Tone>, extra: Int}`. Two literal edits preview. Then `Unused`
+  extends `Frame2<Tone>`, and then declares `{value: Tone, extra: Int}`
+  itself. Each keeps the flattened field list, so the signature stays, and
+  each is refused (`foreign-facts-changed`; `answers-changed` on ad63a932);
+- `anon-foreign-facts-stale`, the red row: `mr.Card` has `First = {>
+  Frame<Tone>, extra: Int}` and `Second = {> Frame2<Tone>, other: Int}`,
+  and no other use of `Frame`. When `First` extends `Frame2<Tone>`, a full
+  build prints `mr/Frame.ts` again. On ad63a932 the module request
+  previewed `mr.Card` alone (`--observe`: `STALE mr/Frame.ts
+  mr/Frame.ts.map`); now it is refused (`foreign-facts-changed`). The field
+  types that cold prints in `mr/Frame.ts` are the older defect
+  genes-f8vc.14.31 (a typedef that extends a generic typedef of another
+  module changes how that typedef prints); the row compares preview, full
+  request and cold only with each other.
+
+`anon-generic-importer` (review round 2 of #273): the edited `mr.Card`
+has `typedef First<X> = {> Frame<X>, extra: Int}`, which writes no fact,
+and `mr.User`, outside the module request, has `typedef Use = {>
+First<Tone>, more: Int}`, so it writes the fact at `Frame.value`. A literal
+edit of `mr.Card` is refused (`answers-changed`: `mr.Card` prints `First`,
+whose fact only `mr.User` writes). Then `First` extends `Frame2<X>`: the
+signature and the visible shape stay, and a full build types `mr.User`
+again, which writes at `Frame2.value`. On ad63a932 and on 5fd3552e the
+module request previewed (`STALE mr/Card.ts mr/Card.ts.map mr/Frame.ts
+mr/Frame.ts.map mr/User.ts.map`); now it is refused
+(`foreign-fields-changed`): the fields of other files that the module's
+typedefs hold, with or without a fact, must be the stored ones
+(`ModuleRecord.foreignFields`, read from the typed typedefs, so a request
+whose facts came from kept buckets reads the same list).
+
+An equal plan answer is a full build's answer when the same typedef
+captures write each field in the same order. The modules of the request
+are the stored ones. An importer outside the request is typed again; its
+types are the same because the visible public shape of the edited module
+is equal, but a capture writes at field positions, which the shape does
+not hold. It writes at fields of its own typedefs, of unchanged modules and
+of the edited module's typedefs that it extends: fields of the edited
+module's own file, which the module's own questions compare in source
+order, or fields of other files that its typedefs hold, which must be the
+stored ones (`foreign-fields-changed`). The edited module writes the same
+foreign facts (`foreign-facts-changed`). The order of the captures follows
+Haxe's declaration list, which a module request does not prove.
+
+An `answers-changed` reason now lists every difference (at most 40), each
+with the stored answer or "not asked".
+
+Copied fields have their own facts (genes-f8vc.14.31). The three stale
+shapes above have one root cause: a field that a typedef copies from a
+generic typedef (`{> Frame<Tone>, ...}`) kept the position of its
+declaration, and its facts took the key of that declaration. So cold
+printed `typedef Frame<T> = {value: "cold" | "warm"}`, and with two copies
+the bytes depended on the order of the modules. Now
+`SignatureCache.captureAnonFieldTypes` keys the facts of a copied field as
+`<position>@<typedef>` (`copyKey`), and the printer and the dependency plan
+of a typedef body, and a field access whose receiver has a typedef type,
+first take the copy's fact, then the declaration's
+(`readingTypedefBody`). A generic typedef then prints `value: T` in every
+build. The groups:
+
+- `anon-own-file-origin` (round 3 of the review of #273, row of Fable):
+  `mr.Card` has `S<X> = {value: X, a: Int}`, `S2<X>`, `First<X> = {> S<X>,
+  extra: Int}`, `Writer = {> S<Tone>, w: Int}` and a private `Second<X> = {>
+  Frame2<X>, other: Int}`; `mr.User` has `Use = {> First<Tone>, more:
+  Int}`. A literal edit previews. Then `First` extends `S2<X>`: on ad63a932
+  and on 906e4b35 the module request previewed (`STALE mr/Card.ts
+  mr/Card.ts.map mr/User.ts.map`), because `Writer`'s write at `S.value`
+  hid the missing write of `mr.User`. With the copy keys `mr/Card.ts` equals
+  cold, but cold still changes `mr/User.ts.map`: `mr.User` prints the
+  copied field `First.value` with its position, which is now the one of
+  `S2.value`. So the imported positions of a module (`importedPositions`,
+  `position-changed`) now also hold the position of each field that its
+  typedef bodies hold from its own files, by typedef and field path. A
+  literal edit after it previews;
+- `anon-copy-order-ab` and `anon-copy-order-ba`: `mr.ExtA` and `mr.ExtB`
+  extend `Frame<T>` with `Tone` (strings) and `Mode` (integers); `ba`
+  swaps the arguments. The second step records `mr/Frame.ts` of the full
+  request (equal to cold) and requires `value: T` and the same bytes in both
+  orders. On ad63a932 and on 906e4b35 the file printed `value: 1 | 2` in one
+  order and `value: "cold" | "warm"` in the other (`--observe` prints
+  `COPY-ORDER`).
+
+The row `anon-generic-importer` changes too: its literal edit of `mr.Card`
+was refused on 906e4b35 (`answers-changed`, because `mr.Card` printed
+`First` with the fact that only `mr.User` wrote); now it previews, equal to
+cold. The guard rows keep their bodies on their own lines, so that their
+edits move no field position of the module's own file.
+
+`anon-at-path` and `anon-at-path-dce-full` (review of genes-ts #276, row of
+Fable): `kit.Kit` lies on the class path `lib@v1`, as a file under
+`node_modules/@scope` or a pnpm `name@version` folder does. A fact key is
+`<file>:<min>:<max>` or `<file>:<min>:<max>@<typedef>`. On dcb0fd15 three
+readers split a key at its first `@`, so the literal edit of `kit.Kit` was
+refused (`foreign-facts-changed`, its own fact listed as foreign), while
+the same edit of `mr.Plain` under `src` previewed. Now
+`SignatureCache.copyMarkIndex` splits at the `@` after the last `:` (a
+typedef key holds neither), and both edits preview, equal to cold. On
+906e4b35, which has no copy keys, both previewed. The third step requires
+that `kit/Kit.ts` prints the values of `Mood`; the review predicted a loss
+there under `-dce full`, but dcb0fd15 printed them too.
+
+The two guards `foreign-facts-changed` and `foreign-fields-changed` stay.
+With the copy keys they are no longer needed by these rows: with both
+guards disabled (a scratch copy of the source), the edits of
+`anon-foreign-facts`, `anon-foreign-facts-stale` and
+`anon-generic-importer` are refused by `answers-changed` (the module's own
+questions now name its copies), and no preview is stale. The full gate has
+not run without them, so they are kept.
+
+The `roots-` groups (genes-f8vc.14.12) give the full requests roots beside
+`--main`; the module requests leave them out, as the development session
+does. Before the fix Genes knew only the `--main` root, so a module that
+only such a root brought into the program was never counted as staying,
+and every `-dce std` module request was refused with `module-may-leave`
+(each preview row below got that code on 1704dcac, with `--observe` and
+`GENES_TEST_SOURCE`, except the edits of a module that the request itself
+types). Now the full request stores the class-name arguments and the
+modules that each `include` line adds (`ProgramRoots`), and those modules
+and every module that they load count as staying:
+
+- `roots-class-name`: the class-name root `mr.extra.Format`, which imports
+  `mr.extra.FormatHelp`. Literal edits of `mr.Button`, of the root and of
+  the module that only the root imports, and a structural edit of the root,
+  preview. When the root drops its only use of `mr.extra.FormatHelp`, the
+  request is still refused (`module-may-leave`);
+- `roots-include-recursive`: `include('mr.inc')`, with modules in a
+  subfolder. Edits beside the include, of a module in the subfolder and of a
+  module that only an included module imports preview. A new file in the
+  subfolder is refused (`include-changed`, the rule below); the module
+  request after the full request that built it previews. (A file that Genes
+  first sees in a full request is unknown once, but the full request reads
+  every included file before typing, so it proves what Haxe parsed.) The removal of that file is refused as a
+  changed source of the stored program (`source-changed`). A changed
+  include argument changes `programDigest` (`session-changed`);
+- `roots-include-flat`: `include('mr.inc', false)`. A new file in a
+  subfolder, which the include leaves out, still previews; a new file in
+  the included folder is refused (`include-changed`);
+- `roots-include-before-genes`: the same include given before
+  `--macro genes.Generator.use()`. Haxe runs the file walk of `include`
+  after every init macro, so the order changes nothing;
+- `roots-include-dce-full`: an include under `-dce full`. A new `@:keep`
+  class in the included folder calls the private `mr.Button.unused()`, so
+  cold keeps that function. On 1704dcac the module request did not see the
+  new file and published a `mr/Button.ts` without it (`STALE`); now it is
+  refused (`include-changed`);
+- `roots-caffeine-shaped`: a program shaped like Caffeine's development
+  build: `--main mr.Main`, four non-recursive includes (`app.domain`,
+  `app.domain.viewport`, `app.ui.viewport`, and `canvas` on the relative
+  second class path `lib`) and `-dce std`. Literal edits of a module of
+  `--main`, of a module that included modules import, of included modules
+  on both class paths, and a structural edit of an included module, all
+  preview.
+
+The review of #269 added these groups:
+
+- `roots-inline-define-dce-full` and `roots-inline-macro-dce-full`: Haxe
+  also takes an option and its value as one argument with `=`. With
+  `-D=probe_inline` before `--macro include('mr.inc', false)`, or with
+  `--macro=include('mr.inc',false)`, 0723e4e8 missed the include line, and
+  the `-dce full` edit of `roots-include-dce-full` published a stale
+  `mr/Button.ts`. Now `HaxeArguments.read` reads both forms, and the edit is
+  refused (`include-changed`);
+- `roots-inline-define-class-name`: `-D=probe_inline` before a class-name
+  root (`module-may-leave` on 0723e4e8, now a preview);
+- `probe-macro-only-module`: an included file that is all `#if macro` has
+  no declaration in the program. On 0723e4e8 it made the roots unknown
+  (`include-changed`); now the literal edit previews, and the request is
+  refused when the file gets a declaration;
+- `probe-late-macro-only-module` (review round 2, `noInvalidate`,
+  `-dce full`): `mr/inc/Late.hx` is all inside `#if macro`, with a `@:keep`
+  class that calls `mr.Button.unused()`. A save in the same second turns
+  `#if macro` into `#if !acro`. The module request is refused
+  (`include-changed`); on d8b4b5ad the full request after it kept Haxe's old
+  parse of the file and differed from cold (`mr/Button.ts`,
+  `mr/inc/Late.ts`), and the next preview was stale. Now the full request
+  makes Haxe parse again every included file whose content Genes has not
+  proven, so it equals cold and the next edit previews;
+- `roots-include-ignore-wildcard` (`['mr.inc.sub*']`: a new file in the
+  ignored folder previews, one in the included folder is refused) and
+  `roots-include-class-paths` (`classPaths` given);
+- `roots-include-wrong-argument` (`include('mr.inc', ['x'])`, where Haxe
+  skips the optional `Bool` and takes `['x']` as `ignore`): Genes reads each
+  argument only in its place, so it cannot know the modules, and every
+  module request is refused (`include-changed`). Haxe 4.3.7 takes only
+  constant arguments in an init macro (`include('mr' + '.inc')` fails with
+  "Argument should be a constant") and rejects `#if` around it ("Invalid
+  macro call"), so no row has such a line.
+
+The include rule (`include-changed`): a module request lists each included
+folder again with the stored arguments of its `include` line and refuses
+when the modules differ from the stored ones, or when the file of a listed
+module without a declaration changed. It also refuses when Genes could not
+read the roots: an option that it does not know, `--next`, `--each` or
+`--run`, an `include` argument out of its place, or a listed module
+that was not in the stored program and whose file changed while the full
+request ran.
+
+A listed file without a declaration (genes-f8vc.14.24, review round 3 of
+#269): after typing, the full request notes what Haxe parsed for each listed
+file whose module has no declaration in the program: the content of the
+first walk when the file did not change since, else `unknown`, which makes
+the next full request parse the file again. With an init macro before
+`genes.Generator.use()` that can type a module, such a file is `unknown`,
+and the roots are unknown, when Genes had not proven its content at the
+first walk. The rows:
+
+- `roots-declarationless-race` (`-dce full`): `mr/inc/Late.hx` holds a
+  `@:keep` class that calls `mr.Button.unused()`. In step 2 `mr.Strip`, an
+  init macro given after `genes.Generator.use()`, removes the class after
+  Genes walked the folder and before Haxe's walk, and puts it back after
+  typing with the same modification time (`touch -r`); the session
+  invalidates only `mr/Button.hx`. The cold build of the step sees the same
+  save, so both are equal. Step 3: the module request is refused
+  (`include-changed`, the file changed while the request ran); on 339b4855
+  its full request kept Haxe's parse without the class and differed from
+  cold (`mr/Button.ts`, `mr/inc/Late.ts`). Now it equals cold, and step 4
+  previews;
+- `roots-declarationless-race-root-class-path`: the same race in the folder
+  of the request (the class path that Haxe has without `-cp`), where the
+  walk spells the file `./rootinc/Late.hx` and Haxe's positions spell it
+  `rootinc/Late.hx`. A fix that looks up only the walk's spelling still
+  differed from cold in step 3;
+- `roots-declarationless-early-macro` (`noInvalidate`): an init macro before
+  `genes.Generator.use()` loads `mr.inc.Late`, which is all inside
+  `#if macro`. The first module request is refused (`include-changed`: Genes
+  has not proven the file) and the full request is refused once
+  (`GENES-MODULE-REQUEST-003`); then a module request previews. In step 3 a
+  module request parses the file, and a save in the same second turns
+  `#if macro` into `#if !acro`. On 339b4855 the full request kept the old
+  parse and differed from cold (`mr/Button.ts`, `mr/inc/Late.ts`); now it is
+  refused once and then equals cold;
+- `roots-early-macro-module-restore` (`noInvalidate`, review of #270 on
+  4c78e5d2): an init macro before `genes.Generator.use()` loads
+  `mr.inc.Late` in every request, and only a full request with records
+  notes what Haxe parsed. In step 3 a save removes the `@:keep` class, the
+  module request parses the file (`source-changed`), and a second save in
+  the same whole second puts the class back. On 4c78e5d2 the full request
+  was refused once and then differed from cold (`mr/Button.ts`,
+  `mr/inc/Late.ts`): the digest was the noted one and only the file status
+  differed, so nothing made Haxe parse the file again. Now a full request
+  also parses again a file whose status differs from the noted one;
+- `roots-early-macro-display-restore`: the same with an editor request with
+  the session's defines (`json-session`) in place of the module request.
+  It was equal to cold on 4c78e5d2 too (Genes also runs in that request);
+  the row guards that route. Its full request is refused once;
+- `roots-empty-order` (`-dce std`): seven files that are all `#if macro`.
+  The `root empty` lines of the records text are sorted by module; on
+  339b4855 they followed the order of the folder listing (APFS:
+  `mr.inc.Zeta` before `mr.inc.Beta`). The gate checks this order after
+  every full request.
+
+The `std-inline-reach` groups (genes-f8vc.14.26) hold modules that only an
+inline call or a macro call brings into the program. Haxe types such a call
+in the caller and leaves no reference to the callee's class in the typed
+body, but it still loads the callee's module, and a full build writes its
+file. Before the fix `DceStdUses.dependenciesOf` read only typed bodies and
+import lines, so no module that stays was known to load the callee, and
+every `-dce std` module request was refused (`module-may-leave`; measured on
+Caffeine, 0 of 18 edits previewed). Now Genes also reads Haxe's own list of
+the modules that each module loads (`HaxeDependencies`, written with
+`-D dump-dependencies` beside the descriptor):
+
+- `std-inline-reach`: `mr.reach.ViaInline` calls the inline
+  `Codec.assume`, `mr.reach.ViaFinal` reads the inline constant
+  `Names.CITATION`, and `mr.reach.ViaMacro` calls the project macro
+  `Twice.twice`. A literal edit of `mr.Button` and of each of the three
+  modules previews, byte-identical to cold (each was `module-may-leave` on
+  ad63a932, run with `--observe` and `GENES_TEST_SOURCE`). Removing the
+  only call is still refused (`module-may-leave`, the reason names the
+  callee): a full build then drops its file;
+- `std-inline-reach-caffeine-shaped`: Caffeine's three shapes.
+  `app.read.ReadModel` calls `genes.ts.Json.value`, whose
+  `Json.checkedValue` reaches `genes.ts.JsonCodec` only through the inline
+  `unsafeAssumeJson`, and reads `app.graph.ReferenceCard.CitationProperty`,
+  a `public static inline final` of another package. `app.read.Typed`, which
+  an `include` line adds, calls the Genes macro `genes.ts.TypeArguments.call`.
+  `--macro genes.js.Async.enable()` gives every class a global build
+  macro, as in Caffeine's development build. Literal edits of `mr.Button`,
+  `app.read.ReadModel` and `app.read.Typed` and a structural edit of
+  `app.read.Typed` preview (each was `module-may-leave` on ad63a932; on
+  d64d0ee2, which distrusted every line of Haxe's list that is listed once
+  for a module that ran any build macro, all but the `app.read.ReadModel`
+  row still were); removing the only read of the constant is refused
+  (`module-may-leave`, naming `app.graph.ReferenceCard`).
+
+The `review-` groups come from the review of genes-ts #272 (round 1, on
+7447d44d). `mr.reach.Built` has `@:build(mr.reach.Model.build())`;
+`mr.reach.Model` has a runtime `label()` and, inside `#if macro`, the static
+`build()`, so Haxe's list of `mr.reach.Built` names `mr/reach/Model.hx` for
+a module of its macro context. `mr.reach.User` is the only module that calls
+`Model.label()`, and the last row removes that call:
+
+- `review-plain-build`: the build macro does nothing (a control,
+  `module-may-leave` on 7447d44d too);
+- `review-build-removes-meta`: the build macro removes its own `@:build`
+  metadata. On 7447d44d the line counted and the preview kept
+  `mr/reach/Model.ts` (`STALE` with `--observe` and `GENES_TEST_SOURCE`);
+- `review-build-registers-own-file`: the build macro registers
+  `mr/reach/Model.hx` with `registerModuleDependency`, so the line is listed
+  twice. On 7447d44d "listed twice" counted, and the preview was `STALE`.
+
+Each first row (a literal edit of `mr.Button`) previews, and each last row
+is now `module-may-leave`: a line listed once counts only when its file was
+no module of the macro context in the request that typed the dependent,
+twice only when the module has a macro function, and never when the file is
+a second entry of the program's list.
+
+Round 2 of that review added `review-build-removes-meta-session`: the same
+build macro with `-D dump-path=../session-dump`, the define that the Genes
+development session gives (`HAXE_DEPENDENCIES_FOLDER`). Its first row checks
+that Haxe wrote both lists into that folder, that Genes deleted nothing
+there, and that no `dump` folder was made in the working folder. The first
+row of each group without that define checks that Genes deleted the two
+files of the shared `dump/macro` folder of the working folder and left the
+folder (on 4cf8ed42 Genes also deleted the empty folders, which another
+process could be writing into). A row for a module whose program part has
+only typedefs could not be built: Genes prints such a module only for a
+signature that names the typedef, and removing that name is refused before
+the `module-may-leave` check (`public-shape-changed`).
+
+The review of #272 round 3 (genes-f8vc.14.35) hardened the rule. A line
+listed once no longer counts for a module without a class or enum in the
+program. No row shows it: such a module (typedefs and a macro-only class)
+gets a file only through a reference to the typedef, and removing that
+reference is refused before the `module-may-leave` check, by
+`public-shape-changed` for a public signature, or by `walkTargetFailure`
+(`walk-target-removed`) for a private signature or a body.
+
+For `edges` (`module-may-leave`), the blocks of a file that is an entry of
+Haxe's list more than once count together only when every other entry is a
+`genes.ts.Imports` holder that the file's own module made (genes-f8vc.14.41).
+Such a file also holds a type that a macro defined (`Context.defineType`
+takes the file of the module being typed, or of the module that its
+`moduleDependency` names). `Imports.hx` records the module whose typing made
+each holder (`@:genes.importDefiner`), and Haxe gives the holder that
+module's file, so Genes compares the entry count with one more than the
+holders that name the module; positions play no part, and only a class of the
+package `genes.ts.imports` counts as a holder
+(`probe9-hand-written-definer-metadata` writes the same metadata on a project
+macro's type: it does not balance the extra entry, and the row is refused). A
+holder is shared by name: a second module that imports the same thing reuses
+it, its own file has one entry, and its block counts as before. Any other
+macro-defined type with that file adds an entry, and then no block counts for
+`edges`: a module with such a type in its file carries no edge from Haxe's
+list. Two merges tried in the review of #274 (by position, 979f8a64 and
+932c1823) each gave a stale preview, and a51bf6b6 counted no block of such a
+file. `macroModules` works in the opposite direction (`opaque-macro`
+refusals), so `HaxeDependencies.collect` always merges every block of a file
+into `macroModules` and keeps every listed dependency with a macro function
+regardless of caller or callee entry count. The rows:
+
+- `probe5-inline-and-import-holder` and
+  `probe5-inline-and-import-holder-a-package`: `<pack>.ViaBoth` calls the
+  inline `Codec.assume` and owns a holder of
+  `genes.ts.Imports.namedImport`. The literal edit of `mr.Button` previews
+  (it previewed for `mr.reach` only on da5b15e7, where the order of the list
+  decided, and was `module-may-leave` on def4b46f and a51bf6b6, which
+  counted no block of such a file). The literal edit of `ViaBoth` previews,
+  and removing the only inline call is refused. 16 Caffeine files use
+  `genes.ts.Imports`;
+- `probe7-explicit-module-dependency`: the project macro
+  `Gen.companion('on')`, called by `mr.reach.Definer`, defines the extern
+  class `mr.reach.OwnerCompanion` with
+  `Context.defineType(def, 'mr.reach.Owner')`, a position in `Owner.hx`
+  and a field of type `mr.reach.Hidden`, which nothing else names. When
+  `Definer` stops making the companion (`'on'` to `'of'`, no other typed
+  change), cold drops `mr/reach/Hidden.ts`: the row was `STALE` on
+  da5b15e7 and on 979f8a64 and is `module-may-leave` now. The first row is
+  a literal edit of `Definer` (a preview on every commit), not of
+  `mr.Button`: after an edit of `mr.Button`, Haxe reuses `Definer` from its
+  cache without running the macro, so the warm full request has no
+  companion and no `Hidden` while a cold build has both, a difference of
+  Haxe itself (genes-f8vc.14.39);
+- `probe8-displaced-holder-and-module-dependency` (Fable on 932c1823): the
+  same with the companion positioned in `Definer.hx`, `mr.reach.Other`
+  calling a project macro that returns a `namedImport` call positioned in
+  `Owner.hx` (a holder positioned there but made while Haxe typed `Other`),
+  and `mr.reach.Normal` calling `namedImport` the ordinary way. 932c1823,
+  which merged a file's blocks when every other module positioned there was
+  a holder, gave the companion's lines to `Owner`: the second row was
+  `STALE mr/reach/Hidden.ts` there and on da5b15e7, and is
+  `module-may-leave` now (also on def4b46f and a51bf6b6): the holder names
+  `Other` and has `Other`'s file, so `Owner.hx` has one entry (the
+  companion) more than `Owner` and its holders;
+- `probe8b-multi-entry-opaque-macro` (review of #274, round 4, on 98291deb):
+  a multi-entry caller (`mr.reach.ViaBoth` sorting after `genes.ts.imports.*`,
+  and `a.reach.ViaBoth` sorting before it) adds a qualified call without an
+  `import` line to a cached runtime+macro module (`mr.reach.MacroLib.makeText()`),
+  and a single-entry caller (`mr.reach.PlainCaller`) adds a qualified call to
+  a multi-entry cached runtime+macro module (`mr.reach.MultiMacroLib.makeText()`),
+  where `makeText()` reads `Compiler.getConfiguration().mainClass`. On
+  98291deb skipping repeated entries dropped `macroModules` too, so all three
+  rows published `STALE` previews; now `macroModules` merges every block of a
+  file regardless of caller or callee entry count, and all three rows are
+  refused with `opaque-macro`.
+
+`yarn test` checks the reader of Haxe's list, also its Windows form
+(`tests/haxedependencies/HaxeDependenciesProbe.hx`).
+
+The contract with a client: a module request may leave out only what Genes
+reads (`--main`, class-name arguments and `--macro include(...)` lines with
+literal arguments); every other macro that adds modules must stay in it.
 
 `--sweep` runs only the scripted sweep (group `sweep-ui`, `-dce std`): 20
 generated UI modules (controls, layout, views and two shells, 40 to 150
@@ -1071,6 +1522,17 @@ sent:
   the module request once, and it previews when sent again;
 - `early-init-same-second`: a save that moves the modification time inside
   the same whole second;
+- `early-init-inline-macro` (genes-f8vc.14.22): the same init macro written
+  as one argument, `--macro=mr.Early.install()`, which Haxe 4.3.7 accepts
+  and keeps as one argument in `Compiler.getConfiguration().args`. Genes
+  reads the init macros with `HaxeArguments.read` (`initMacros`), so this
+  spelling counts like `--macro mr.Early.install()`, and an argument that
+  Genes cannot read counts as an init macro that can type. A save that
+  keeps the modification time refuses the full request once; a second one
+  refuses the module request of `mr.Fresh` once, and it previews when sent
+  again. On d1f7735f, where Genes looked only for `--macro` as an argument
+  of its own, the module request was not refused by this rule
+  (`stale-source` instead);
 - `early-init-dependency-changed`: `mr.Fresh` reads `mr.Theme`, and a save
   of `mr/Theme.hx` that Haxe sees comes with the save of `mr/Fresh.hx`, so
   Haxe types `mr.Fresh` again in the init macro from its old text. The

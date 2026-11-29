@@ -862,7 +862,12 @@ Limits:
   (`-D genes.dev_incremental`, mode `measure`, or `reuse` with
   `generationReuse`; see above) and the compiler-data
   descriptor are also fixed files in `haxe-request/` that the session
-  rewrites before each request. Only a content edit of an existing `.hx` file on a
+  rewrites before each request. With the incremental descriptor the session
+  also gives `-D dump-path=<stateDirectory>/haxe-request/haxe-dependencies`,
+  the folder where Haxe writes the module dependency lists that Genes reads
+  (`genes.incremental.HaxeDependencies`); on the command line the define
+  reaches Haxe's macro context too, so no list goes to `dump/` of the working
+  folder. Cold builds have neither define. Only a content edit of an existing `.hx` file on a
   class path keeps the warm cache; a `.hx` file in another declared input is
   an ordinary input. When the edit's whole-second file time may equal the one
   Haxe recorded (it is not after the end of the last request, not after the
@@ -880,7 +885,16 @@ Limits:
   or new code (for example `module-may-leave`, `position-changed`,
   `dce-use-added` or `dce-uses-unknown`), publishes nothing; `-dce std` is
   Haxe's default when a build names no `-dce`, and the client then runs the
-  program request, which stays the authority. A preview can still be
+  program request, which stays the authority. A program with class-name
+  roots or `--macro include(...)` lines beside `--main` gets previews too
+  (genes-f8vc.14.12): the program request records those roots, and a
+  client that sends module requests leaves them out of each module request;
+  a new file in an included folder refuses it (`include-changed`). The
+  contract: a module request may leave out only what Genes reads from the
+  program request (`--main`, class-name arguments and
+  `--macro include(...)` lines with literal arguments, in either form
+  `--macro include(...)` or `--macro=include(...)`); every other macro that
+  adds modules must stay in the module request. A preview can still be
   published when the edit makes another module fail to compile (a new
   private method that takes a `using` call of a module without private
   access, genes-zbva); no stale file results, and the next program request

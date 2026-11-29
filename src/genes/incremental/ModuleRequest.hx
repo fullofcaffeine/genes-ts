@@ -11,7 +11,9 @@ import sys.FileSystem;
 import sys.io.File;
 import genes.AfterTypingPasses.AfterTypingClass;
 import genes.incremental.GenerationCache.CachedModule;
+import genes.incremental.HaxeArguments.HaxeArgument;
 import genes.incremental.IncrementalRequest;
+import genes.incremental.ProgramRoots.ProgramRootsFacts;
 import genes.util.PathUtil;
 import genes.util.TypeUtil;
 
@@ -64,6 +66,26 @@ typedef ModuleRecord = {
    * source maps.
    */
   final positions: String;
+
+  /**
+   * The anonymous-field facts that the module's typedefs wrote at fields
+   * of other files (`genes.ts.SignatureCache.foreignAnonFactsOf`), sorted.
+   * Example: `anonTs src/ui/Base.hx:120:140 +"a" | "b"` for `typedef Props =
+   * { > ui.Base.BaseProps, ... }`. Usually empty. `decide` refuses a
+   * request in which they differ (`foreign-facts-changed`, genes-f8vc.14.27).
+   */
+  final foreignFacts: Array<String>;
+
+  /**
+   * The source positions of the fields of other files that the module's
+   * typedef bodies hold, with or without a fact (`foreignFieldsOf`), sorted.
+   * Example: `src/ui/Frame.hx:120:131` for `typedef First<X> = {>
+   * ui.Frame.Frame<X>, extra: Int}`. A typedef of another module that
+   * extends `First<Tone>` writes its facts at these fields. `decide`
+   * refuses a request in which they differ (`foreign-fields-changed`, review
+   * round 2 of genes-ts #273).
+   */
+  final foreignFields: Array<String>;
 }
 
 /**
@@ -242,6 +264,22 @@ typedef ModuleRequestReport = {
   final profileMs: Float;
 
   /**
+   * Time spent reading and parsing Haxe's own dependency lists
+   * (`HaxeDependencies.edges`) in this request.
+   */
+  final dependencyListMs: Float;
+
+  /**
+   * The modules typed again with an unknown macro fact: modules that Haxe
+   * typed again in this request while the Haxe process had already run in
+   * another macro state of Genes (`HaxeDependencies.newMacroStateModules`).
+   * Lines listed once in Haxe's list do not count for them, so above 0,
+   * previews can be refused with `module-may-leave` until the server
+   * restarts.
+   */
+  final newMacroStateModules: Int;
+
+  /**
    * Time spent reading, hashing and reading the status of source files in
    * this request.
    */
@@ -372,6 +410,22 @@ typedef ModuleRecordsReport = {
 
   /** Time of the `-dce std` facts (`DceStdUses`) in this request (format 2). */
   final profileMs: Float;
+
+  /**
+   * Time spent reading and parsing Haxe's own dependency lists
+   * (`HaxeDependencies.edges`) in this request.
+   */
+  final dependencyListMs: Float;
+
+  /**
+   * The modules typed again with an unknown macro fact: modules that Haxe
+   * typed again in this request while the Haxe process had already run in
+   * another macro state of Genes (`HaxeDependencies.newMacroStateModules`).
+   * Lines listed once in Haxe's list do not count for them, so above 0,
+   * previews can be refused with `module-may-leave` until the server
+   * restarts.
+   */
+  final newMacroStateModules: Int;
 
   /**
    * The modules whose records an accepted preview advanced since the full
@@ -621,6 +675,13 @@ typedef ModuleRecordsReport = {
  *   request loads, because Haxe compares file times only in whole seconds),
  *   so an edit outside the module's imports is a refusal too
  *   (`source-changed`);
+ * - each `--macro include(...)` line of the stored full request adds the
+ *   same modules now (`include-changed`, `ProgramRoots.includeFailure`,
+ *   genes-f8vc.14.12): Genes lists the included folders again, so a new file
+ *   there is refused, also under `-dce full`, where a new `@:keep` class can
+ *   keep a field of this module. A module request has no such line (the
+ *   session leaves the roots of the program out), so it checks the stored
+ *   ones;
  * - the module uses exactly what it used: its signature (every declaration
  *   and field, private ones included, with kinds, types, type-parameter
  *   constraints and metadata;
@@ -640,8 +701,16 @@ typedef ModuleRecordsReport = {
  *   private typedef below it that another module imports;
  * - every question that planning and printing of the module asked
  *   (features, module map, import cycles, signature facts) got the answer
- *   of a full build (`featureAnswer`, `wrongAnswer`), and no question names
+ *   of a full build (`featureAnswer`, `wrongAnswers`), and no question names
  *   a feature that emission of another module can add;
+ * - each signature fact that the dependency plan of another module read
+ *   in this request (for example the plan of an imported component module,
+ *   built to answer its React Fast Refresh split) has the answer of the
+ *   stored full request (`planFactAnswers`, `answers-changed`), and the
+ *   module's typedefs write the same facts at fields of other files as
+ *   there (`foreign-facts-changed`, genes-f8vc.14.27) and hold the same
+ *   fields of other files, with or without a fact (`foreign-fields-changed`,
+ *   because a module that extends such a typedef writes its facts there);
  * - Haxe's own printer was not used, nothing was looked up by name outside
  *   the inventory, the output folder is not the program's, and no source of
  *   its maps is inside a folder where the program and preview output paths
@@ -717,9 +786,13 @@ typedef ModuleRecordsReport = {
  * - `module-may-leave` (every `-dce std` request, also a literal edit):
  *   every module with an output file stays loaded. Haxe loads a module with
  *   each module that names it (`DceStdUses.dependenciesOf`: typed references
- *   and import lines), and the request's own modules surely stay. Example:
- *   an edit removes the only `import app.Legacy;`, and a full build drops
- *   `app/Legacy.ts`;
+ *   and import lines; and Haxe's own list, `HaxeDependencies`, for a class
+ *   that only an inline function, an inline constant or a macro call
+ *   names, genes-f8vc.14.26), and the request's own modules surely stay, and so do
+ *   the module of the stored `--main` class, each class-name argument and
+ *   each module that an `include` line adds (`ProgramRoots`,
+ *   genes-f8vc.14.12). Example: an edit removes the only
+ *   `import app.Legacy;`, and a full build drops `app/Legacy.ts`;
  * - `opaque-macro`: no build macro on the module and no imported macro
  *   module other than Genes' own and the standard library's. Such a macro
  *   can read a file or keep state that Genes cannot see;
@@ -944,8 +1017,9 @@ class ModuleRequest {
    * may hold content that Haxe's own check missed: Haxe keeps file times in
    * whole seconds, so a second save in the same second looks unchanged.
    * `beginRequest` makes Haxe parse such a file again. A full request reads
-   * every file here before typing and keeps the newer status when the digest
-   * is the same; a deleted file keeps the digest `missing`. A file that
+   * every file here before typing and makes Haxe parse again each file whose
+   * digest or status differs; it keeps the newer status when the digest is
+   * the same, and a deleted file keeps the digest `missing`. A file that
    * `beginRequest` makes Haxe parse again is `unknown` until `afterSave`
    * proves it (`unproveParsed`), so a request that fails with a type error
    * leaves it `unknown`. A cache fact:
@@ -1021,6 +1095,19 @@ class ModuleRequest {
   /** The class (`TypeUtil.baseTypeFullName`) of the stored full request's `--main` function, or empty. */
   @:persistent static var storedMain = '';
 
+  /**
+   * The roots of the stored full request beside `--main`: its class-name
+   * arguments and the modules that its `include` lines add
+   * (`ProgramRoots.read`, genes-f8vc.14.12). A module request counts them
+   * as staying in the program (`modulesThatMayLeave`) and refuses when an
+   * `include` line may add other modules now (`include-changed`).
+   */
+  @:persistent static var storedRoots: ProgramRootsFacts = {
+    classNames: [],
+    includes: [],
+    unknown: []
+  };
+
   /** `GenerationChangeSet.epochs` of every module that the stored full request saw. */
   @:persistent static var storedEpochs: Map<String, String> = new Map();
 
@@ -1044,6 +1131,14 @@ class ModuleRequest {
   static var shapeSeconds = 0.0;
   static var rootSeconds = 0.0;
   static var requestShape: Null<String> = null;
+
+  /**
+   * The modules with a macro function, outside Haxe's standard library and
+   * Genes' own folder, that Haxe's list names for the requested module of
+   * a module request (`addHaxeDependencies`); `structuralRefusal` refuses
+   * them as opaque macro modules.
+   */
+  static var requestMacroModules: Array<String> = [];
 
   /** `targetFactsOf` of each module of this request, read in `afterSave`. */
   static var requestFacts: Map<String, String> = new Map();
@@ -1245,7 +1340,9 @@ class ModuleRequest {
    * (`invalidate`): their content differs from what Haxe last typed, or an
    * earlier module request typed their module alone. A module of one of them
    * that arrives as an object of an earlier request was typed from old text
-   * (`keptStaleModules`).
+   * (`keptStaleModules`). The keys are written by `Path.normalize`, so that
+   * the walk of an `include` line on the class path of the request's folder
+   * (`./mr/A.hx`) and Haxe's positions (`mr/A.hx`) name one file.
    */
   static var invalidatedFiles: Map<String, Bool> = new Map();
 
@@ -1270,6 +1367,7 @@ class ModuleRequest {
     requestFacts = new Map();
     requestDeclarationFacts = new Map();
     requestProfiles = new Map();
+    requestMacroModules = [];
     requestDeclared = null;
     profileSeconds = 0.0;
     DceStdUses.reset();
@@ -1296,6 +1394,12 @@ class ModuleRequest {
     pendingRetype = null;
     if (!Context.defined(IncrementalRequest.DEFINE))
       return;
+    // Before any define is read (`definesKey`): Haxe's own dependency list
+    // for the `module-may-leave` rule, which only `-dce std` has
+    // (genes-f8vc.14.26).
+    final listed = IncrementalRequest.descriptor();
+    HaxeDependencies.prepare(Context.definedValue(IncrementalRequest.DEFINE), listed != null && DceStdUses.stdProfile() && (listed.moduleRecords == true
+      || listed.kind.match(Module(_))));
     // Every request with the define that is not a module request fires the
     // mark of the modules that module requests typed alone, also a request
     // that left the incremental path (an editor request, an unreadable
@@ -1338,10 +1442,11 @@ class ModuleRequest {
   /**
    * Runs before Haxe types the program (`Generator.use()` is an init
    * macro): makes Haxe parse again each file whose content is not the
-   * content that Haxe last typed (`typedDigests`), each file of a module that
-   * an earlier module request typed alone (`typedAlone`), and, in a request
-   * that is not a module request, each file of a module that a published
-   * preview typed alone (`deferredFiles`, genes-f8vc.14.8).
+   * content that Haxe last typed (`typedDigests`; in a full request, also a
+   * file with the same digest and another file status), each file of a
+   * module that an earlier module request typed alone (`typedAlone`), and,
+   * in a request that is not a module request, each file of a module that
+   * a published preview typed alone (`deferredFiles`, genes-f8vc.14.8).
    *
    * Why: Haxe's compilation server compares file times in whole seconds.
    * Two saves of one file in the same second look like one, and the second
@@ -1363,6 +1468,18 @@ class ModuleRequest {
    * not change, and the digest `missing` for a deleted file, so that the
    * next full request does not make Haxe parse it (or the folder of a
    * deleted `import.hx`) again.
+   *
+   * A full request also makes Haxe parse again a file whose digest is the
+   * noted one but whose status is not (genes-f8vc.14.24, review of #270).
+   * Why: Genes notes content only in a full request with module records,
+   * but a module request or an editor request can make Haxe parse a file
+   * too. Example: with an init macro before Genes that loads
+   * `mr.inc.Late`, a save removes the class of `mr/inc/Late.hx`, a module
+   * request parses the file, and a second save in the same whole second
+   * puts the class back. The digest is the noted one, but Haxe holds the
+   * parse without the class; only the status shows the change. Cost: a
+   * save that keeps the content (or a `touch`) makes Haxe parse that file
+   * again once.
    *
    * The init macro rule (genes-v54c): this step runs inside
    * `Generator.use()`, so an init macro given before it has already run. If
@@ -1417,6 +1534,21 @@ class ModuleRequest {
       cacheFactsChanged = true;
     }
     final stale = alone.copy();
+    // The files of the `include` lines before Haxe walks them (`ProgramRoots`,
+    // genes-f8vc.14.12; only a full request with module records stores
+    // roots): Haxe parses again each one whose typed content Genes has not
+    // proven, such as a file without a declaration. The content read now is
+    // what Haxe parses, so `provenSource` can prove it after typing (the
+    // key in both spellings that Haxe can give the file: `./mr/A.hx` and
+    // `mr/A.hx`).
+    if (descriptor.moduleRecords == true && descriptor.kind.match(Full))
+      for (item in ProgramRoots.beginRequest(provenTypedFiles())) {
+        for (key in [item.file, Path.normalize(item.file)])
+          if (!preDigests.exists(key))
+            preDigests.set(key, item.content);
+        if (item.again && stale.indexOf(item.file) < 0)
+          stale.push(item.file);
+      }
     if (cacheFactsLost) {
       // This process typed modules with these defines before, and Genes
       // lost what it knew about them: make Haxe parse every source file of
@@ -1477,14 +1609,16 @@ class ModuleRequest {
           for (file => typed in typedDigests) {
             final now = readSource(file);
             preDigests.set(file, now);
-            if (!sameSinceRead(typed, now))
+            final same = sameSinceRead(typed, now);
+            if (!same)
               changed.push({file: file, content: now});
-            if (now.digest == typed.digest) {
+            if (now.digest == typed.digest || now.digest == MISSING_DIGEST)
               newer.push({file: file, content: now});
+            // The same digest with another status is a change too: the file
+            // changed and came back, and a request between may have made
+            // Haxe parse the other content (genes-f8vc.14.24).
+            if (same)
               continue;
-            }
-            if (now.digest == MISSING_DIGEST)
-              newer.push({file: file, content: now});
             stale.push(file);
             // A changed `import.hx` changes how every module of its folder
             // and the folders below is typed.
@@ -1517,6 +1651,77 @@ class ModuleRequest {
     unproveParsed([for (file in stale) if (noted.indexOf(file) < 0) file]);
     invalidate(stale);
     storeCacheFacts();
+  }
+
+  /**
+   * Notes in `typedDigests` what Haxe parsed for each file that the `include`
+   * lines listed and whose module has no declaration in the program
+   * (`ProgramRoots.declarationless`): the content read when
+   * `genes.Generator.use()` ran when it is proven (`provenSource`: the file
+   * did not change since), and `unknown` otherwise. Only a full request
+   * with module records calls it, after typing and before the kept-module
+   * stop: a module request, an editor request and a full request without
+   * module records note nothing. When one of them makes Haxe parse such a
+   * file, the next full request sees the file status change and makes Haxe
+   * parse the file again (`beginRequest`).
+   *
+   * Why (genes-f8vc.14.24, review round 3 of #269): no module file names
+   * such a file, so nothing else notes it. Example: `mr/inc/Late.hx` holds a
+   * `@:keep` class, and its proven digest is the one with the class. A save
+   * removes the class after Genes read the file and before Haxe's own walk
+   * parses it, and a second save in the same whole second, without
+   * `server/invalidate`, puts it back. Haxe keeps the parse without the
+   * class. Before, the digest with the class stayed proven, so the next
+   * full request did not make Haxe parse the file again and differed from
+   * cold until the file changed again. Now the change time of the second
+   * save makes the content `unknown`, and the next full request makes Haxe
+   * parse the file again. A file that stays without a declaration gets a
+   * proven digest, so the next full request makes Haxe parse it again only
+   * when it changed, and the init macro rule of `beginRequest` sees its
+   * change.
+   *
+   * With an init macro before `genes.Generator.use()` that can type a
+   * module (`typingMacrosBeforeGenes`), a file whose content Genes had not
+   * proven when that ran is `unknown`: the macro can have loaded the module
+   * from an old parse before Genes made Haxe parse the file again
+   * (`ProgramRoots.read` then makes the roots unknown too).
+   *
+   * The entry is written under each spelling that `typedDigests` already
+   * has for the file (`Path.normalize` compares them), or else under the
+   * path that `Context.resolvePath` gives for the module, which is how
+   * Haxe's positions spell it. A file that Haxe would find elsewhere is not
+   * noted, so the next full request makes Haxe parse it again
+   * (`ProgramRoots.beginRequest`).
+   */
+  static function noteDeclarationless(): Void {
+    final files = ProgramRoots.declarationless(GenerationChangeSet.observedModules());
+    if (files.length == 0)
+      return;
+    final early = typingMacrosBeforeGenes().length > 0;
+    final spellings = new Map<String, Array<String>>();
+    for (file in typedDigests.keys()) {
+      final key = Path.normalize(file);
+      final known = spellings.get(key);
+      if (known == null)
+        spellings.set(key, [file]);
+      else
+        known.push(file);
+    }
+    for (item in files) {
+      final content = early
+        && item.again ? unknownSource() : provenSource(item.file);
+      final known = spellings.get(Path.normalize(item.file));
+      if (known != null) {
+        for (file in known)
+          noteTyped(file, content);
+        continue;
+      }
+      final resolved = try Context.resolvePath(item.module.split('.').join('/')
+        + '.hx') catch (_:haxe.Exception) null;
+      if (resolved != null
+        && Path.normalize(resolved) == Path.normalize(item.file))
+        noteTyped(resolved, content);
+    }
   }
 
   /**
@@ -1554,7 +1759,7 @@ class ModuleRequest {
    */
   static function invalidate(files: Array<String>): Void {
     for (file in files)
-      invalidatedFiles.set(file, true);
+      invalidatedFiles.set(Path.normalize(file), true);
     if (files.length > 0)
       haxe.macro.CompilationServer.invalidateFiles([
         for (file in files)
@@ -1936,22 +2141,15 @@ class ModuleRequest {
    * called it). So does a macro whose text has conditional compilation
    * (`#`): Haxe parsed it with the defines of its own moment, and Genes would
    * parse it with the defines of a later moment, which an init macro between
-   * them can change (`initMacroCall`).
+   * them can change (`initMacroCall`). The init macros are read by
+   * `initMacros`, so `--macro=mr.Early.install()` counts like
+   * `--macro mr.Early.install()`, and an argument that Genes cannot read
+   * counts as a macro that can type (genes-f8vc.14.22).
    */
+  @:allow(genes.incremental.ProgramRoots)
   static function typingMacrosBeforeGenes(): Array<String> {
-    final configuration = haxe.macro.Compiler.getConfiguration();
-    if (configuration == null)
-      return ['(the compiler arguments are not known)'];
-    final args = configuration.args;
     final found = [];
-    var index = 0;
-    while (index + 1 < args.length) {
-      if (args[index] != '--macro') {
-        index++;
-        continue;
-      }
-      final text = args[index + 1];
-      index += 2;
+    for (text in initMacros()) {
       final call = initMacroCall(text);
       if (call == GENES_USE_CALL)
         return found;
@@ -1962,20 +2160,42 @@ class ModuleRequest {
   }
 
   /**
-   * Returns the text of every init macro of this request (each argument
-   * after `--macro`), in order, or one text that no call matches when the
-   * arguments are not known. Example: `--macro include('app') --macro
-   * genes.Generator.use()` gives `include('app')` and `genes.Generator.use()`.
+   * Returns the text of every init macro of this request, in order: the
+   * value of each `--macro` option, written as two arguments
+   * (`--macro include('app')`) or as one (`--macro=include('app')`). Example:
+   * `--macro include('app') --macro=genes.Generator.use()` gives
+   * `include('app')` and `genes.Generator.use()`.
+   *
+   * Why: Haxe 4.3.7 accepts both spellings and keeps the second one as one
+   * argument in `Compiler.getConfiguration().args`. A reader that looks
+   * only for `--macro` as an argument of its own misses
+   * `--macro=mr.Early.install()`, so the init-macro-before-Genes rule
+   * (`typingMacrosBeforeGenes`) and the private-field rule of `-dce std`
+   * (`deriveIndexes`) would not see it (genes-f8vc.14.22).
+   * `HaxeArguments.read` splits the arguments with the Haxe 4.3.7 option
+   * table.
+   *
+   * The safe direction: when the arguments are not known, and for each
+   * argument that `HaxeArguments` cannot read (`Unreadable`, which could
+   * hide an init macro), the list holds a text in parentheses. Such a text
+   * is not a call of a dotted path, so `initMacroCall` gives `null` for it,
+   * and both rules count it as an init macro that can type a module or
+   * change code.
    */
   static function initMacros(): Array<String> {
     final configuration = haxe.macro.Compiler.getConfiguration();
     if (configuration == null)
       return ['(the compiler arguments are not known)'];
-    final args = configuration.args;
-    return [
-      for (index in 0...args.length - 1)
-        if (args[index] == '--macro') args[index + 1]
-    ];
+    final found = [];
+    for (argument in HaxeArguments.read(configuration.args))
+      switch argument {
+        case Option('--macro', text) if (text != null):
+          found.push(text);
+        case Unreadable(text, reason):
+          found.push('(Genes cannot read the argument `$text`: $reason)');
+        case Option(_, _) | Plain(_):
+      }
+    return found;
   }
 
   /**
@@ -1989,6 +2209,7 @@ class ModuleRequest {
    * compilation of `#if x define("a") #else mr.Typer.run() #end` could read
    * otherwise than Haxe read it when `x` was set by an init macro between.
    */
+  @:allow(genes.incremental.ProgramRoots)
   static function initMacroCall(text: String): Null<String> {
     if (text.indexOf('#') >= 0)
       return null;
@@ -2057,7 +2278,8 @@ class ModuleRequest {
   static function keptStaleModules(): Array<String> {
     return [
       for (module in GenerationChangeSet.keptModules())
-        if (invalidatedFiles.exists(moduleFiles.get(module) ?? '')) module
+        if (invalidatedFiles.exists(Path.normalize(moduleFiles.get(module) ?? '')))
+          module
     ];
   }
 
@@ -2165,6 +2387,22 @@ class ModuleRequest {
    * two different reads, give no status, so the file is never trusted by
    * its status (`holdsContent`) or proven by it (`provenSource`).
    */
+  /**
+   * Returns the files (as `Path.normalize` writes them, so that `mr/A.hx`
+   * and `./mr/A.hx` are one file) for which Genes holds a proven digest of
+   * the content that Haxe last typed (`typedDigests`), neither `unknown`
+   * nor `missing`. `beginRequest` compares each such file and makes Haxe
+   * parse it again when it changed.
+   */
+  static function provenTypedFiles(): Map<String, Bool> {
+    final proven = new Map<String, Bool>();
+    for (file => typed in typedDigests)
+      if (typed.digest != UNKNOWN_DIGEST && typed.digest != MISSING_DIGEST)
+        proven.set(Path.normalize(file), true);
+    return proven;
+  }
+
+  @:allow(genes.incremental.ProgramRoots)
   static function readSource(file: String): SourceContent {
     final end = RequestMeasure.open('genes.module.digest');
     final started = haxe.Timer.stamp();
@@ -2184,6 +2422,7 @@ class ModuleRequest {
   }
 
   /** Returns the status of `file` with the moment `readAt`, or `null` when it cannot be read. */
+  @:allow(genes.incremental.ProgramRoots)
   static function statusOf(file: String, readAt: Float): Null<SourceStat> {
     return try {
       final stat = FileSystem.stat(file);
@@ -2204,6 +2443,7 @@ class ModuleRequest {
    * size, modification time, change time and inode. `readAt` is not
    * compared.
    */
+  @:allow(genes.incremental.ProgramRoots)
   static function sameStatus(left: SourceStat, right: SourceStat): Bool {
     return left.size == right.size
       && left.mtime == right.mtime
@@ -2420,6 +2660,11 @@ class ModuleRequest {
         list.push(type);
       }
     }
+    // What tells whether a line of Haxe's dependency list can be trusted,
+    // read before dead-code elimination (genes-f8vc.14.26).
+    if (DceStdUses.stdProfile()
+      && (descriptor.kind.match(Module(_)) || descriptor.moduleRecords == true))
+      HaxeDependencies.noteModules(grouped, moduleFiles);
     // The declaration facts of every module (`targetFactsOf`): after every
     // after-typing macro, before dead-code elimination and before the roots.
     if (descriptor.kind.match(Module(_)) || descriptor.moduleRecords == true) {
@@ -2438,6 +2683,8 @@ class ModuleRequest {
     // or notes any digest. A module request refuses such a target with
     // `stale-source` and such another module with `source-changed`.
     if (descriptor.kind.match(Full) && descriptor.moduleRecords == true) {
+      // Before the stop below, which stores the cache facts.
+      noteDeclarationless();
       final kept = keptStaleModules();
       if (kept.length > 0) {
         final reason = keptStaleReason(kept);
@@ -3146,7 +3393,9 @@ class ModuleRequest {
         foreignRefs: references.foreign,
         skeleton: references.skeleton,
         shape: shapes.get(module),
-        positions: reuse ? earlier.positions : importedPositions(own)
+        positions: reuse ? earlier.positions : importedPositions(own),
+        foreignFacts: genes.ts.SignatureCache.foreignAnonFactsOf(module),
+        foreignFields: reuse ? earlier.foreignFields : foreignFieldsOf(own)
       });
     }
     final seen = new Map<String, String>();
@@ -3175,6 +3424,7 @@ class ModuleRequest {
     // (`deriveIndexes`): the `-dce std` facts and the class facts. An
     // accepted preview replaces those of its module and makes the indexes
     // again with the same code (genes-f8vc.14.8).
+    addHaxeDependencies(null);
     profileCache = requestProfiles.copy();
     storedClassFacts = classFactsOf(types);
     storedInitMacros = initMacros();
@@ -3194,6 +3444,7 @@ class ModuleRequest {
       }
       findMain(main);
     }
+    storedRoots = ProgramRoots.read(GenerationChangeSet.observedModules());
     storedKey = key;
     storedOutputFolder = absoluteFolder(outputFile);
     // The program request stays the authority (genes-f8vc.14.8): its records
@@ -3347,7 +3598,9 @@ class ModuleRequest {
       foreignRefs: facts.references.foreign,
       skeleton: facts.references.skeleton,
       shape: shape,
-      positions: importedPositions(facts.types)
+      positions: importedPositions(facts.types),
+      foreignFacts: genes.ts.SignatureCache.foreignAnonFactsOf(module),
+      foreignFields: foreignFieldsOf(facts.types)
     });
     storedEpochs.set(module, epochs);
     final targetFacts = requestFacts.get(module);
@@ -3778,6 +4031,7 @@ class ModuleRequest {
     storedInitMacros = [];
     advancedModules = new Map();
     advancedSnapshot = null;
+    storedRoots = {classNames: [], includes: [], unknown: []};
   }
 
   /**
@@ -4041,6 +4295,14 @@ class ModuleRequest {
       if (file != ownFile && file != targetFile && !holdsContent(file, stored))
         return refuse('source-changed',
           '$file changed since the stored records');
+    // The `include` lines of the stored full request add the same modules
+    // now (genes-f8vc.14.12): a new or removed file in an included folder
+    // changes the program, also under `-dce full` (a new `@:keep` class can
+    // keep a field of this module). A removed file of the stored program is
+    // already `source-changed` above.
+    final includeChange = ProgramRoots.includeFailure(storedRoots);
+    if (includeChange != null)
+      return refuse('include-changed', includeChange);
     final failures = GenerationChangeSet.sameObjectFailures();
     if (failures.length > 0)
       return refuse('same-object-failure',
@@ -4074,6 +4336,7 @@ class ModuleRequest {
     // only removes an unused import can drop a module's file
     // (genes-f8vc.14.7). This holds for a literal edit too.
     if (DceStdUses.stdProfile()) {
+      addHaxeDependencies(module);
       final profile = requestProfiles.get(module);
       if (profile == null || !storedDependencies.exists(module))
         return refuse('no-record',
@@ -4183,12 +4446,36 @@ class ModuleRequest {
     // After a structural edit the module can ask whether a module that it
     // imports now reaches it (`cycle`); `structuralRefusal` proved from the
     // stored runtime requests that none does.
-    final wrong = wrongAnswer(recorded.answers, entry.answers, ownFiles,
-      structural ? test -> !reachesAtRuntime(test, module) : null);
-    if (wrong != null)
-      return refuse('answers-changed',
-        'an answer that $module asked may ' +
-        'differ in a full build: ${GenerationCache.answerText(wrong)}');
+    // The fields of other files that the module's typedefs hold
+    // (`{> Other.Frame<X>, ...}`, `foreignFieldsOf`), with or without a
+    // fact, and the facts that their captures write there. Another module
+    // prints those fields, and a preview prints only this module, so a
+    // change is a refusal. A module outside this request that extends such
+    // a typedef (`{> First<Tone>, ...}`) is typed again in the next full
+    // build and writes its facts at the fields that the typedef holds: with
+    // the same fields, at the same places as in the full request.
+    // `planFactAnswers` also needs the same order of the writers (see
+    // there).
+    final foreignFacts = genes.ts.SignatureCache.foreignAnonFactsOf(module);
+    if (foreignFacts.join('\n') != record.foreignFacts.join('\n'))
+      return refuse('foreign-facts-changed',
+        'a typedef of $module writes other facts at fields of other files ' +
+        'than in the full request, which other modules read: ' +
+        firstDifference(record.foreignFacts.join('\n'),
+          foreignFacts.join('\n')));
+    final foreignFields = foreignFieldsOf(facts.types);
+    if (foreignFields.join('\n') != record.foreignFields.join('\n'))
+      return refuse('foreign-fields-changed',
+        'a typedef of $module holds other fields of other files than in the '
+        + 'full request, where typedefs of other modules that extend it write '
+        + 'their facts: '
+        + firstDifference(record.foreignFields.join('\n'),
+          foreignFields.join('\n')));
+    final wrong = wrongAnswers(recorded.answers, entry.answers, ownFiles,
+      structural ? test -> !reachesAtRuntime(test,
+        module) : null).concat(planFactAnswers(module));
+    if (wrong.length > 0)
+      return refuse('answers-changed', answersChangedReason(module, wrong));
     if (entry.usedHaxePrinter || genes.HaxePrinterUse.used(module))
       return refuse('haxe-printer', '$module used Haxe\'s own printer');
     final lookups = TypedModuleInventory.fallbackLookups();
@@ -4294,6 +4581,12 @@ class ModuleRequest {
           'Genes cannot see into'
         };
     }
+    for (dependency in requestMacroModules)
+      return {
+        code: 'opaque-macro',
+        reason: '$module loads $dependency, which has a macro function that ' +
+        'Genes cannot see into'
+      };
     for (dependency in oldDependencies)
       if (storedOpaqueMacros.exists(dependency))
         return {
@@ -4469,19 +4762,93 @@ class ModuleRequest {
   }
 
   /**
+   * Adds Haxe's own dependency list (`HaxeDependencies.edges`) to the
+   * dependencies of the `-dce std` facts of this request
+   * (`ModuleProfile.dependencies`): of every module in a full request
+   * (`programCommitted`), of the requested module in a module request
+   * (`decide`). Each added module is one that Haxe loads with its
+   * dependent, also when the typed bodies no longer name it.
+   *
+   * Example: `genes.ts.Json` calls the inline `JsonCodec.unsafeAssumeJson`,
+   * so its typed bodies name no declaration of `genes.ts.JsonCodec`; Haxe's
+   * list adds that module, and a full request's chain from the module that
+   * calls `Json.value` reaches it (`modulesThatMayLeave`).
+   *
+   * In a module request, a module that only Haxe's list names gets the
+   * `opaqueMacro` fact that `afterSave` gives the modules that the typed
+   * bodies name (`opaqueMacroModule`), and each listed module outside
+   * Haxe's standard library and Genes' own folder that has a macro function
+   * counts as an opaque macro module even when it is no edge
+   * (`requestMacroModules`). So a new call of a project macro is refused
+   * also when no import line names its class (`opaque-macro`).
+   */
+  static function addHaxeDependencies(only: Null<String>): Void {
+    final listed = HaxeDependencies.edges(only);
+    final newcomers = [];
+    for (module => profile in requestProfiles) {
+      if (only != null && module != only)
+        continue;
+      final extra = listed.edges.get(module);
+      if (extra == null || extra.length == 0)
+        continue;
+      final known = new Map<String, Bool>();
+      for (dependency in profile.dependencies)
+        known.set(dependency, true);
+      var added = false;
+      for (dependency in extra) {
+        if (known.exists(dependency))
+          continue;
+        profile.dependencies.push(dependency);
+        added = true;
+        if (only != null && !requestProfiles.exists(dependency))
+          newcomers.push(dependency);
+      }
+      if (added)
+        profile.dependencies.sort(compareStrings);
+    }
+    for (dependency in newcomers)
+      requestProfiles.set(dependency, {
+        epochs: '',
+        uses: null,
+        dependencies: [],
+        listeners: [],
+        opaqueMacro: HaxeDependencies.hasMacroFunction(dependency)
+        && !transparentFile(moduleFiles.get(dependency)),
+        externBases: [],
+        extensionCalls: [],
+        privateReach: null,
+        privateStructure: false
+      });
+    // A listed module with a macro function that is no edge (listed once:
+    // an instance macro, or a macro through `@:using`) can still be the
+    // project macro that the module calls (`structuralRefusal`).
+    if (only != null)
+      requestMacroModules = [
+        for (dependency in listed.macroModules.get(only) ?? [])
+          if (!transparentFile(moduleFiles.get(dependency))) dependency
+      ];
+  }
+
+  /**
    * Returns the stored modules with an output file that a full build after
    * the edit may no longer load, sorted: those that no chain of
    * `DceStdUses.dependenciesOf` reaches from a module that surely stays.
    *
    * What surely stays: every module of this request (its program is a part
-   * of the full program) and the module of the stored `--main` class. The
+   * of the full program), the module of the stored `--main` class, and the
+   * stored roots beside `--main`: each class-name argument and each module
+   * that an `include` line adds (`storedRoots`, genes-f8vc.14.12; `decide`
+   * checked before that the `include` lines add the same modules now). The
    * chains use the stored dependencies of every other module and
    * `newDependencies` of the requested one.
    *
    * Why it is safe: each dependency is a module that Haxe loads with its
    * dependent, so every module that a chain reaches is loaded. A module that
-   * Haxe loads only for a reason that the list does not hold (a macro that
-   * loads it by name) is not reached, and the edit is refused.
+   * Haxe loads only for a reason that the list does not hold (an init macro
+   * that loads it by name, which Haxe's own list gives no dependent) is not
+   * reached, and the edit is refused. A module that only an inline call, an
+   * inline constant or a macro call names is reached through Haxe's own list
+   * (`addHaxeDependencies`, genes-f8vc.14.26).
    *
    * Example: `mr.Card` drops `import mr.OnlyHere;` and nothing else loads
    * `mr.OnlyHere`: it is returned, because a full build drops
@@ -4502,6 +4869,8 @@ class ModuleRequest {
     final dot = storedMain.lastIndexOf('.');
     if (dot > 0)
       visit(storedMain.substr(0, dot));
+    for (name in ProgramRoots.modulesOf(storedRoots))
+      visit(name);
     var index = 0;
     while (index < queue.length) {
       final name = queue[index++];
@@ -4899,8 +5268,11 @@ class ModuleRequest {
   }
 
   /**
-   * Returns the first answer of the requested module that can differ from
-   * the answer of a full build, or `null` when none can.
+   * Returns every answer of the requested module that can differ from the
+   * answer of a full build, as `GenerationCache.answerText` with the stored
+   * answer after it (`answersChangedReason` prints them), or an empty list
+   * when none can. All of them, not only the first: one refusal then shows
+   * the whole set (genes-f8vc.14.27).
    *
    * - `feature`: `featureAnswer` gave the full build's answer, unless it
    *   kept a "no" against a stored "yes".
@@ -4929,8 +5301,14 @@ class ModuleRequest {
    * `cycle` question that the stored request did not ask, answered "no",
    * then holds.
    */
-  static function wrongAnswer(now: Array<String>, stored: Array<String>,
-      ownFiles: Map<String, Bool>, ?noCycle: String->Bool): Null<String> {
+  static function wrongAnswers(now: Array<String>, stored: Array<String>,
+      ownFiles: Map<String, Bool>, ?noCycle: String->Bool): Array<String> {
+    final wrong: Array<String> = [];
+    function differs(line: String, before: Null<String>): Void
+      wrong.push(GenerationCache.answerText(line)
+        + ' (full request: '
+        + (before == null ? 'not asked' : before)
+        + ')');
     final storedAnswers = new Map<String, String>();
     final storedMoved = new Map<String, Array<{at: Int, line: String}>>();
     final nowMoved = new Map<String, Array<{at: Int, line: String}>>();
@@ -4938,7 +5316,12 @@ class ModuleRequest {
         line: String, into: Map<String, Array<{at: Int, line: String}>>): Bool {
       if (answer.kind != 'anonTs' && answer.kind != 'anonSource')
         return false;
-      final parts = answer.name.split(':');
+      // A key that names a typedef's copy of a field ends with
+      // `@<typedef>` (`SignatureCache.copyKey`, genes-f8vc.14.31).
+      final mark = genes.ts.SignatureCache.copyMarkIndex(answer.name);
+      final position = mark < 0 ? answer.name : answer.name.substr(0, mark);
+      final copy = mark < 0 ? '' : answer.name.substr(mark);
+      final parts = position.split(':');
       if (parts.length < 3)
         return false;
       final file = parts.slice(0, parts.length - 2).join(':');
@@ -4946,7 +5329,7 @@ class ModuleRequest {
         return false;
       final at = Std.parseInt(parts[parts.length - 2]);
       final list = into.get(answer.kind);
-      final item = {at: at == null ? 0 : at, line: answer.answer};
+      final item = {at: at == null ? 0 : at, line: copy + ' ' + answer.answer};
       if (list == null)
         into.set(answer.kind, [item]);
       else
@@ -4969,11 +5352,26 @@ class ModuleRequest {
       final current = nowMoved.get(kind);
       final left = before == null ? [] : before;
       final right = current == null ? after : current;
-      left.sort((a, b) -> a.at - b.at);
-      right.sort((a, b) -> a.at - b.at);
-      if ([for (item in left) item.line].join('\n') != [for (item in right) item.line].join('\n'))
-        return GenerationCache.answerLine(kind,
-          'facts in the source of the module', 'differ after the edit');
+      // Grouped by the typedef copy that a key names (`@<typedef>`, empty
+      // for a field's own declaration), each group in source order: an edit
+      // that makes a typedef copy other fields of the module's own file
+      // moves its keys, but the answers of each copy keep their order
+      // (genes-f8vc.14.31).
+      function byPosition(a: {at: Int, line: String},
+          b: {at: Int, line: String}): Int {
+        final copyA = a.line.substr(0, a.line.indexOf(' '));
+        final copyB = b.line.substr(0, b.line.indexOf(' '));
+        return copyA != copyB ? compareStrings(copyA,
+          copyB) : a.at != b.at ? a.at
+          - b.at : compareStrings(a.line, b.line);
+      }
+      left.sort(byPosition);
+      right.sort(byPosition);
+      final leftText = [for (item in left) item.line].join(', ');
+      final rightText = [for (item in right) item.line].join(', ');
+      if (leftText != rightText)
+        wrong.push('$kind facts in the source of the module differ after '
+          + 'the edit: now [$rightText] (full request: [$leftText])');
     }
     for (line in now) {
       final answer = GenerationCache.parseAnswer(line);
@@ -4989,16 +5387,152 @@ class ModuleRequest {
           // A new question of a structural edit: the full build answers "no"
           // too when the named module does not reach this one.
           if (!noCycle(answer.name))
-            return line;
+            differs(line, before);
         case 'feature' | 'module' | 'cycle':
           if (before == null ? answer.answer != '1' : before != answer.answer)
-            return line;
+            differs(line, before);
         default:
           if (before != answer.answer)
-            return line;
+            differs(line, before);
       }
     }
-    return null;
+    return wrong;
+  }
+
+  /**
+   * Returns each `SignatureCache` fact that the dependency plan of another
+   * module read in this request (`IncrementalShadow.planOf`) and that can
+   * differ from the stored full request, in the form of `wrongAnswers`.
+   * Empty when each such answer equals the answer of the stored full
+   * request for the same key.
+   *
+   * Why: such a plan belongs to a module that Haxe did not type again, so
+   * its answers are not the requested module's own (the stored entry of the
+   * requested module never asked them, genes-f8vc.14.27). Example: to print
+   * an import of a component module, the requested module asks for the
+   * React Fast Refresh split of that module, and the plan of that module
+   * reads the fields of its private typedefs.
+   *
+   * What this check proves, and what it does not. It can only refuse. The
+   * requested module's own output depends on such a plan through answers
+   * that the requested module records itself: the split of the import
+   * (`refreshSplit`) and import cycles (`cycle`). `wrongAnswers` compares
+   * them with the stored ones; they carry the proof for its files. The
+   * files of other modules are guarded by `foreign-facts-changed`. This
+   * check adds that the late plan read the facts of the stored full
+   * request. An equal answer is the answer of a full build after the edit
+   * when the same typedef captures write each such field, in the same
+   * order:
+   *
+   * - every module of this request other than the requested one is the
+   *   stored one (`decide` checked its epochs, its sources and that Haxe did
+   *   not type it again), so its captures are the stored ones;
+   * - a module outside this request that imports the requested one is typed
+   *   again in the next full build. Its typedefs type the same, because the
+   *   visible public shape of the requested module is equal
+   *   (`public-shape-changed`; the values of an enum abstract are inline
+   *   bodies in the shape). But a capture writes at the positions of fields,
+   *   which the shape does not hold. Such a module writes at the fields of
+   *   its own typedefs, of unchanged modules, and of the requested module's
+   *   typedefs that it extends. These last are fields of the requested
+   *   module's own file, whose facts the module's own questions compare in
+   *   source order (`wrongAnswers`), or fields of other files that its
+   *   typedefs hold, which must be the stored ones (`foreign-fields-changed`,
+   *   review round 2 of genes-ts #273: `First<X> = {> Frame<X>, ...}`
+   *   becomes `{> Frame2<X>, ...}`, and an importer's `{> First<Tone>, ...}`
+   *   then writes at `Frame2.value`);
+   * - the requested module writes the same facts at fields of other files as
+   *   in the full request (`foreign-facts-changed`);
+   * - the order of the captures follows Haxe's list of declarations, which
+   *   this request does not prove. Two typedefs that write different facts
+   *   at one field make a full build depend on that order already
+   *   (genes-f8vc.14.31).
+   *
+   * A fact that the stored full request never read, or read with another
+   * answer, is a refusal.
+   *
+   * The stored answer of a key is the same in each stored entry: the facts
+   * are fixed after typing, and a replayed entry keeps answers that its
+   * replay found equal (`planReplay`). A key with two stored answers is
+   * treated as unknown.
+   */
+  static function planFactAnswers(module: String): Array<String> {
+    final wrong: Array<String> = [];
+    var stored: Null<Map<String, String>> = null;
+    for (other in IncrementalShadow.answeredModules(module))
+      for (line in IncrementalShadow.recordedModule(other).answers) {
+        final answer = GenerationCache.parseAnswer(line);
+        if (!isFactKind(answer.kind))
+          continue;
+        final known = stored == null ? (stored = storedFactAnswers()) : stored;
+        final before = known.get('${answer.kind}\x01${answer.name}');
+        if (before != answer.answer)
+          wrong.push(GenerationCache.answerText(line)
+            + ' (read by the plan of '
+            + '$other; full request: '
+            +
+            (before == null ? 'not asked' : before == CONFLICTING_ANSWERS ? 'two answers' : before)
+            + ')');
+      }
+    return wrong;
+  }
+
+  /** The stored answer of a key that two stored entries answered differently; no answer equals it. */
+  static inline final CONFLICTING_ANSWERS = '\x00two answers';
+
+  /** True for the answer kinds that `IncrementalShadow.recordFact` records. */
+  static function isFactKind(kind: String): Bool {
+    return kind == genes.ts.SignatureCache.ANON_TS
+      || kind == genes.ts.SignatureCache.ANON_SOURCE
+      || kind == genes.ts.SignatureCache.BODY_PARAMS
+      || kind == genes.ts.SignatureCache.BODY_TYPE;
+  }
+
+  /**
+   * Returns the answers of the `SignatureCache` facts of the stored full
+   * request, keyed by `<kind>\x01<key>`: from the entry of each stored
+   * module and from the request-wide answers.
+   */
+  static function storedFactAnswers(): Map<String, String> {
+    final known = new Map<String, String>();
+    function add(line: String): Void {
+      final answer = GenerationCache.parseAnswer(line);
+      if (!isFactKind(answer.kind))
+        return;
+      final key = '${answer.kind}\x01${answer.name}';
+      final before = known.get(key);
+      known.set(key, before == null || before == answer.answer ? answer.answer : CONFLICTING_ANSWERS);
+    }
+    for (name in GenerationCache.storedModules()) {
+      final entry = GenerationCache.entry(name);
+      if (entry != null)
+        for (line in entry.answers)
+          add(line);
+    }
+    for (line in GenerationCache.globalAnswers())
+      add(line);
+    return known;
+  }
+
+  /** The most differences that the reason of `answers-changed` names. */
+  static inline final MAX_NAMED_ANSWERS = 40;
+
+  /**
+   * Returns the reason of an `answers-changed` refusal: how many answers
+   * may differ, then each of them (at most `MAX_NAMED_ANSWERS`), with the
+   * answer of the stored full request. Example:
+   * `2 answers that app.Card asked may differ in a full build: anonTs
+   * src/app/Clip.hx:116:132 = - (full request: +number); ...`.
+   */
+  static function answersChangedReason(module: String,
+      wrong: Array<String>): String {
+    final named = wrong.slice(0, MAX_NAMED_ANSWERS);
+    final rest = wrong.length - named.length;
+    return
+      (wrong.length == 1 ? 'an answer that $module asked may differ' : '${wrong.length} answers that $module asked may differ')
+      + ' in a full build: '
+      + named.join('; ')
+      + (rest > 0 ? '; and $rest more' : '');
   }
 
   /**
@@ -5032,6 +5566,8 @@ class ModuleRequest {
       checkMs: GenerationChangeSet.milliseconds(checkSeconds),
       rootMs: GenerationChangeSet.milliseconds(shapeSeconds + rootSeconds),
       profileMs: GenerationChangeSet.milliseconds(profileSeconds),
+      dependencyListMs: GenerationChangeSet.milliseconds(HaxeDependencies.seconds),
+      newMacroStateModules: HaxeDependencies.newMacroStateModules,
       digestMs: GenerationChangeSet.milliseconds(digestSeconds),
       hashedSources: hashed,
       trustedSources: trustedSources,
@@ -5059,6 +5595,8 @@ class ModuleRequest {
       digestMs: GenerationChangeSet.milliseconds(digestSeconds),
       factsMs: GenerationChangeSet.milliseconds(factsSeconds),
       profileMs: GenerationChangeSet.milliseconds(profileSeconds),
+      dependencyListMs: GenerationChangeSet.milliseconds(HaxeDependencies.seconds),
+      newMacroStateModules: HaxeDependencies.newMacroStateModules,
       advanced: advanced,
       advancedCheck: advancedCheck,
       measure: RequestMeasure.report()
@@ -5084,7 +5622,8 @@ class ModuleRequest {
   /**
    * Returns every record that a module request reads as one plain text,
    * sorted, so that two requests can be compared line by line
-   * (genes-f8vc.14.8): the stored `--main` class, the generation cache
+   * (genes-f8vc.14.8): the stored `--main` class, the roots beside it
+   * (`ProgramRoots.text`, genes-f8vc.14.12), the generation cache
    * outside its entries (`GenerationCache.cacheText`), the proven content of
    * each source file, the text of each module of the stored program
    * (`moduleText`) and the indexes (`indexesText`).
@@ -5103,8 +5642,11 @@ class ModuleRequest {
     final buffer = new StringBuf();
     buffer.add('records ${storedKey == null ? 'none' : 'stored'}\n');
     buffer.add('main $storedMain\n');
+    // Fixed order: the init macros of the full request (genes-f8vc.14.8),
+    // then its roots beside `--main` (genes-f8vc.14.12).
     for (text in storedInitMacros)
       buffer.add('init-macro $text\n');
+    buffer.add(ProgramRoots.text(storedRoots));
     buffer.add(GenerationCache.cacheText());
     for (file in sortedKeys([for (name in storedFiles.keys()) name => true])) {
       final content = storedFiles.get(file);
@@ -5164,6 +5706,10 @@ class ModuleRequest {
       for (line in record.positions.split('\n'))
         if (line.length > 0)
           buffer.add('  position $line\n');
+      for (line in record.foreignFacts)
+        buffer.add('  foreign-fact $line\n');
+      for (line in record.foreignFields)
+        buffer.add('  foreign-field $line\n');
     }
     final classes = storedClassFacts.get(module);
     if (classes != null) {
@@ -5908,6 +6454,14 @@ class ModuleRequest {
    * `class Card` moves the class one line down, and the map of every module
    * that imports `Card` changes in a full build, although no other output
    * text does.
+   *
+   * Also each field of an anonymous structure that a typedef body holds and
+   * that a file of the module declares, by the typedef and its field path
+   * (genes-f8vc.14.31). A typedef of another module that copies these fields
+   * (`typedef Use = {> First<Tone>, ...}`) prints them with these
+   * positions in its map. Example: `typedef First<X> = {> S<X>, extra:
+   * Int}` becomes `{> S2<X>, extra: Int}`; the field `First.value` now has
+   * the position of `S2.value`, and the map of the module of `Use` changes.
    */
   static function importedPositions(types: Array<Type>): String {
     if (!Context.defined('debug') && !Context.defined('js_source_map'))
@@ -5937,8 +6491,117 @@ class ModuleRequest {
           add(TypeUtil.baseTypeFullName(base), base.pos);
       }
     }
+    final ownFiles = new Map<String, Bool>();
+    for (type in types) {
+      final pos = positionOf(type);
+      if (pos != null)
+        ownFiles.set(Context.getPosInfos(pos).file, true);
+    }
+    function addFields(label: String, type: Type, depth: Int): Void {
+      if (depth > 64)
+        return;
+      switch type {
+        case TLazy(force):
+          addFields(label, force(), depth + 1);
+        case TAnonymous(_.get() => anonymous):
+          for (field in anonymous.fields) {
+            final path = '$label.${field.name}';
+            if (ownFiles.exists(Context.getPosInfos(field.pos).file))
+              add('field $path', field.pos);
+            addFields(path, field.type, depth + 1);
+          }
+        case TInst(_, params) | TEnum(_, params) | TAbstract(_, params) |
+          TType(_, params):
+          for (param in params)
+            addFields(label, param, depth + 1);
+        case TFun(args, ret):
+          for (arg in args)
+            addFields(label, arg.t, depth + 1);
+          addFields(label, ret, depth + 1);
+        default:
+      }
+    }
+    for (type in types)
+      switch type {
+        case TType(reference, _):
+          final definition = reference.get();
+          addFields(TypeUtil.baseTypeFullName(definition), definition.type, 0);
+        default:
+      }
     lines.sort(compareStrings);
     return lines.join('\n');
+  }
+
+  /**
+   * Returns the source positions (`<file>:<min>:<max>`, as the facts of
+   * `genes.ts.SignatureCache` key them) of each field of an anonymous
+   * structure that a typedef of `types` holds and that another file
+   * declares, sorted, each once. It reads the typed typedefs, so a request
+   * whose `SignatureCache` facts came from kept buckets gives the same list.
+   *
+   * Why (review round 2 of genes-ts #273): a typedef that copies the fields
+   * of a typedef of another file (`typedef First<X> = {> Frame<X>, extra:
+   * Int}`) holds those fields with their own positions. A typedef of
+   * another module that extends it (`typedef Use = {> First<Tone>, ...}`)
+   * writes its facts there, and both files print them. When `First` copies
+   * `Frame2` instead, the signature and the visible shape stay, but a full
+   * build types that other module again and it writes at the fields of
+   * `Frame2`. A module request does not see that module, so the list of
+   * such fields must stay (`foreign-fields-changed`).
+   *
+   * The walk is the one of `SignatureCache.captureAnonFieldTypes`: the
+   * fields of an anonymous structure and their types, the argument of
+   * `Null`, the type arguments of a named type (not its body), function
+   * arguments and results. A field of a file of the module itself is left
+   * out, so a literal edit that moves the module's own fields changes
+   * nothing; a typedef that a macro made with fields of another file counts
+   * as long as those fields stay the same.
+   */
+  static function foreignFieldsOf(types: Array<Type>): Array<String> {
+    final ownFiles = new Map<String, Bool>();
+    for (type in types) {
+      final pos = positionOf(type);
+      if (pos != null)
+        ownFiles.set(Context.getPosInfos(pos).file, true);
+    }
+    final found = new Map<String, Bool>();
+    function walk(type: Type, depth: Int): Void {
+      if (depth > 64)
+        return;
+      switch type {
+        case TLazy(force):
+          walk(force(), depth + 1);
+        case TAnonymous(_.get() => anonymous):
+          for (field in anonymous.fields) {
+            final info = Context.getPosInfos(field.pos);
+            if (!ownFiles.exists(info.file))
+              found.set('${info.file}:${info.min}:${info.max}', true);
+            walk(field.type, depth + 1);
+          }
+        case TInst(_, params) | TEnum(_, params) | TAbstract(_, params) |
+          TType(_, params):
+          for (param in params)
+            walk(param, depth + 1);
+        case TFun(args, ret):
+          for (arg in args)
+            walk(arg.t, depth + 1);
+          walk(ret, depth + 1);
+        case TDynamic(inner) if (inner != null):
+          walk(inner, depth + 1);
+        case TMono(reference) if (reference.get() != null):
+          walk(reference.get(), depth + 1);
+        default:
+      }
+    }
+    for (type in types)
+      switch type {
+        case TType(reference, _):
+          walk(reference.get().type, 0);
+        default:
+      }
+    final keys = [for (key in found.keys()) key];
+    keys.sort(compareStrings);
+    return keys;
   }
 
   /**

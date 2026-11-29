@@ -163,6 +163,31 @@ const raceMacro = `package mr;\n\nimport haxe.macro.Context;\n\nclass Race {\n`
   + `      sys.io.File.saveContent(file, StringTools.replace(sys.io.File.getContent(file), parts[1], parts[2]));\n`
   + `    });\n  }\n}\n`;
 const raceArgs = ["--macro", `mr.Race.install(${JSON.stringify(raceFlag)}, ${JSON.stringify(path.join(workspace, "src"))})`];
+
+/**
+ * A test double for an editor that saves a file twice inside one whole
+ * second while Haxe runs a full request (genes-f8vc.14.24): `mr.Strip`, an
+ * init macro given after `genes.Generator.use()` (so after Genes walked the
+ * included folders), replaces a text in the file that `strip.flag` names,
+ * before Haxe's own `include` walk parses the file, and puts the old content
+ * back in `onAfterTyping` with the modification time of the first save
+ * (`touch -r`), so Haxe's file-time check cannot see the second save. It
+ * runs only in a request with `--main` (a cold build or a full request), so
+ * the module request of a step never takes the flag.
+ */
+const stripMacro = `package mr;\n\nimport haxe.macro.Context;\n\nclass Strip {\n`
+  + `  public static function install(flag: String, sources: String): Void {\n`
+  + `    if (!sys.FileSystem.exists(flag)\n`
+  + `      || haxe.macro.Compiler.getConfiguration().args.indexOf('--main') < 0)\n      return;\n`
+  + `    final parts = sys.io.File.getContent(flag).split('|');\n`
+  + `    sys.FileSystem.deleteFile(flag);\n    final file = sources + '/' + parts[0];\n`
+  + `    final original = sys.io.File.getContent(file);\n`
+  + `    sys.io.File.saveContent(file, StringTools.replace(original, parts[1], parts[2]));\n`
+  + `    Sys.command('touch', ['-r', file, flag + '.time']);\n`
+  + `    Context.onAfterTyping(_ -> {\n      sys.io.File.saveContent(file, original);\n`
+  + `      Sys.command('touch', ['-r', flag + '.time', file]);\n    });\n  }\n}\n`;
+const stripFlag = path.join(tempRoot, "strip.flag");
+const stripArgs = ["--macro", `mr.Strip.install(${JSON.stringify(stripFlag)}, ${JSON.stringify(path.join(workspace, "src"))})`];
 const timeoutMs = 180_000;
 const keepControl = process.argv.includes("--keep-control");
 /** `--sweep` runs only the scripted structural sweep (`sweepGroup`). */
@@ -266,6 +291,15 @@ type Step = {
   /** A save (`file|from|to`) that lands while Haxe types the full request. */
   readonly raceOnFull?: string;
   /**
+   * A save (`file|from|to`, under `src/`) that lands after Genes walked the
+   * included folders and before Haxe's own `include` walk, and a second
+   * save that puts the file back in the same whole second (`mr.Strip`), in
+   * the cold build and in the full request of the step. Both see the first
+   * save, so they must still be equal. Only for a step without a module
+   * request: the cold build of a preview would take the flag.
+   */
+  readonly stripOnFull?: string;
+  /**
    * A save (`file|from|to`, under `src/`) after Genes read the file and before
    * Haxe parses it, reverted after typing (`mr.Flip`), in the module request.
    */
@@ -368,6 +402,15 @@ type Group = {
   readonly dce?: "std" | "full";
   /** The `--main` class of the full requests; `mr.Main` when not given. */
   readonly main?: string;
+  /**
+   * More roots of the full requests only (genes-f8vc.14.12): class-name
+   * arguments and `--macro include(...)` lines. A module request leaves
+   * them out, as the development session does
+   * (`moduleRequestArguments` of `tooling/src/session`).
+   */
+  readonly programRoots?: ReadonlyArray<string>;
+  /** Give `programRoots` before `--macro genes.Generator.use()` instead of after the class paths. */
+  readonly rootsBeforeGenes?: boolean;
   /**
    * Extra Haxe arguments given before `--macro genes.Generator.use()`: an
    * after-typing callback registered here runs after the passes of Genes.
@@ -1353,6 +1396,37 @@ function earlyInitMacroGroups(): ReadonlyArray<Group> {
           id: "Fresh saved in the same whole second",
           apply: () => editInSameSecond("Fresh.hx", "return 'one';", "return 'two';"),
           initRefusal: "full"
+        }
+      ]
+    },
+    {
+      // The same init macro written as one argument, `--macro=<call>`, as
+      // Haxe 4.3.7 accepts it and keeps it in
+      // `Compiler.getConfiguration().args` (genes-f8vc.14.22). Before the
+      // fix, Genes looked only for `--macro` as an argument of its own, so
+      // the init-macro rule missed this macro: the full request of step 1
+      // was refused only by the kept-stale check, and the module request of
+      // step 2 was refused as `stale-source` instead of by this rule.
+      name: "early-init-inline-macro",
+      files: {
+        "mr/Main.hx": mainWith(["trace(Fresh.run());"]),
+        "mr/Fresh.hx": freshWith("one"),
+        "mr/Early.hx": earlyMacro
+      },
+      argsBeforeGenes: ["--macro=mr.Early.install()"],
+      noInvalidate: true,
+      steps: [
+        {
+          id: "Fresh saved with its modification time kept (inline --macro=)",
+          apply: () => editSameSecond("Fresh.hx", "return 'one';", "return 'two';"),
+          initRefusal: "full"
+        },
+        {
+          id: "Fresh saved again with its modification time kept, preview of Fresh (inline --macro=)",
+          apply: () => editSameSecond("Fresh.hx", "return 'two';", "return 'six';"),
+          module: "mr.Fresh",
+          initRefusal: "module",
+          expect: "preview"
         }
       ]
     },
@@ -2653,6 +2727,28 @@ function privateReachGroups(): ReadonlyArray<Group> {
       ]
     },
     {
+      // The same project init macro written as one argument,
+      // `--macro=<call>` (genes-f8vc.14.22). Before the fix, Genes did not
+      // see it, so the private method previewed.
+      name: "std-private-init-macro-inline",
+      dce: "std",
+      extraArgs: ["--macro=mr.Spy.install()"],
+      files: {
+        ...ownMain(["Pod"]),
+        "mr/Spy.hx": "package mr;\n\nclass Spy {\n  public static function install(): Void {}\n}\n",
+        ...extensionCallFiles("Pod", {
+          user: "  public static function show(): String {\n    return new Pod().title();\n  }\n"
+        })
+      },
+      steps: [
+        { id: "std: a private method with a fresh name in a program with an inline --macro= project init macro (public-shape-changed)",
+          apply: () => edit("Pod.hx", "  public function title(): String {",
+            "  function spare(): String {\n    return 'spare';\n  }\n\n  public function title(): String {"),
+          module: "mr.Pod", expect: "public-shape-changed",
+          check: reasonNames("--macro mr.Spy.install() is an init macro outside Genes") }
+      ]
+    },
+    {
       // The two project-macro rows of `std-structural` (genes-f8vc.14.7), in
       // a program of their own: a project macro makes every private field of
       // the program visible, so the private-function previews of
@@ -2964,11 +3060,1430 @@ function chainGroups(): ReadonlyArray<Group> {
   ];
 }
 
+/** Writes a new file under `src/` (or one outside it, with `../`) and moves its time. */
+function addSource(relative: string, text: string): void {
+  const file = path.join(workspace, "src", relative);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, text);
+  touch(file);
+  saved.add(file);
+}
+
+/** Deletes a file under `src/`. */
+function removeSource(relative: string): void {
+  const file = path.join(workspace, "src", relative);
+  rmSync(file);
+  saved.add(file);
+}
+
+/** A class `<pack>.<name>` whose `text()` returns `literal` and calls each of `uses`. */
+function rootClass(pack: string, name: string, literal: string,
+    uses: ReadonlyArray<string> = [], imports: ReadonlyArray<string> = []): string {
+  return `package ${pack};\n\n${imports.map((module) => `import ${module};\n`).join("")}`
+    + `\nclass ${name} {\n  public static function text(): String {\n`
+    + `    return '${literal}'${uses.map((use) => ` + ' ' + ${use}`).join("")};\n  }\n}\n`;
+}
+
+/**
+ * Programs with roots beside `--main` (genes-f8vc.14.12): a class-name
+ * argument, a recursive `--macro include(...)`, a non-recursive one, and
+ * a program shaped like Caffeine's development build (`--main`, four
+ * non-recursive includes, `-dce std`). Only the full requests have these
+ * roots; a module request leaves them out, as the development session
+ * does. Each root holds a module that only the root brings into the program
+ * and a module that only that module imports. Before genes-f8vc.14.12
+ * Genes knew only the `--main` root, so every module request of these
+ * groups was refused with `module-may-leave`.
+ */
+function extraRootGroups(): ReadonlyArray<Group> {
+  const button = (from: string, to: string) => () => edit("Button.hx", from, to);
+  const includeFiles = {
+    "mr/inc/Card.hx": rootClass("mr.inc", "Card", "card", ["CardHelp.text()", "mr.Theme.color()"]),
+    "mr/inc/CardHelp.hx": rootClass("mr.inc", "CardHelp", "help"),
+    "mr/inc/sub/Deep.hx": rootClass("mr.inc.sub", "Deep", "deep", ["DeepHelp.text()"]),
+    "mr/inc/sub/DeepHelp.hx": rootClass("mr.inc.sub", "DeepHelp", "deep help")
+  };
+  return [
+    {
+      name: "roots-class-name",
+      dce: "std",
+      files: {
+        "mr/extra/Format.hx": rootClass("mr.extra", "Format", "format",
+          ["FormatHelp.text()", "mr.Theme.color()"]),
+        "mr/extra/FormatHelp.hx": rootClass("mr.extra", "FormatHelp", "format help")
+      },
+      programRoots: ["mr.extra.Format"],
+      steps: [
+        { id: "roots: literal edit beside a class-name root", apply: button("return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "preview" },
+        { id: "roots: literal edit of the class-name root",
+          apply: () => editSource("mr/extra/Format.hx", "'format'", "'format!'"),
+          module: "mr.extra.Format", expect: "preview" },
+        { id: "roots: literal edit of a module that only the root imports",
+          apply: () => editSource("mr/extra/FormatHelp.hx", "'format help'", "'format help!'"),
+          module: "mr.extra.FormatHelp", expect: "preview" },
+        { id: "roots: structural edit of the class-name root",
+          apply: () => editSource("mr/extra/Format.hx", "'format!'", "'format!' + more()"
+            + ";\n  }\n\n  static function more(): String {\n    return 'more'"),
+          module: "mr.extra.Format", expect: "preview" },
+        { id: "roots: the class-name root drops its only import of a module (module-may-leave)",
+          apply: () => editSource("mr/extra/Format.hx", " + ' ' + FormatHelp.text()", ""),
+          module: "mr.extra.Format", expect: "module-may-leave" }
+      ]
+    },
+    {
+      name: "roots-include-recursive",
+      dce: "std",
+      files: includeFiles,
+      programRoots: ["--macro", "include('mr.inc')"],
+      steps: [
+        { id: "include: literal edit beside a recursive include", apply: button("return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "preview" },
+        { id: "include: literal edit of a module in a subfolder of the include",
+          apply: () => editSource("mr/inc/sub/Deep.hx", "'deep'", "'deep!'"),
+          module: "mr.inc.sub.Deep", expect: "preview" },
+        { id: "include: structural edit of a module that only an included module imports",
+          apply: () => editSource("mr/inc/sub/DeepHelp.hx", "    return 'deep help';",
+            "    return 'deep help' + extra();\n  }\n\n  static function extra(): String {\n    return '+';"),
+          module: "mr.inc.sub.DeepHelp", expect: "preview" },
+        { id: "include: a new file in a subfolder of the include (include-changed)",
+          apply: () => {
+            addSource("mr/inc/sub/Fresh.hx", rootClass("mr.inc.sub", "Fresh", "fresh"));
+            edit("Button.hx", "return 'Save!';", "return 'Save';");
+          }, module: "mr.Button", expect: "include-changed" },
+        // A file that Genes first sees in a full request is unknown once
+        // (genes-f8vc.14.11). An included file is not: the full request
+        // read it before typing, when it walked the included folders
+        // (`ProgramRoots.beginRequest`), so it proves what Haxe parsed.
+        { id: "include: first module request after the new file was built",
+          apply: button("return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "preview" },
+        { id: "include: literal edit after the new file was built", apply: button("return 'Save!';", "return 'Save';"),
+          module: "mr.Button", expect: "preview" },
+        // A removed file of the stored program is a changed source before
+        // the include rule is checked.
+        { id: "include: a file of the include is removed (source-changed)",
+          apply: () => {
+            removeSource("mr/inc/sub/Fresh.hx");
+            edit("Button.hx", "return 'Save';", "return 'Save!';");
+          }, module: "mr.Button", expect: "source-changed" },
+        { id: "include: a changed include argument (session-changed)",
+          apply: () => {
+            groupProgramRoots = ["--macro", "include('mr.inc', true, ['mr.inc.sub.Deep'])"];
+            edit("Button.hx", "return 'Save!';", "return 'Save';");
+          }, module: "mr.Button", expect: "session-changed" },
+        { id: "include: literal edit with an ignore list", apply: button("return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "preview" }
+      ]
+    },
+    {
+      name: "roots-include-flat",
+      dce: "std",
+      files: includeFiles,
+      programRoots: ["--macro", "include('mr.inc', false)"],
+      steps: [
+        { id: "include flat: literal edit beside a non-recursive include", apply: button("return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "preview" },
+        { id: "include flat: literal edit of an included module",
+          apply: () => editSource("mr/inc/Card.hx", "'card'", "'card!'"),
+          module: "mr.inc.Card", expect: "preview" },
+        { id: "include flat: a new file in a subfolder that the include leaves out",
+          apply: () => {
+            addSource("mr/inc/sub/Fresh.hx", rootClass("mr.inc.sub", "Fresh", "fresh"));
+            edit("Button.hx", "return 'Save!';", "return 'Save';");
+          }, module: "mr.Button", expect: "preview" },
+        { id: "include flat: a new file in the included folder (include-changed)",
+          apply: () => {
+            addSource("mr/inc/Fresh.hx", rootClass("mr.inc", "Fresh", "fresh"));
+            edit("Button.hx", "return 'Save';", "return 'Save!';");
+          }, module: "mr.Button", expect: "include-changed" }
+      ]
+    },
+    {
+      name: "roots-include-before-genes",
+      dce: "std",
+      files: includeFiles,
+      programRoots: ["--macro", "include('mr.inc', false)"],
+      rootsBeforeGenes: true,
+      steps: [
+        { id: "include before Genes: literal edit", apply: button("return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "preview" },
+        { id: "include before Genes: a new file in the included folder (include-changed)",
+          apply: () => {
+            addSource("mr/inc/Fresh.hx", rootClass("mr.inc", "Fresh", "fresh"));
+            edit("Button.hx", "return 'Save!';", "return 'Save';");
+          }, module: "mr.Button", expect: "include-changed" }
+      ]
+    },
+    // Under `-dce full` an included module that dead-code elimination
+    // keeps can keep a field of the edited module. Before genes-f8vc.14.12
+    // the module request did not see the new file and published
+    // `mr/Button.ts` without `unused`, which cold keeps.
+    dceFullIncludeGroup("roots-include-dce-full", [], ["--macro", "include('mr.inc', false)"]),
+    // Review of #269: Haxe also takes an option and its value as one
+    // argument with `=`. On 0723e4e8 `-D=probe_inline` took the next
+    // argument as its value, and `--macro=include(...)` was not read, so
+    // the include line was missed and both previews were stale.
+    dceFullIncludeGroup("roots-inline-define-dce-full", ["-D=probe_inline"],
+      ["--macro", "include('mr.inc', false)"]),
+    dceFullIncludeGroup("roots-inline-macro-dce-full", [], ["--macro=include('mr.inc',false)"]),
+    {
+      // On 0723e4e8 `-D=probe_inline` took the class name as its value
+      // (`module-may-leave`, safe but no preview).
+      name: "roots-inline-define-class-name",
+      dce: "std",
+      extraArgs: ["-D=probe_inline"],
+      files: {
+        "mr/extra/Format.hx": rootClass("mr.extra", "Format", "format", ["mr.Theme.color()"])
+      },
+      programRoots: ["mr.extra.Format"],
+      steps: [
+        { id: "inline define: literal edit beside a class-name root", apply: button("return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "preview" }
+      ]
+    },
+    {
+      // A file of the included folder with no declaration outside macro
+      // code: Haxe parses it and adds nothing. On 0723e4e8 it made the roots
+      // unknown, so every module request was refused (`include-changed`).
+      name: "probe-macro-only-module",
+      dce: "std",
+      files: {
+        ...includeFiles,
+        "mr/inc/MacroOnly.hx": "package mr.inc;\n\n#if macro\nclass MacroOnly {\n  public static function make() {}\n}\n#end\n"
+      },
+      programRoots: ["--macro", "include('mr.inc', false)"],
+      steps: [
+        { id: "macro-only module: literal edit beside it", apply: button("return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "preview" },
+        { id: "macro-only module: it gets a declaration (include-changed)",
+          apply: () => {
+            editSource("mr/inc/MacroOnly.hx", "#end\n", "#end\n\nclass MacroOnlyRuntime {\n  public static function text(): String {\n    return 'runtime';\n  }\n}\n");
+            edit("Button.hx", "return 'Save!';", "return 'Save';");
+          }, module: "mr.Button", expect: "include-changed" }
+      ]
+    },
+    {
+      // Review round 2 of #269: a client that sends no `server/invalidate`
+      // saves a declaration-less included file in the same second. Haxe's
+      // file-time check misses it, and Genes proved no content of it, so
+      // on d8b4b5ad the full request kept the old parse (differs from cold:
+      // `mr/Button.ts`, `mr/inc/Late.ts`) and the next preview was stale.
+      // Now the full request makes Haxe parse such a file again.
+      name: "probe-late-macro-only-module",
+      noInvalidate: true,
+      files: {
+        "mr/inc/Card.hx": `package mr.inc;\n\n@:keep\nclass Card {\n  public static function text(): String {\n`
+          + `    return 'card ' + mr.Theme.color();\n  }\n}\n`,
+        "mr/inc/Late.hx": `package mr.inc;\n\n#if macro\n@:keep\nclass Late {\n`
+          + `  public static function text(): String {\n    return @:privateAccess mr.Button.unused();\n  }\n}\n#end\n`
+      },
+      programRoots: ["--macro", "include('mr.inc', false)"],
+      steps: [
+        { id: "late macro-only: literal edit beside it", apply: () => edit("Button.hx", "return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "preview" },
+        { id: "late macro-only: the file gets a class in the same second (include-changed)",
+          apply: () => {
+            editSameSecond("inc/Late.hx", "#if macro", "#if !acro");
+            edit("Button.hx", "return 'Save!';", "return 'Save';");
+          }, module: "mr.Button", expect: "include-changed" },
+        { id: "late macro-only: literal edit after the full request built the class",
+          apply: () => edit("Button.hx", "return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "preview" }
+      ]
+    },
+    declarationlessRaceGroup("roots-declarationless-race", "mr/inc", "mr.inc"),
+    // The same race on the class path that Haxe gives without `-cp`: the
+    // folder of the request, which the walk spells `./rootinc/Late.hx` and
+    // Haxe's positions spell `rootinc/Late.hx` (genes-f8vc.14.24).
+    declarationlessRaceGroup("roots-declarationless-race-root-class-path", "../rootinc", "rootinc"),
+    {
+      // genes-f8vc.14.24: an init macro given before Genes that loads an
+      // included module by name can make Haxe use its old parse of a file
+      // without a declaration before Genes walks the folder. On 339b4855
+      // Genes noted no content of such a file, so the init macro rule did
+      // not see its change: when the file was saved in the same second after
+      // a module request had parsed it (no server/invalidate), the full
+      // request kept the old parse and differed from cold. Now the full
+      // request notes what Haxe parsed for each such file: the first time it
+      // cannot prove it (the roots are unknown, and the next full request is
+      // refused once), and a change of the file is refused once
+      // (`GENES-MODULE-REQUEST-003`).
+      name: "roots-declarationless-early-macro",
+      noInvalidate: true,
+      files: {
+        "mr/EarlyInclude.hx": `package mr;\n\n#if macro\nclass EarlyInclude {\n`
+          + `  public static function install(): Void {\n`
+          + `    haxe.macro.Context.getModule('mr.inc.Late');\n  }\n}\n#end\n`,
+        "mr/inc/Card.hx": `package mr.inc;\n\n@:keep\nclass Card {\n  public static function text(): String {\n`
+          + `    return 'card ' + mr.Theme.color();\n  }\n}\n`,
+        "mr/inc/Late.hx": `package mr.inc;\n\n#if macro\n@:keep\nclass Late {\n`
+          + `  public static function text(): String {\n    return @:privateAccess mr.Button.unused();\n  }\n}\n#end\n`
+      },
+      argsBeforeGenes: ["--macro", "mr.EarlyInclude.install()"],
+      programRoots: ["--macro", "include('mr.inc', false)"],
+      steps: [
+        // No step edits `mr/Button.hx`: the init macro rule would refuse
+        // each module request of a changed file once, which is not what
+        // these steps show.
+        { id: "early macro: Genes has not proven the file without a declaration (include-changed)",
+          apply: () => {}, module: "mr.Button", expect: "include-changed", initRefusal: "full" },
+        { id: "early macro: module request after the full request proved the file",
+          apply: () => {}, module: "mr.Button", expect: "preview" },
+        // The module request runs the early macro too, so Haxe holds a parse
+        // of the file without the class when the save lands after it.
+        { id: "early macro: only the file without a declaration gets a class, in the same second",
+          apply: () => {}, module: "mr.Button", expect: "preview",
+          afterModule: () => editSameSecond("inc/Late.hx", "#if macro", "#if !acro"),
+          initRefusal: "full" },
+        { id: "early macro: module request after the full request built the class",
+          apply: () => {},
+          module: "mr.Button", expect: "preview" }
+      ]
+    },
+    earlyMacroRestoreGroup("roots-early-macro-module-restore", "module"),
+    earlyMacroRestoreGroup("roots-early-macro-display-restore", "display"),
+    {
+      // genes-f8vc.14.24: the `root empty` lines of the records text follow
+      // the module names, not the order in which the file system lists the
+      // folder (APFS lists these files in another order).
+      name: "roots-empty-order",
+      dce: "std",
+      files: {
+        ...includeFiles,
+        ...Object.fromEntries(["Zeta", "Alpha", "Mid", "Beta", "Omega", "Kappa", "Delta"].map((name) =>
+          [`mr/inc/${name}.hx`, `package mr.inc;\n\n#if macro\nclass ${name} {}\n#end\n`]))
+      },
+      programRoots: ["--macro", "include('mr.inc', false)"],
+      steps: [
+        { id: "empty order: literal edit beside seven files without a declaration",
+          apply: button("return 'Save';", "return 'Save!';"), module: "mr.Button", expect: "preview" }
+      ]
+    },
+    {
+      name: "roots-include-ignore-wildcard",
+      dce: "std",
+      files: includeFiles,
+      programRoots: ["--macro", "include('mr.inc', true, ['mr.inc.sub*'])"],
+      steps: [
+        { id: "ignore wildcard: literal edit", apply: button("return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "preview" },
+        { id: "ignore wildcard: a new file in an ignored folder",
+          apply: () => {
+            addSource("mr/inc/sub/Fresh.hx", rootClass("mr.inc.sub", "Fresh", "fresh"));
+            edit("Button.hx", "return 'Save!';", "return 'Save';");
+          }, module: "mr.Button", expect: "preview" },
+        { id: "ignore wildcard: a new file in the included folder (include-changed)",
+          apply: () => {
+            addSource("mr/inc/Fresh.hx", rootClass("mr.inc", "Fresh", "fresh"));
+            edit("Button.hx", "return 'Save';", "return 'Save!';");
+          }, module: "mr.Button", expect: "include-changed" }
+      ]
+    },
+    {
+      // `classPaths` given: only the folder `lib` (relative to the request).
+      name: "roots-include-class-paths",
+      dce: "std",
+      extraArgs: ["-cp", "lib"],
+      files: {
+        "../lib/canvas/Surface.hx": rootClass("canvas", "Surface", "surface", ["canvas.Paint.text()"]),
+        "../lib/canvas/Paint.hx": rootClass("canvas", "Paint", "paint")
+      },
+      programRoots: ["--macro", "include('canvas', false, null, ['lib'])"],
+      steps: [
+        { id: "class paths: literal edit", apply: button("return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "preview" },
+        { id: "class paths: literal edit of an included module",
+          apply: () => editSource("../lib/canvas/Paint.hx", "'paint'", "'paint!'"),
+          module: "canvas.Paint", expect: "preview" },
+        { id: "class paths: a new file in the included folder (include-changed)",
+          apply: () => {
+            addSource("../lib/canvas/Fresh.hx", rootClass("canvas", "Fresh", "fresh"));
+            edit("Button.hx", "return 'Save!';", "return 'Save';");
+          }, module: "mr.Button", expect: "include-changed" }
+      ]
+    },
+    {
+      // Haxe skips the optional `Bool` and takes `['x']` as `ignore`; Genes
+      // reads each argument in its place only, so the roots are unknown.
+      // (Haxe 4.3.7 takes only constant arguments in an init macro and
+      // rejects `#if` around it, so this is the include line that Genes
+      // cannot read and Haxe accepts.)
+      name: "roots-include-wrong-argument",
+      dce: "std",
+      files: includeFiles,
+      programRoots: ["--macro", "include('mr.inc', ['x'])"],
+      steps: [
+        { id: "wrong argument: an array where include takes a Bool (include-changed)",
+          apply: button("return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "include-changed" }
+      ]
+    },
+    caffeineShapedGroup()
+  ];
+}
+
+/**
+ * An include under `-dce full` (genes-f8vc.14.12): `mr.inc.Card` is
+ * `@:keep`, a literal edit of `mr.Button` previews, and a new `@:keep` class
+ * in the included folder that calls the private `mr.Button.unused()` is
+ * refused (`include-changed`), because cold then keeps `unused`.
+ * `extraArgs` go to every request, `programRoots` to the full requests.
+ */
+function dceFullIncludeGroup(name: string, extraArgs: ReadonlyArray<string>,
+    programRoots: ReadonlyArray<string>): Group {
+  const button = (from: string, to: string) => () => edit("Button.hx", from, to);
+  return {
+    name,
+    extraArgs,
+    files: {
+      "mr/inc/Card.hx": `package mr.inc;\n\n@:keep\nclass Card {\n  public static function text(): String {\n`
+        + `    return 'card ' + mr.Theme.color();\n  }\n}\n`
+    },
+    programRoots,
+    steps: [
+      { id: `${name}: literal edit beside an include`, apply: button("return 'Save';", "return 'Save!';"),
+        module: "mr.Button", expect: "preview" },
+      { id: `${name}: a new kept file of the include uses a field of the edited module (include-changed)`,
+        apply: () => {
+          addSource("mr/inc/Caller.hx", `package mr.inc;\n\n@:keep\nclass Caller {\n`
+            + `  public static function text(): String {\n    return @:privateAccess mr.Button.unused();\n  }\n}\n`);
+          edit("Button.hx", "return 'Save!';", "return 'Save';");
+        }, module: "mr.Button", expect: "include-changed" }
+    ]
+  };
+}
+
+/**
+ * A listed file that loses its class while a full request runs
+ * (genes-f8vc.14.24, review round 3 of #269). Under `-dce full`,
+ * `include('<pack>', false)` adds `Late`, a `@:keep` class that keeps the
+ * private `mr.Button.unused`. In step 2, `mr.Strip` removes the class after
+ * Genes walked the folder and before Haxe's walk, and puts it back after
+ * typing with the same modification time; the session invalidates only
+ * `mr/Button.hx`. Haxe keeps the parse without the class. On 339b4855 Genes
+ * kept the old digest of the file as proven, so the full request of step 3
+ * kept that parse and differed from cold (`mr/Button.ts`, `<folder>/Late.ts`),
+ * and step 4 published a stale preview. `folder` is the included folder
+ * relative to `src/`.
+ */
+function declarationlessRaceGroup(name: string, folder: string, pack: string): Group {
+  return {
+    name,
+    files: {
+      "mr/Strip.hx": stripMacro,
+      [`${folder}/Card.hx`]: `package ${pack};\n\n@:keep\nclass Card {\n  public static function text(): String {\n`
+        + `    return 'card ' + mr.Theme.color();\n  }\n}\n`,
+      [`${folder}/Late.hx`]: `package ${pack};\n\n#if !acro\n@:keep\nclass Late {\n`
+        + `  public static function text(): String {\n    return @:privateAccess mr.Button.unused();\n  }\n}\n#end\n`
+    },
+    extraArgs: stripArgs,
+    programRoots: ["--macro", `include('${pack}', false)`],
+    steps: [
+      { id: `${name}: literal edit beside the kept class`, apply: () => edit("Button.hx", "return 'Save';", "return 'Save!';"),
+        module: "mr.Button", expect: "preview" },
+      { id: `${name}: the class goes and comes back in one second while the full request runs`,
+        apply: () => edit("Button.hx", "return 'Save!';", "return 'Save';"),
+        stripOnFull: `${folder}/Late.hx|#if !acro|#if macro` },
+      // The second walk saw the file change while the request ran, so the
+      // roots are unknown until the next full request.
+      { id: `${name}: module request after the race (include-changed)`,
+        apply: () => edit("Button.hx", "return 'Save';", "return 'Save!';"),
+        module: "mr.Button", expect: "include-changed" },
+      { id: `${name}: literal edit after the full request parsed the class again`,
+        apply: () => edit("Button.hx", "return 'Save!';", "return 'Save';"),
+        module: "mr.Button", expect: "preview" }
+    ]
+  };
+}
+
+/**
+ * Another request makes Haxe parse an included file without its class, and
+ * a save puts the class back in the same whole second (genes-f8vc.14.24,
+ * review of #270 on 4c78e5d2). `mr.EarlyInclude`, an init macro given
+ * before `genes.Generator.use()`, loads `mr.inc.Late` in every request, also
+ * in a module request (`via: "module"`) and in an editor request with the
+ * session's defines (`via: "display"`), where Genes notes no content of the
+ * file. In step 3 a save removes the `@:keep` class of `mr/inc/Late.hx`, that
+ * request parses the file, and a second save in the same whole second puts
+ * the class back; no server/invalidate is sent. On 4c78e5d2 the next full
+ * request was refused once (`GENES-MODULE-REQUEST-003`): the digest was the
+ * proven one, only the file status differed, so Genes did not make Haxe
+ * parse the file again, and the request sent again differed from cold
+ * (`mr/Button.ts`, `mr/inc/Late.ts`); the previews after it were stale. Now
+ * a file whose status differs from the noted one is parsed again too.
+ */
+function earlyMacroRestoreGroup(name: string, via: "module" | "display"): Group {
+  const restore = () => editSameSecond("inc/Late.hx", "#if macro", "#if !acro");
+  return {
+    name,
+    noInvalidate: true,
+    files: {
+      "mr/EarlyInclude.hx": `package mr;\n\n#if macro\nclass EarlyInclude {\n`
+        + `  public static function install(): Void {\n`
+        + `    haxe.macro.Context.getModule('mr.inc.Late');\n  }\n}\n#end\n`,
+      "mr/inc/Late.hx": `package mr.inc;\n\n#if !acro\n@:keep\nclass Late {\n`
+        + `  public static function text(): String {\n    return @:privateAccess mr.Button.unused();\n  }\n}\n#end\n`
+    },
+    argsBeforeGenes: ["--macro", "mr.EarlyInclude.install()"],
+    programRoots: ["--macro", "include('mr.inc', false)"],
+    steps: [
+      { id: `${name}: module request without an edit`, apply: () => {}, module: "mr.Button", expect: "preview" },
+      { id: `${name}: second module request without an edit`, apply: () => {}, module: "mr.Button", expect: "preview" },
+      via === "module"
+        ? { id: `${name}: a module request parses the file without its class, which comes back in the same second`,
+            apply: () => editSource("mr/inc/Late.hx", "#if !acro", "#if macro"),
+            module: "mr.Button", expect: "source-changed", afterModule: restore, initRefusal: "full" }
+        : { id: `${name}: an editor request parses the file without its class, which comes back in the same second`,
+            apply: () => editSource("mr/inc/Late.hx", "#if !acro", "#if macro"),
+            display: { when: "after-save", form: "json-session" }, afterModule: restore, initRefusal: "full" },
+      { id: `${name}: module request after the full request`, apply: () => {}, module: "mr.Button", expect: "preview" },
+      { id: `${name}: another module request`, apply: () => {}, module: "mr.Button", expect: "preview" }
+    ]
+  };
+}
+
+/**
+ * The groups of genes-f8vc.14.27, shaped like the Caffeine components that
+ * were refused on 2026-11-25. Each program is a React Fast Refresh program
+ * (`-D genes.react_refresh_modules` with Genes' React macros, as in
+ * Caffeine). When the edited component prints an import of a component
+ * module, it asks whether Genes splits that module for Fast Refresh. To
+ * answer, a module request builds the dependency plan of the imported
+ * module late, and the plan reads the anonymous-field facts (`anonTs`,
+ * `anonSource` of `genes.ts.SignatureCache`) of the fields of its typedefs.
+ * Before the fix those answers were recorded for the edited module, whose
+ * stored entry never asked them, so the module request was refused
+ * (`answers-changed`). Now they belong to the imported module and must
+ * equal the answers of the stored full request
+ * (`ModuleRequest.planFactAnswers`):
+ *
+ * - `anon-private-typedef`: `mr.Creation` renders `mr.Timeline`, whose
+ *   private typedef `SampleClip` has the field `scene: Int`
+ *   (Caffeine: `ContentCreationPreview` and `ContentTimelinePreview`);
+ * - `anon-transitive`: `mr.Idea` renders `mr.Draft`, whose class reads
+ *   `result.history` of the typedef `HistTransition` of `mr.Hist`. `mr.Idea`
+ *   names nothing of `mr.Hist` (Caffeine: `ContentIdeaPreview`,
+ *   `ContentDraftPreview` and `CaptureHistoryTransition.history`).
+ *
+ * A literal edit of the edited component must preview, equal to cold.
+ */
+function anonFactGroups(): ReadonlyArray<Group> {
+  const react = ["-D", "genes.react_refresh_modules", "-D", "genes.ts.jsx_import_source=react",
+    "--macro", "genes.react.InlineMarkup.enable()", "--macro", "genes.react.ReactDiagnosticsMacro.install()"];
+  const timeline = `package mr;\n\nimport genes.react.Element;\n\n`
+    + `private typedef SampleClip = {final scene: Int; final start: Int;}\n`
+    + `typedef TimelineProps = {final selected: Int;}\n\n`
+    + `@:genes.reactComponent\nfunction Timeline(props: TimelineProps): Element {\n`
+    + `  final clips: Array<SampleClip> = [{scene: props.selected, start: 0}];\n`
+    + `  return <p>{'timeline ' + first(clips)}</p>;\n}\n\n`
+    + `private function first(clips: Array<SampleClip>): Int {\n  return clips[0].scene;\n}\n`;
+  const creation = `package mr;\n\nimport genes.react.Element;\nimport mr.Timeline.Timeline;\n\n`
+    + `@:genes.reactComponent\nfunction Creation(): Element {\n`
+    + `  return <div>{'creation '}<Timeline selected={1} /></div>;\n}\n`;
+  const hist = `package mr;\n\ntypedef Hist = {\n  final past: Array<String>;\n}\n\n`
+    + `typedef HistTransition = {\n  final history: Hist;\n  final label: String;\n}\n\n`
+    + `function emptyHist(): Hist\n  return {past: []};\n\n`
+    + `function undo(value: Hist): Null<HistTransition>\n`
+    + `  return value.past.length == 0 ? null : {history: {past: value.past.slice(1)}, label: value.past[0]};\n\n`
+    + `function redo(value: Hist): Null<HistTransition>\n  return {history: value, label: 'redo'};\n`;
+  const draft = `package mr;\n\nimport genes.react.Element;\nimport mr.Hist;\n\n`
+    + `class Draft {\n  public var history(default, null): Hist;\n  public var label(default, null): String;\n\n`
+    + `  public function new(label: String) {\n    this.label = label;\n    history = emptyHist();\n  }\n\n`
+    + `  public function replay(again: Bool): String {\n    final result = again ? redo(history) : undo(history);\n`
+    + `    if (result != null) {\n      history = result.history;\n      label = result.label;\n    }\n`
+    + `    return label;\n  }\n}\n\ntypedef DraftViewProps = {\n  final draft: Draft;\n}\n\n`
+    + `@:genes.reactComponent\nfunction DraftView(props: DraftViewProps): Element {\n`
+    + `  return <p>{props.draft.replay(false)}</p>;\n}\n`;
+  const frame = `package mr;\n\nenum abstract Tone(String) {\n  var Warm = "warm";\n  var Cold = "cold";\n}\n\n`
+    + `typedef Frame<T> = {value: T}\n\ntypedef Frame2<T> = {value: T}\n\n`
+    + `class FrameTools {\n  public static function describe<T>(frame: Frame<T>): String {\n`
+    + `    return 'frame ' + Std.string(frame.value);\n  }\n\n`
+    + `  public static function describe2<T>(frame: Frame2<T>): String {\n`
+    + `    return 'frame2 ' + Std.string(frame.value);\n  }\n}\n`;
+  const idea = `package mr;\n\nimport genes.react.Element;\nimport genes.react.React.useState;\n`
+    + `import mr.Draft.DraftView;\nimport mr.Draft.Draft;\n\n@:genes.reactComponent\nfunction Idea(): Element {\n`
+    + `  final draft = useState(new Draft('idea'));\n`
+    + `  return <div>{'idea '}<DraftView draft={draft.value} /></div>;\n}\n`;
+  return [
+    {
+      name: "anon-private-typedef",
+      dce: "std",
+      extraArgs: react,
+      files: {
+        "mr/Main.hx": mainWith(["trace(mr.Creation.Creation);"]),
+        "mr/Timeline.hx": timeline,
+        "mr/Creation.hx": creation
+      },
+      steps: [
+        { id: "anon: literal edit of a component that renders a component with a private typedef",
+          apply: () => edit("Creation.hx", "'creation '", "'creation! '"),
+          module: "mr.Creation", expect: "preview" },
+        { id: "anon: a second literal edit of the same component",
+          apply: () => edit("Creation.hx", "'creation! '", "'creation!! '"),
+          module: "mr.Creation", expect: "preview" },
+        { id: "anon: literal edit of the rendered component itself",
+          apply: () => edit("Timeline.hx", "'timeline '", "'timeline! '"),
+          module: "mr.Timeline", expect: "preview" }
+      ]
+    },
+    {
+      name: "anon-transitive",
+      dce: "std",
+      extraArgs: react,
+      files: {
+        "mr/Main.hx": mainWith(["trace(mr.Idea.Idea);"]),
+        "mr/Hist.hx": hist,
+        "mr/Draft.hx": draft,
+        "mr/Idea.hx": idea
+      },
+      steps: [
+        { id: "anon: literal edit of a component whose import reads a field of a module it does not name",
+          apply: () => edit("Idea.hx", "'idea '", "'idea! '"),
+          module: "mr.Idea", expect: "preview" }
+      ]
+    },
+    {
+      // `foreign-facts-changed` (review of genes-ts #273, row of Fable): a
+      // typedef of the edited module copies the fields of a typedef of
+      // `mr.Frame` (`{> Frame<Tone>, ...}`), so its capture writes the facts
+      // of the field `value`, which `mr/Frame.hx` declares. An edit of the
+      // typedef body that keeps the flattened field list keeps the
+      // signature, but writes other facts there.
+      name: "anon-foreign-facts",
+      dce: "std",
+      files: {
+        "mr/Main.hx": mainWith(["trace(mr.Card.label());"]),
+        "mr/Frame.hx": frame,
+        "mr/Card.hx": `package mr;\n\nimport mr.Frame;\n\n`
+          + `private typedef Unused = {\n  > Frame<Tone>,\n  extra: Int\n}\n\n`
+          + `class Card {\n  public static function label(): String {\n`
+          + `    final one: Frame<Int> = {value: 1};\n    final two: Frame2<Int> = {value: 2};\n`
+          + `    return 'card ' + FrameTools.describe(one) + FrameTools.describe2(two);\n  }\n}\n`
+      },
+      steps: [
+        { id: "anon: literal edit of a module whose typedef extends a generic typedef of another file",
+          apply: () => edit("Card.hx", "'card '", "'card! '"),
+          module: "mr.Card", expect: "preview" },
+        { id: "anon: a second literal edit (the stored facts come from a kept bucket)",
+          apply: () => edit("Card.hx", "'card! '", "'card!! '"),
+          module: "mr.Card", expect: "preview" },
+        // The body is on its own lines, so the edit moves no field of the
+        // module's own file (`position-changed` would refuse first).
+        { id: "anon: the typedef extends another typedef with the same fields (foreign-facts-changed)",
+          apply: () => edit("Card.hx", "  > Frame<Tone>,", "  > Frame2<Tone>,"),
+          module: "mr.Card", expect: "foreign-facts-changed" },
+        // A field that the typedef now declares itself is a new position that
+        // a module that copies the typedef would name in its map.
+        { id: "anon: the typedef declares the field itself (position-changed)",
+          apply: () => edit("Card.hx", "  > Frame2<Tone>,", "  value: Tone,"),
+          module: "mr.Card", expect: "position-changed" }
+      ]
+    },
+    {
+      // The red row of `foreign-facts-changed`: only `First` writes the facts
+      // of `Frame.value`. When it extends `Frame2` instead, a full build
+      // prints `mr/Frame.ts` again with other field types, so a preview of
+      // `mr.Card` alone would leave a stale `mr/Frame.ts`. The printed field
+      // types themselves are the older defect genes-f8vc.14.31 (a typedef
+      // that extends a generic typedef of another module changes how that
+      // typedef prints); this row compares preview, full request and cold
+      // only with each other.
+      name: "anon-foreign-facts-stale",
+      dce: "std",
+      files: {
+        "mr/Main.hx": mainWith(["trace(mr.Card.label());"]),
+        "mr/Frame.hx": frame,
+        "mr/Card.hx": `package mr;\n\nimport mr.Frame;\n\n`
+          + `private typedef First = {\n  > Frame<Tone>,\n  extra: Int\n}\n\n`
+          + `private typedef Second = {> Frame2<Tone>, other: Int}\n\n`
+          + `class Card {\n  public static function label(): String {\n`
+          + `    final two: Frame2<Int> = {value: 2};\n`
+          + `    return 'card ' + FrameTools.describe2(two);\n  }\n}\n`
+      },
+      steps: [
+        { id: "anon: literal edit of a module whose typedefs extend typedefs of another file",
+          apply: () => edit("Card.hx", "'card '", "'card! '"),
+          module: "mr.Card", expect: "preview" },
+        { id: "anon: the only typedef that writes the facts of Frame.value extends Frame2 instead (foreign-facts-changed)",
+          apply: () => edit("Card.hx", "  > Frame<Tone>,\n  extra", "  > Frame2<Tone>,\n  extra"),
+          module: "mr.Card", expect: "foreign-facts-changed" }
+      ]
+    },
+    {
+      // Review round 2 of genes-ts #273 (Fable): the generic typedef
+      // `First<X>` of the edited module copies the field `value` of
+      // `mr.Frame`, and writes no fact there. `mr.User`, outside the module
+      // request, extends `First<Tone>` and so writes the fact at the field
+      // that `First` copies. When `First` copies `Frame2.value` instead, the
+      // signature and the visible shape stay, and a full build types
+      // `mr.User` again, which then writes at `Frame2.value`: cold prints
+      // `mr/Card.ts` and `mr/Frame.ts` again. The printed field types are
+      // genes-f8vc.14.31; the row compares preview, full request and cold
+      // only with each other.
+      name: "anon-generic-importer",
+      dce: "std",
+      files: {
+        "mr/Main.hx": mainWith(["trace(mr.Card.label());", "trace(mr.User.make().more);"]),
+        "mr/Frame.hx": frame,
+        "mr/Card.hx": `package mr;\n\nimport mr.Frame;\n\n`
+          + `typedef First<X> = {\n  > Frame<X>,\n  extra: Int\n}\n\n`
+          + `private typedef Second<X> = {> Frame2<X>, other: Int}\n\n`
+          + `class Card {\n  public static function label(): String {\n`
+          + `    final two: Frame2<Int> = {value: 2};\n`
+          + `    return 'card ' + FrameTools.describe2(two);\n  }\n}\n`,
+        "mr/User.hx": `package mr;\n\nimport mr.Card;\nimport mr.Frame;\n\n`
+          + `typedef Use = {> First<Tone>, more: Int}\n\n`
+          + `class User {\n  public static function make(): Use {\n`
+          + `    return {value: Warm, extra: 1, more: 2};\n  }\n}\n`
+      },
+      steps: [
+        // On 906e4b35 this edit was refused (`answers-changed`): `mr.Card`
+        // printed `First` with the fact that only `mr.User` wrote at
+        // `Frame.value`, and `mr.User` is not in the module request. Since
+        // genes-f8vc.14.31 that fact names the copy of `mr.User`, so
+        // `First` prints `value: X` in every build, and the edit previews.
+        { id: "anon: literal edit of a module whose generic typedef an importer extends",
+          apply: () => edit("Card.hx", "'card '", "'card! '"),
+          module: "mr.Card", expect: "preview" },
+        { id: "anon: the generic typedef copies the fields of another typedef (foreign-fields-changed)",
+          apply: () => edit("Card.hx", "  > Frame<X>,", "  > Frame2<X>,"),
+          module: "mr.Card", expect: "foreign-fields-changed" }
+      ]
+    },
+    {
+      // Review round 3 of genes-ts #273 (row of Fable), genes-f8vc.14.31:
+      // `Writer = {> S<Tone>, w: Int}` copies `S.value` in the edited
+      // module's own file. Before genes-f8vc.14.31 its fact took the key of
+      // the declaration `S.value`, so it hid the missing write of `mr.User`
+      // (outside the module request) when `First` moved from `S` to `S2`,
+      // and the preview printed a stale `mr/Card.ts`. Now a copy's facts
+      // name the copy: `S<X>`, `S2<X>` and `First<X>` print `value: X`
+      // in every build.
+      name: "anon-own-file-origin",
+      dce: "std",
+      files: {
+        "mr/Main.hx": mainWith(["trace(mr.Card.label());", "trace(mr.User.make().more);"]),
+        "mr/Frame.hx": frame,
+        "mr/Card.hx": `package mr;\n\nimport mr.Frame;\n\n`
+          + `typedef S<X> = {value: X, a: Int}\n\n`
+          + `typedef S2<X> = {value: X, a: Int}\n\n`
+          + `typedef First<X> = {> S<X>, extra: Int}\n\n`
+          + `typedef Writer = {> S<Tone>, w: Int}\n\n`
+          + `private typedef Second<X> = {> Frame2<X>, other: Int}\n\n`
+          + `class Card {\n  public static function label(): String {\n`
+          + `    final two: Frame2<Int> = {value: 2};\n`
+          + `    return 'card ' + FrameTools.describe2(two);\n  }\n}\n`,
+        "mr/User.hx": `package mr;\n\nimport mr.Card;\nimport mr.Frame;\n\n`
+          + `typedef Use = {> First<Tone>, more: Int}\n\n`
+          + `class User {\n  public static function make(): Use {\n`
+          + `    return {value: Warm, a: 0, extra: 1, more: 2};\n  }\n}\n`
+      },
+      steps: [
+        { id: "anon: literal edit; a typedef of the module copies the field that an importer's copy also holds",
+          apply: () => edit("Card.hx", "'card '", "'card! '"),
+          module: "mr.Card", expect: "preview" },
+        // The facts are right now, and `mr/Card.ts` equals cold. But
+        // `mr.User` copies `First.value`, whose position is now the one of
+        // `S2.value`, and its source map names it: cold changes
+        // `mr/User.ts.map` (`position-changed`).
+        { id: "anon: the generic typedef copies another typedef of the same file (position-changed)",
+          apply: () => edit("Card.hx", "First<X> = {> S<X>, extra: Int}", "First<X> = {> S2<X>, extra: Int}"),
+          module: "mr.Card", expect: "position-changed" },
+        { id: "anon: literal edit after the copy changed",
+          apply: () => edit("Card.hx", "'card! '", "'card!! '"),
+          module: "mr.Card", expect: "preview" }
+      ]
+    },
+    ...(["ab", "ba"] as const).map((order): Group => {
+      // genes-f8vc.14.31: two modules extend the generic `Frame<T>` with
+      // different arguments (`Tone`, a string enum abstract, and `Mode`, an
+      // integer one). Before the fix, `mr/Frame.ts` printed the field
+      // `value` with the facts of the copy that Haxe handled last, so the
+      // order of the modules changed the bytes. Haxe handles `mr.ExtA`
+      // before `mr.ExtB`, so the order `ba` swaps the arguments between the
+      // two modules. The second step records `mr/Frame.ts` of the full
+      // request (which the driver found equal to cold) in both orders.
+      const [first, second] = order === "ab" ? ["Tone", "Mode"] : ["Mode", "Tone"];
+      const value = (type: string) => type === "Tone" ? "Warm" : "One";
+      const ext = (name: string, type: string, field: string) => `package mr;\n\nimport mr.Frame;\n\n`
+        + `typedef ${name}Shape = {> Frame<${type}>, ${field}: Int}\n\n`
+        + `class Ext${name} {\n  public static function make(): ${name}Shape {\n`
+        + `    return {value: ${value(type)}, ${field}: 1};\n  }\n}\n`;
+      return {
+        name: `anon-copy-order-${order}`,
+        dce: "std",
+        files: {
+          "mr/Main.hx": mainWith(["trace(mr.ExtA.make().a);", "trace(mr.ExtB.make().b);"]),
+          "mr/Frame.hx": frame.replace("class FrameTools {",
+            "enum abstract Mode(Int) {\n  var One = 1;\n  var Two = 2;\n}\n\nclass FrameTools {"),
+          "mr/ExtA.hx": ext("A", first, "a"),
+          "mr/ExtB.hx": ext("B", second, "b")
+        },
+        steps: [
+          { id: `anon: two modules extend the generic typedef with other arguments (${order})`,
+            apply: () => {} },
+          { id: `anon: the bytes of mr/Frame.ts do not depend on the module order (${order})`,
+            apply: () => recordCopyOrder(order) }
+        ]
+      };
+    }),
+    ...(["std", "full"] as const).map((dce): Group => ({
+      // Review of genes-ts #276 (row of Fable): a class path that holds `@`
+      // (`node_modules/@scope`, a pnpm `name@version` folder). Fact keys are
+      // `<file>:<min>:<max>` or `<file>:<min>:<max>@<typedef>`; a reader that
+      // split a key at its first `@` took the folder for a typedef copy. Then
+      // the module request of `kit.Kit` listed its own fact as foreign
+      // (`foreign-facts-changed`), and a printer of `KitShape` missed the
+      // declaration's fact. `SignatureCache.copyMarkIndex` splits at the `@`
+      // after the last `:`. The third step requires that `kit/Kit.ts` prints
+      // the values of `Mood`. The review predicted a loss there under
+      // `-dce full`; dcb0fd15 printed them too, because the printer then
+      // reads the enum abstract itself, so the step guards the output only.
+      name: `anon-at-path${dce === "std" ? "" : "-dce-full"}`,
+      dce,
+      extraArgs: ["-cp", "lib@v1"],
+      files: {
+        "mr/Main.hx": mainWith(["trace(kit.Kit.label());", "trace(mr.Plain.label());"]),
+        "mr/Plain.hx": `package mr;\n\nenum abstract PlainMood(String) {\n  var Calm = 'calm';\n  var Loud = 'loud';\n}\n\n`
+          + `class Plain {\n  public static function label(): String {\n    final shape: PlainShape = {mood: Calm, size: 1};\n    return 'plain ' + shape.size;\n  }\n}\n\n`
+          + `typedef PlainShape = {mood: PlainMood, size: Int}\n`,
+        "../lib@v1/kit/Kit.hx": `package kit;\n\nenum abstract Mood(String) {\n  var Calm = 'calm';\n  var Loud = 'loud';\n}\n\n`
+          + `class Kit {\n  public static function label(): String {\n    final shape: KitShape = {mood: Calm, size: 1};\n    return 'kit ' + shape.size;\n  }\n}\n\n`
+          + `typedef KitShape = {mood: Mood, size: Int}\n`
+      },
+      steps: [
+        { id: `anon: literal edit of a module under src (${dce})`,
+          apply: () => edit("Plain.hx", "'plain '", "'plain! '"),
+          module: "mr.Plain", expect: "preview" },
+        { id: `anon: literal edit of a module on a class path that holds @ (${dce})`,
+          apply: () => editSource("../lib@v1/kit/Kit.hx", "'kit '", "'kit! '"),
+          module: "kit.Kit", expect: "preview" },
+        { id: `anon: kit/Kit.ts prints the values of the enum abstract (${dce})`,
+          apply: () => requireOutput("kit/Kit.ts", /mood: "calm" \| "loud"/,
+            `KitShape prints the values of Mood (${dce})`) }
+      ]
+    }))
+  ];
+}
+
+/**
+ * Requires that `file` of the last full request (which the driver found
+ * equal to cold) matches `pattern`. With `--observe` it prints the file
+ * instead of failing.
+ */
+function requireOutput(file: string, pattern: RegExp, what: string): void {
+  const text = readFileSync(path.join(folder("program"), file), "utf8");
+  if (pattern.test(text))
+    return;
+  if (observe)
+    process.stdout.write(`OUTPUT-MISSING ${what}\n${text}\n`);
+  else
+    ok(false, `${file} does not match ${pattern}: ${what}`);
+}
+
+/** `mr/Frame.ts` of the full request of each `anon-copy-order-` group (genes-f8vc.14.31). */
+const copyOrderFrames = new Map<string, string>();
+
+/**
+ * Records `mr/Frame.ts` of the last full request (which the driver found
+ * equal to cold) for the module order `order`, and requires that the
+ * generic `Frame<T>` prints `value: T` and the same bytes in both orders.
+ * With `--observe` it prints a difference instead of failing.
+ */
+function recordCopyOrder(order: string): void {
+  const text = readFileSync(path.join(folder("program"), "mr/Frame.ts"), "utf8");
+  copyOrderFrames.set(order, text);
+  const problems: string[] = [];
+  if (!/export type Frame<T> = \{\s*value: T\s*\}/.test(text))
+    problems.push(`mr/Frame.ts does not print Frame<T> with value: T (${order})`);
+  const other = copyOrderFrames.get(order === "ab" ? "ba" : "ab");
+  if (other !== undefined && other !== text)
+    problems.push("mr/Frame.ts differs between the module orders ab and ba");
+  for (const problem of problems) {
+    if (observe)
+      process.stdout.write(`COPY-ORDER ${problem}\n${text}\n`);
+    else
+      ok(false, problem);
+  }
+}
+
+/**
+ * A program shaped like Caffeine's development build (`development.hxml`
+ * over `web.hxml`): `--main`, four non-recursive includes (two packages of
+ * one domain tree, a UI package and a package on a second class path), and
+ * `-dce std` after the default. Included modules import each other and the
+ * modules of `--main`, and each include has a module that only it brings
+ * into the program. The second class path is relative (`lib`), so the
+ * listing of `include('canvas', false)` resolves it as Haxe does.
+ */
+function caffeineShapedGroup(): Group {
+  return {
+    name: "roots-caffeine-shaped",
+    dce: "std",
+    // A class path relative to the request's folder, as in Caffeine's HXML.
+    extraArgs: ["-cp", "lib"],
+    files: {
+      "app/domain/Note.hx": rootClass("app.domain", "Note", "note", ["mr.Theme.color()"]),
+      "app/domain/Store.hx": rootClass("app.domain", "Store", "store", ["Note.text()"]),
+      "app/domain/viewport/Camera.hx": rootClass("app.domain.viewport", "Camera", "camera",
+        ["app.domain.Note.text()"]),
+      "app/domain/viewport/Zoom.hx": rootClass("app.domain.viewport", "Zoom", "zoom"),
+      "app/ui/viewport/View.hx": `package app.ui.viewport;\n\nimport app.domain.viewport.Camera;\n\n`
+        + `class View {\n  public static function text(): String {\n`
+        + `    return 'view ' + Camera.text() + ' ' + canvas.Surface.text() + ' ' + ViewHelp.text();\n  }\n}\n`,
+      "app/ui/viewport/ViewHelp.hx": rootClass("app.ui.viewport", "ViewHelp", "view help"),
+      "../lib/canvas/Surface.hx": rootClass("canvas", "Surface", "surface", ["canvas.Paint.text()"]),
+      "../lib/canvas/Paint.hx": rootClass("canvas", "Paint", "paint")
+    },
+    programRoots: [
+      "--macro", "include('app.domain', false)",
+      "--macro", "include('app.domain.viewport', false)",
+      "--macro", "include('app.ui.viewport', false)",
+      "--macro", "include('canvas', false)"
+    ],
+    steps: [
+      { id: "caffeine: literal edit of a module of --main", apply: () => edit("Button.hx", "return 'Save';", "return 'Save!';"),
+        module: "mr.Button", expect: "preview" },
+      { id: "caffeine: literal edit of a module that included modules import",
+        apply: () => edit("Theme.hx", "return 'blue';", "return 'teal';"),
+        module: "mr.Theme", expect: "preview" },
+      { id: "caffeine: literal edit of an included domain module",
+        apply: () => editSource("app/domain/Note.hx", "'note'", "'note!'"),
+        module: "app.domain.Note", expect: "preview" },
+      { id: "caffeine: literal edit of an included viewport module",
+        apply: () => editSource("app/domain/viewport/Zoom.hx", "'zoom'", "'zoom!'"),
+        module: "app.domain.viewport.Zoom", expect: "preview" },
+      { id: "caffeine: structural edit of an included UI module",
+        apply: () => editSource("app/ui/viewport/View.hx",
+          "' ' + ViewHelp.text();\n  }\n",
+          "' ' + ViewHelp.text() + label();\n  }\n\n  static function label(): String {\n    return 'label';\n  }\n"),
+        module: "app.ui.viewport.View", expect: "preview" },
+      { id: "caffeine: literal edit of a module on the second class path",
+        apply: () => editSource("../lib/canvas/Paint.hx", "'paint'", "'paint!'"),
+        module: "canvas.Paint", expect: "preview" }
+    ]
+  };
+}
+
+/** A class `mr.reach.<name>` whose `text()` returns `'<word> ' + <use>`. */
+function reachUser(name: string, word: string, use: string): string {
+  return `package mr.reach;\n\nclass ${name} {\n  public static function text(): String {\n`
+    + `    return '${word} ' + ${use};\n  }\n}\n`;
+}
+
+/**
+ * Modules that only an inline call or a macro call brings into the program
+ * (genes-f8vc.14.26). Haxe types each of these calls in the caller and
+ * leaves no reference to the callee's class in the typed body: an inline
+ * function's body or an inline constant's value replaces the call, and a
+ * macro returns other code. Haxe still loads the callee's module, and a
+ * full build writes its file. Before the fix, `DceStdUses.dependenciesOf`
+ * read only typed bodies, so no module that stays was known to load the
+ * callee, and every `-dce std` module request was refused with
+ * `module-may-leave` (measured on Caffeine: 0 of 18 edits previewed). Now
+ * Genes also reads Haxe's own list of the modules that each module loads
+ * (`HaxeDependencies`). The last rows remove the only call: a full build
+ * then drops the callee's file, and the request must still be refused.
+ */
+function inlineReachGroups(): ReadonlyArray<Group> {
+  return [
+    {
+      name: "std-inline-reach",
+      dce: "std",
+      files: {
+        "mr/Main.hx": mainWith([
+          "trace(mr.reach.ViaInline.text());",
+          "trace(mr.reach.ViaFinal.text());",
+          "trace(mr.reach.ViaMacro.text());"
+        ]),
+        "mr/reach/Codec.hx": "package mr.reach;\n\nclass Codec {\n"
+          + "  public static inline function assume<T>(value: T): T {\n    return value;\n  }\n}\n",
+        "mr/reach/Names.hx": "package mr.reach;\n\nclass Names {\n"
+          + "  public static inline final CITATION = 'citation';\n}\n",
+        "mr/reach/Twice.hx": "package mr.reach;\n\nclass Twice {\n"
+          + "  public static macro function twice(value: haxe.macro.Expr): haxe.macro.Expr {\n"
+          + "    return macro $value * 2;\n  }\n}\n",
+        "mr/reach/ViaInline.hx": reachUser("ViaInline", "inline", "Codec.assume('value')"),
+        "mr/reach/ViaFinal.hx": reachUser("ViaFinal", "final", "Names.CITATION"),
+        "mr/reach/ViaMacro.hx": reachUser("ViaMacro", "macro", "Twice.twice(2)")
+      },
+      steps: [
+        { id: "reach: literal edit of a module beside the inline and macro calls",
+          apply: () => edit("Button.hx", "return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "preview" },
+        { id: "reach: literal edit of the module with the inline function call",
+          apply: () => editSource("mr/reach/ViaInline.hx", "'inline '", "'inline! '"),
+          module: "mr.reach.ViaInline", expect: "preview" },
+        { id: "reach: literal edit of the module with the inline constant",
+          apply: () => editSource("mr/reach/ViaFinal.hx", "'final '", "'final! '"),
+          module: "mr.reach.ViaFinal", expect: "preview" },
+        { id: "reach: literal edit of the module with the macro call",
+          apply: () => editSource("mr/reach/ViaMacro.hx", "'macro '", "'macro! '"),
+          module: "mr.reach.ViaMacro", expect: "preview" },
+        { id: "reach: the only inline function call is removed (module-may-leave)",
+          apply: () => editSource("mr/reach/ViaInline.hx", "Codec.assume('value')", "'value'"),
+          module: "mr.reach.ViaInline", expect: "module-may-leave",
+          check: reasonNames("mr.reach.Codec") },
+        { id: "reach: the only inline constant is removed (module-may-leave)",
+          apply: () => editSource("mr/reach/ViaFinal.hx", "Names.CITATION", "'citation'"),
+          module: "mr.reach.ViaFinal", expect: "module-may-leave",
+          check: reasonNames("mr.reach.Names") },
+        { id: "reach: the only macro call is removed (module-may-leave)",
+          apply: () => editSource("mr/reach/ViaMacro.hx", "Twice.twice(2)", "4"),
+          module: "mr.reach.ViaMacro", expect: "module-may-leave",
+          check: reasonNames("mr.reach.Twice") }
+      ]
+    },
+    {
+      // Caffeine's shapes: `genes.ts.Json.value` returns a call of
+      // `Json.checkedValue`, which reaches `genes.ts.JsonCodec` only through
+      // the inline `unsafeAssumeJson`; a module of another package reads a
+      // `public static inline final` (as Caffeine's CmlGraphReadModel reads
+      // `GraphReferenceCard.CitationProperty`); and a Genes macro call
+      // (`genes.ts.TypeArguments.call`) loads its macro class, which
+      // nothing else names. Each one made every request `module-may-leave`.
+      // `genes.js.Async.enable()` gives every class a global build macro, as
+      // Caffeine's development build does. On d64d0ee2, which distrusted
+      // every single line of Haxe's list for a module that ran any build
+      // macro, each preview row here was still `module-may-leave`.
+      name: "std-inline-reach-caffeine-shaped",
+      dce: "std",
+      extraArgs: ["--macro", "genes.js.Async.enable()"],
+      files: {
+        "mr/Main.hx": mainWith(["trace(app.read.ReadModel.text());"]),
+        "app/graph/ReferenceCard.hx": "package app.graph;\n\nclass ReferenceCard {\n"
+          + "  public static inline final CitationProperty = 'citation';\n}\n",
+        // No import line: Haxe loads an imported module with its importer,
+        // so the last row would then keep `app.graph.ReferenceCard`.
+        "app/read/ReadModel.hx": "package app.read;\n\n"
+          + "class ReadModel {\n  public static function text(): String {\n"
+          + "    final value = genes.ts.Json.value({kind: 'note'});\n"
+          + "    return 'read ' + app.graph.ReferenceCard.CitationProperty + ' ' + (value == null ? 'none' : 'json');\n"
+          + "  }\n}\n",
+        "app/read/Typed.hx": "package app.read;\n\nclass Typed {\n"
+          + "  @:ts.explicitTypeArguments\n"
+          + "  static function same<T>(value: T): T {\n    return value;\n  }\n\n"
+          + "  public static function text(): String {\n"
+          + "    return 'typed ' + genes.ts.TypeArguments.call(same('x'), 'w');\n  }\n}\n"
+      },
+      programRoots: ["--macro", "include('app.read', false)"],
+      steps: [
+        { id: "caffeine reach: literal edit of a module of --main",
+          apply: () => edit("Button.hx", "return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "preview" },
+        { id: "caffeine reach: literal edit of the module with Json.value and the inline constant",
+          apply: () => editSource("app/read/ReadModel.hx", "'read '", "'read! '"),
+          module: "app.read.ReadModel", expect: "preview" },
+        { id: "caffeine reach: literal edit of the module with the Genes macro call",
+          apply: () => editSource("app/read/Typed.hx", "'typed '", "'typed! '"),
+          module: "app.read.Typed", expect: "preview" },
+        { id: "caffeine reach: structural edit of the module with the Genes macro call",
+          apply: () => {
+            editSource("app/read/Typed.hx", "    return 'typed! ' +",
+              "    return extra() + 'typed! ' +");
+            editSource("app/read/Typed.hx", "  public static function text(): String {",
+              "  static function extra(): String {\n    return '+';\n  }\n\n"
+              + "  public static function text(): String {");
+          },
+          module: "app.read.Typed", expect: "preview" },
+        { id: "caffeine reach: the only read of the inline constant is removed (module-may-leave)",
+          apply: () => editSource("app/read/ReadModel.hx", "app.graph.ReferenceCard.CitationProperty", "'citation'"),
+          module: "app.read.ReadModel", expect: "module-may-leave",
+          check: reasonNames("app.graph.ReferenceCard") }
+      ]
+    }
+  ];
+}
+
+/**
+ * The review rows of genes-ts #272 round 1 (Fable on 7447d44d). `mr.reach.Built`
+ * has `@:build(mr.reach.Model.build())`, and `mr.reach.Model` has a runtime
+ * `label()` and, inside `#if macro`, the static `build()`. So Haxe's list of
+ * `mr.reach.Built` names `mr/reach/Model.hx` for a module of Haxe's macro
+ * context. `mr.reach.User` is the only module that calls `Model.label()`;
+ * the last row removes that call, and a full build then drops
+ * `mr/reach/Model.ts`. `build` is the line that the build macro runs first:
+ *
+ * - `review-plain-build`: nothing (a control; `module-may-leave` on
+ *   7447d44d too, because the metadata named the macro class);
+ * - `review-build-removes-meta`: it removes its own `@:build` metadata, so
+ *   no metadata names the macro class. On 7447d44d the line counted, and
+ *   the preview kept `mr/reach/Model.ts` (`STALE`);
+ * - `review-build-registers-own-file`: it registers `mr/reach/Model.hx` as a
+ *   file that `mr.reach.Built` depends on, so the line is listed twice (a
+ *   macro module and a module that `registerModuleDependency` made). On
+ *   7447d44d "listed twice" counted, and the preview was `STALE` too.
+ *
+ * Now a line counts once only when its file was no module of the macro
+ * context in the request that typed the dependent, twice only when the
+ * module has a macro function, and never when the file is a second entry
+ * of the program's list. Each last row is `module-may-leave`.
+ */
+function reviewBuildGroups(): ReadonlyArray<Group> {
+  const variants: ReadonlyArray<{ readonly name: string, readonly build: string, readonly session?: boolean }> = [
+    { name: "review-plain-build", build: "" },
+    { name: "review-build-removes-meta",
+      build: "    haxe.macro.Context.getLocalClass().get().meta.remove(':build');\n" },
+    { name: "review-build-registers-own-file",
+      build: "    haxe.macro.Context.registerModuleDependency(haxe.macro.Context.getLocalModule(),\n"
+        + "      haxe.macro.Context.resolvePath('mr/reach/Model.hx'));\n" },
+    // The same as `review-build-removes-meta` with the `dump-path` that the
+    // Genes development session gives (round 2 of the review): both of
+    // Haxe's lists go to that folder, and no `dump` folder is made in the
+    // working folder.
+    { name: "review-build-removes-meta-session",
+      build: "    haxe.macro.Context.getLocalClass().get().meta.remove(':build');\n", session: true }
+  ];
+  const buildGroups: ReadonlyArray<Group> = variants.map((variant) => ({
+    name: variant.name,
+    dce: "std",
+    ...(variant.session === true ? { extraArgs: SESSION_DUMP_PATH } : {}),
+    files: {
+      "mr/Main.hx": mainWith(["trace(mr.reach.Built.text());", "trace(mr.reach.User.text());"]),
+      "mr/reach/Model.hx": "package mr.reach;\n\nclass Model {\n"
+        + "  public static function label(): String {\n    return 'model';\n  }\n\n"
+        + "  #if macro\n  public static function build(): Array<haxe.macro.Expr.Field> {\n"
+        + variant.build
+        + "    return haxe.macro.Context.getBuildFields();\n  }\n  #end\n}\n",
+      "mr/reach/Built.hx": "package mr.reach;\n\n@:build(mr.reach.Model.build())\nclass Built {\n"
+        + "  public static function text(): String {\n    return 'built';\n  }\n}\n",
+      "mr/reach/User.hx": reachUser("User", "user", "Model.label()")
+    },
+    steps: [
+      { id: `${variant.name}: literal edit of a module beside the build macro`,
+        apply: () => edit("Button.hx", "return 'Save';", "return 'Save!';"),
+        module: "mr.Button", expect: "preview",
+        check: variant.session === true ? sessionDumpFolderOnly : sharedMacroFilesDeleted },
+      { id: `${variant.name}: the only call of Model.label() is removed (module-may-leave)`,
+        apply: () => editSource("mr/reach/User.hx", "Model.label()", "'model'"),
+        module: "mr.reach.User", expect: "module-may-leave",
+        check: reasonNames("mr.reach.Model") }
+    ]
+  }));
+  return buildGroups;
+}
+
+/**
+ * The `dump-path` that the Genes development session gives every build with
+ * the incremental define (`HAXE_DEPENDENCIES_FOLDER` of
+ * `tooling/src/session/effective-invocation.ts`), here a folder beside the
+ * workspace.
+ */
+const SESSION_DUMP_PATH: ReadonlyArray<string> = ["-D", "dump-path=../session-dump"];
+
+/**
+ * A `check` for a request with `SESSION_DUMP_PATH`: Haxe wrote both lists
+ * into that folder, Genes deleted nothing there, and no `dump` folder was
+ * made in the working folder.
+ */
+function sessionDumpFolderOnly(_report: ModuleReport, label: string): void {
+  const folderPath = path.join(workspace, "..", "session-dump");
+  ok(existsSync(path.join(folderPath, "js", "dependencies.dump")),
+    `${label}: the program's list must stay in the session folder`);
+  ok(existsSync(path.join(folderPath, "macro", "dependencies.dump")),
+    `${label}: the macro context's list must be in the session folder`);
+  ok(!existsSync(path.join(workspace, "dump")),
+    `${label}: no dump folder may be made in the working folder`);
+}
+
+/**
+ * A `check` for a request without a session `dump-path`: Genes deleted the
+ * two files of the shared `dump/macro` of the working folder, and left the
+ * folder, so another process that writes there never loses it.
+ */
+function sharedMacroFilesDeleted(_report: ModuleReport, label: string): void {
+  const macroFolder = path.join(workspace, "dump", "macro");
+  ok(existsSync(macroFolder), `${label}: the shared dump/macro folder must stay`);
+  ok(!existsSync(path.join(macroFolder, "dependencies.dump"))
+    && !existsSync(path.join(macroFolder, "dependants.dump")),
+    `${label}: Genes must delete the two files of the shared dump/macro folder`);
+}
+
+/**
+ * A module that reaches another only through an inline call and also owns a
+ * `genes.ts.Imports` holder (review of genes-ts #274, round 1).
+ * `Imports.namedImport` makes its holder class with `Context.defineType`,
+ * and Haxe 4.3.7 gives that new module the file of the module being typed,
+ * so the file of `<pack>.ViaBoth` is an entry of Haxe's list twice. On
+ * def4b46f Genes skipped both blocks, so the inline edge to `<pack>.Codec`
+ * was lost and the literal edit of `mr.Button` was `module-may-leave`. On
+ * da5b15e7 the order of the list decided: the package `mr.reach` sorts after
+ * `genes.ts.imports`, so the real block came last and the edit previewed,
+ * while the package `a.reach` sorts before it, so the holder's block came
+ * last and the edge was lost there too. 979f8a64 and 932c1823 merged the
+ * holder's block into `ViaBoth`, and the edit previewed in both packages,
+ * but a merge can take another module's lines (`probe7`, `probe8`), so
+ * a51bf6b6 counted no block of such a file, and the literal edit of
+ * `mr.Button` was `module-may-leave`. genes-f8vc.14.41: `Imports.hx` now
+ * records the module whose typing made each holder, and the blocks of a
+ * file count together only when every other entry is a holder that names
+ * that module, so the edit previews again in both packages. The literal
+ * edit of `ViaBoth` previews, and removing the only inline call is refused.
+ */
+function importHolderGroups(): ReadonlyArray<Group> {
+  return [
+    { name: "probe5-inline-and-import-holder", pack: "mr.reach" },
+    { name: "probe5-inline-and-import-holder-a-package", pack: "a.reach" }
+  ].map(({ name, pack }) => {
+    const folderName = pack.split(".").join("/");
+    return {
+      name,
+      dce: "std" as const,
+      files: {
+        "mr/Main.hx": mainWith([`trace(${pack}.ViaBoth.text());`]),
+        [`${folderName}/Codec.hx`]: `package ${pack};\n\nclass Codec {\n`
+          + "  public static inline function assume<T>(value: T): T {\n    return value;\n  }\n}\n",
+        [`${folderName}/ViaBoth.hx`]: `package ${pack};\n\nclass ViaBoth {\n`
+          + "  public static function text(): String {\n"
+          + "    final join: (String, String) -> String = genes.ts.Imports.namedImport('node:path', 'join');\n"
+          + "    return 'both ' + Codec.assume('value') + ' ' + join('a', 'b');\n  }\n}\n"
+      },
+      steps: [
+        // genes-f8vc.14.41: `module-may-leave` on a51bf6b6, a preview now
+        // that Genes merges the holders that `ViaBoth`'s typing made.
+        { id: `${name}: literal edit of a module beside the holder`,
+          apply: () => edit("Button.hx", "return 'Save';", "return 'Save!';"),
+          module: "mr.Button", expect: "preview" },
+        { id: `${name}: literal edit of the module with the holder`,
+          apply: () => editSource(`${folderName}/ViaBoth.hx`, "'both '", "'both! '"),
+          module: `${pack}.ViaBoth`, expect: "preview" },
+        { id: `${name}: the only inline call is removed (module-may-leave)`,
+          apply: () => editSource(`${folderName}/ViaBoth.hx`, "Codec.assume('value')", "'value'"),
+          module: `${pack}.ViaBoth`, expect: "module-may-leave",
+          check: reasonNames(`${pack}.Codec`) }
+      ]
+    };
+  });
+}
+
+/**
+ * A type that a project macro defines with an explicit `moduleDependency`
+ * (review of genes-ts #274, round 2). `mr.reach.Definer` calls
+ * `Gen.companion('on')`, which defines the extern class
+ * `mr.reach.OwnerCompanion` with `Context.defineType(def, 'mr.reach.Owner')`,
+ * a position in `Owner.hx`, and a field of type `mr.reach.Hidden`. Nothing
+ * else names `Hidden`. The macro always returns `'gen'`, so the edit `'on'`
+ * to `'of'` changes no typed code of `Definer`, but a cold build no longer
+ * makes the companion and drops `mr/reach/Hidden.ts`.
+ *
+ * The first row edits `Definer` and keeps the companion: its module request
+ * types `Definer`, so the companion and `Hidden` are loaded and it previews
+ * on every commit. The second row is the case.
+ *
+ * The companion has the file of `mr.reach.Owner`, so that file is an entry
+ * of Haxe's list twice, and the module request counts equal the entries.
+ * On da5b15e7 and on 979f8a64 Genes gave the companion's lines to `Owner`
+ * (`Owner` loads `Hidden`), so the second row previewed
+ * `STALE mr/reach/Hidden.ts`. The true chain is `Definer`, the companion,
+ * `Hidden`. The companion is no `genes.ts.Imports` holder that `Owner`
+ * made, so no block of `Owner.hx` counts, and the second row is
+ * `module-may-leave` (also with genes-f8vc.14.41, which merges only such
+ * holders).
+ */
+function explicitModuleDependencyGroup(variant: "plain" | "hand-written-definer" = "plain"): Group {
+  // `probe9-hand-written-definer-metadata` (review of genes-ts #278): the
+  // companion also carries `@:genes.importDefiner('mr.reach.Owner')`, the
+  // metadata of a `genes.ts.Imports` holder. On 28666732 it balanced the
+  // companion's extra entry, so Genes merged its block into `Owner` and the
+  // second row was `STALE mr/reach/Hidden.ts`; only a class of the package
+  // `genes.ts.imports` counts as a holder now, and the row is refused.
+  const forged = variant === "hand-written-definer";
+  const meta = forged ? "meta: [{name: ':genes.importDefiner', params: [macro 'mr.reach.Owner'], pos: pos}],\n      " : "";
+  return {
+    name: forged ? "probe9-hand-written-definer-metadata" : "probe7-explicit-module-dependency",
+    dce: "std",
+    files: {
+      "mr/Main.hx": mainWith(["trace(mr.reach.Owner.text());", "trace(mr.reach.Definer.text());"]),
+      "mr/reach/Owner.hx": reachUser("Owner", "owner", "'.'"),
+      "mr/reach/Hidden.hx": "package mr.reach;\n\nclass Hidden {\n  public function new() {}\n}\n",
+      "mr/reach/Definer.hx": reachUser("Definer", "definer", "Gen.companion('on')"),
+      "mr/reach/Gen.hx": "package mr.reach;\n\n#if macro\nimport haxe.macro.Context;\nimport haxe.macro.Expr;\n#end\n\n"
+        + "class Gen {\n"
+        + "  public static macro function companion(flag: haxe.macro.Expr): haxe.macro.Expr {\n"
+        + "    switch flag.expr {\n"
+        + "      case EConst(CString('on', _)):\n        define();\n"
+        + "      default:\n    }\n"
+        + "    return macro 'gen';\n  }\n\n"
+        + "  #if macro\n  static function define(): Void {\n"
+        + "    final pos = Context.makePosition({file: Context.resolvePath('mr/reach/Owner.hx'), min: 0, max: 1});\n"
+        + "    Context.defineType({pack: ['mr', 'reach'], name: 'OwnerCompanion', pos: pos, isExtern: true,\n"
+        + `      ${meta}kind: TDClass(), fields: [{name: 'hidden', pos: pos, access: [APublic, AStatic],\n`
+        + "      kind: FVar(macro : mr.reach.Hidden)}]}, 'mr.reach.Owner');\n"
+        + "  }\n  #end\n}\n"
+    },
+    steps: [
+      // Not a literal edit of `mr.Button`: Haxe then reuses `Definer` from
+      // its cache without running the macro again, so the warm full request
+      // has no companion and no `Hidden` while a cold build has both (a
+      // difference of Haxe itself, whatever Genes does). An edit of
+      // `Definer` makes both builds run the macro.
+      { id: `${forged ? "probe9" : "probe7"}: literal edit of Definer, which still makes the companion`,
+        apply: () => editSource("mr/reach/Definer.hx", "'definer '", "'definer! '"),
+        module: "mr.reach.Definer", expect: "preview" },
+      { id: `${forged ? "probe9" : "probe7"}: Definer no longer makes the companion (module-may-leave)`,
+        apply: () => editSource("mr/reach/Definer.hx", "Gen.companion('on')", "Gen.companion('of')"),
+        module: "mr.reach.Definer", expect: "module-may-leave",
+        check: reasonNames("mr.reach.Hidden") }
+    ]
+  };
+}
+
+/**
+ * `probe7` with a displaced holder (review of genes-ts #274, round 3, Fable
+ * on 932c1823). `mr.reach.OwnerCompanion` keeps the `moduleDependency`
+ * `mr.reach.Owner`, but its position is in `Definer.hx`. `mr.reach.Other`
+ * calls the project macro `Gen.joinFromOwner()`, which returns a
+ * `genes.ts.Imports.namedImport` call positioned in `Owner.hx`, so the
+ * holder has its position in `Owner.hx` but Haxe made it while it typed
+ * `Other`. `mr.reach.Normal` calls `namedImport` the ordinary way.
+ * `Owner.hx` is then an entry twice (`Owner` and the companion), and the
+ * modules with a position in it are `Owner` and the holder, so 932c1823
+ * merged the companion's block into `Owner`, and the second row was
+ * `STALE mr/reach/Hidden.ts`. Now the row is `module-may-leave`: with
+ * genes-f8vc.14.41 the holder records `Other` as the module that made it,
+ * and Haxe gave it `Other`'s file, so `Owner.hx` has one entry more (the
+ * companion) than `Owner` and its holders, and no block of it counts.
+ */
+function displacedHolderGroup(): Group {
+  return {
+    name: "probe8-displaced-holder-and-module-dependency",
+    dce: "std",
+    files: {
+      "mr/Main.hx": mainWith(["trace(mr.reach.Owner.text());", "trace(mr.reach.Definer.text());",
+        "trace(mr.reach.Other.text());", "trace(mr.reach.Normal.text());"]),
+      "mr/reach/Owner.hx": reachUser("Owner", "owner", "'.'"),
+      "mr/reach/Hidden.hx": "package mr.reach;\n\nclass Hidden {\n  public function new() {}\n}\n",
+      "mr/reach/Definer.hx": reachUser("Definer", "definer", "Gen.companion('on')"),
+      "mr/reach/Other.hx": "package mr.reach;\n\nclass Other {\n  public static function text(): String {\n"
+        + "    final join: (String, String) -> String = Gen.joinFromOwner();\n"
+        + "    return 'other ' + join('a', 'b');\n  }\n}\n",
+      "mr/reach/Normal.hx": "package mr.reach;\n\nclass Normal {\n  public static function text(): String {\n"
+        + "    final join: (String, String) -> String = genes.ts.Imports.namedImport('node:path', 'join');\n"
+        + "    return 'normal ' + join('a', 'b');\n  }\n}\n",
+      "mr/reach/Gen.hx": "package mr.reach;\n\n#if macro\nimport haxe.macro.Context;\nimport haxe.macro.Expr;\n#end\n\n"
+        + "class Gen {\n"
+        + "  public static macro function companion(flag: haxe.macro.Expr): haxe.macro.Expr {\n"
+        + "    switch flag.expr {\n"
+        + "      case EConst(CString('on', _)):\n        define();\n"
+        + "      default:\n    }\n"
+        + "    return macro 'gen';\n  }\n\n"
+        + "  public static macro function joinFromOwner(): haxe.macro.Expr {\n"
+        + "    final pos = Context.makePosition({file: Context.resolvePath('mr/reach/Owner.hx'), min: 0, max: 1});\n"
+        + "    return {expr: ECall(macro genes.ts.Imports.namedImport, [{expr: EConst(CString('node:path', DoubleQuotes)), pos: pos},\n"
+        + "      {expr: EConst(CString('join', DoubleQuotes)), pos: pos}]), pos: pos};\n  }\n\n"
+        + "  #if macro\n  static function define(): Void {\n"
+        + "    final pos = Context.makePosition({file: Context.resolvePath('mr/reach/Definer.hx'), min: 0, max: 1});\n"
+        + "    Context.defineType({pack: ['mr', 'reach'], name: 'OwnerCompanion', pos: pos, isExtern: true,\n"
+        + "      kind: TDClass(), fields: [{name: 'hidden', pos: pos, access: [APublic, AStatic],\n"
+        + "      kind: FVar(macro : mr.reach.Hidden)}]}, 'mr.reach.Owner');\n"
+        + "  }\n  #end\n}\n"
+    },
+    steps: [
+      { id: "probe8: literal edit of Definer, which still makes the companion",
+        apply: () => editSource("mr/reach/Definer.hx", "'definer '", "'definer! '"),
+        module: "mr.reach.Definer", expect: "preview" },
+      { id: "probe8: Definer no longer makes the companion (module-may-leave)",
+        apply: () => editSource("mr/reach/Definer.hx", "Gen.companion('on')", "Gen.companion('of')"),
+        module: "mr.reach.Definer", expect: "module-may-leave",
+        check: reasonNames("mr.reach.Hidden") }
+    ]
+  };
+}
+
+/**
+ * Multi-entry files calling a cached project macro without an `import` line
+ * (review of genes-ts #274, round 4, on 98291deb). Skipping every block of a
+ * file that appears more than once in Haxe's dependency list is conservative
+ * for `edges` (`module-may-leave`), because a missing edge can only refuse a
+ * preview, but `macroModules` feeds `opaque-macro` refusals: dropping it lets
+ * a structural edit call a project macro that depends on `--main` and publish
+ * a stale preview.
+ *
+ * Three paths are covered on one server, each calling a macro whose output
+ * reads `Compiler.getConfiguration().mainClass` (`'Main'` in a full build,
+ * `'no-main'` in a module request):
+ *
+ * - `mr.reach.ViaBoth` (`entries == 2`, sorts after `genes.ts.imports.*`) adds
+ *   a qualified call to `mr.reach.MacroLib.makeText()`;
+ * - `a.reach.ViaBoth` (`entries == 2`, sorts before `genes.ts.imports.*`) adds
+ *   the same call, proving multi-block merging does not let the holder block
+ *   overwrite the caller block's `macroModules`;
+ * - `mr.reach.PlainCaller` (`entries == 1`) adds a qualified call to
+ *   `mr.reach.MultiMacroLib.makeText()`, where the macro module itself has
+ *   `entries == 2`.
+ *
+ * On 98291deb all three rows published `STALE` previews (`'no-main'` instead
+ * of `'Main'`); now each is refused with `opaque-macro`.
+ */
+function multiEntryOpaqueMacroGroup(): Group {
+  const macroBody = "  public static macro function makeText(): haxe.macro.Expr {\n"
+    + "    final main = haxe.macro.Compiler.getConfiguration().mainClass;\n"
+    + "    final text = main == null ? 'no-main' : main.name;\n"
+    + "    return macro $v{text};\n  }\n";
+  const viaBoth = (pack: string, fn: string): string => `package ${pack};\n\nclass ViaBoth {\n`
+    + "  public static function text(): String {\n"
+    + `    final call: (String, String) -> String = genes.ts.Imports.namedImport('node:path', '${fn}');\n`
+    + "    return 'both ' + call('a', 'b');\n  }\n}\n";
+  return {
+    name: "probe8b-multi-entry-opaque-macro",
+    dce: "std",
+    files: {
+      "mr/Main.hx": mainWith([
+        "trace(mr.reach.MacroLib.helper());",
+        "trace(mr.reach.MultiMacroLib.helper());",
+        "trace(mr.reach.ViaBoth.text());",
+        "trace(a.reach.ViaBoth.text());",
+        "trace(mr.reach.PlainCaller.text());"
+      ]),
+      "mr/reach/MacroLib.hx": "package mr.reach;\n\nclass MacroLib {\n"
+        + "  public static function helper(): String {\n    return 'helper';\n  }\n\n"
+        + macroBody + "}\n",
+      "mr/reach/MultiMacroLib.hx": "package mr.reach;\n\nclass MultiMacroLib {\n"
+        + "  public static function helper(): String {\n"
+        + "    final call: (String, String) -> String = genes.ts.Imports.namedImport('node:path', 'relative');\n"
+        + "    return 'multi ' + call('a', 'b');\n  }\n\n"
+        + macroBody + "}\n",
+      "mr/reach/ViaBoth.hx": viaBoth("mr.reach", "join"),
+      "a/reach/ViaBoth.hx": viaBoth("a.reach", "resolve"),
+      "mr/reach/PlainCaller.hx": "package mr.reach;\n\nclass PlainCaller {\n"
+        + "  public static function text(): String {\n"
+        + "    return 'plain ' + mr.Button.render();\n  }\n}\n"
+    },
+    steps: [
+      { id: "probe8b: multi-entry caller (mr.reach.ViaBoth) adds qualified call to cached project macro (opaque-macro)",
+        apply: () => editSource("mr/reach/ViaBoth.hx", "return 'both ' + call('a', 'b');",
+          "return 'both ' + call('a', 'b') + ' ' + mr.reach.MacroLib.makeText();"),
+        module: "mr.reach.ViaBoth", expect: "opaque-macro",
+        check: reasonNames("mr.reach.MacroLib") },
+      { id: "probe8b: multi-entry caller sorting before holder (a.reach.ViaBoth) adds qualified call to cached project macro (opaque-macro)",
+        apply: () => editSource("a/reach/ViaBoth.hx", "return 'both ' + call('a', 'b');",
+          "return 'both ' + call('a', 'b') + ' ' + mr.reach.MacroLib.makeText();"),
+        module: "a.reach.ViaBoth", expect: "opaque-macro",
+        check: reasonNames("mr.reach.MacroLib") },
+      { id: "probe8b: single-entry caller adds qualified call to multi-entry cached project macro (opaque-macro)",
+        apply: () => editSource("mr/reach/PlainCaller.hx", "return 'plain ' + mr.Button.render();",
+          "return 'plain ' + mr.Button.render() + ' ' + mr.reach.MultiMacroLib.makeText();"),
+        module: "mr.reach.PlainCaller", expect: "opaque-macro",
+        check: reasonNames("mr.reach.MultiMacroLib") }
+    ]
+  };
+}
+
 const groups: ReadonlyArray<Group> = [
   { name: "base", steps: baseSteps },
   ...chainGroups(),
   ...stdGroups(),
+  ...extraRootGroups(),
+  ...inlineReachGroups(),
+  ...reviewBuildGroups(),
+  ...importHolderGroups(),
+  explicitModuleDependencyGroup(),
+  explicitModuleDependencyGroup("hand-written-definer"),
+  displacedHolderGroup(),
+  multiEntryOpaqueMacroGroup(),
   ...privateAccessGroups(),
+  ...anonFactGroups(),
   {
     // M1: an enum kept only through the parameter type of a private function.
     name: "s02-enum-by-param-type",
@@ -3562,6 +5077,9 @@ function folder(name: string): string {
 let groupArgs: ReadonlyArray<string> = [];
 let groupDce: "std" | "full" = "full";
 let groupMain = "mr.Main";
+/** `Group.programRoots` of the running group; a step may change it (a changed include argument). */
+let groupProgramRoots: ReadonlyArray<string> = [];
+let groupRootsBeforeGenes = false;
 
 /** The number of accepted previews whose tree check passed. */
 let treeChecks = 0;
@@ -3586,13 +5104,18 @@ async function invalidate(server: OwnedHaxeCompilerServer, label: string): Promi
   saved.clear();
 }
 
-/** Arguments shared by every request: the defines of the session. */
-function commonArguments(): string[] {
+/**
+ * Arguments shared by every request: the defines of the session. With
+ * `program`, also the roots that only the full request has
+ * (`groupProgramRoots`).
+ */
+function commonArguments(program = false): string[] {
   return [
     "-cp", genesSource,
     "-lib", "helder.set",
     "-D", `genes-ts=${genesVersion}`,
     ...groupArgsBeforeGenes,
+    ...(program && groupRootsBeforeGenes ? groupProgramRoots : []),
     "--macro", "genes.Generator.use()",
     "-cp", path.join(workspace, "src"),
     "-D", "js-es=6",
@@ -3600,12 +5123,13 @@ function commonArguments(): string[] {
     "-debug",
     "-D", "genes.ts",
     "-D", `genes.source_map_root=${tempRoot}`,
-    ...groupArgs
+    ...groupArgs,
+    ...(program && !groupRootsBeforeGenes ? groupProgramRoots : [])
   ];
 }
 
 function programArguments(out: string): string[] {
-  return [...commonArguments(), "--main", groupMain, "-js",
+  return [...commonArguments(true), "--main", groupMain, "-js",
     path.join(out, "index.ts")];
 }
 
@@ -3656,6 +5180,25 @@ function incremental(args: string[], file = descriptorFile): string[] {
 function readRecordsText(file = descriptorFile): string | null {
   const text = `${file}.records.txt`;
   return existsSync(text) ? readFileSync(text, "utf8") : null;
+}
+
+/**
+ * Fails when the `root empty` lines of one `include` line in a records text
+ * are not sorted by module (genes-f8vc.14.24). Their order must not depend
+ * on the order in which the file system lists a folder.
+ */
+function rootEmptyInOrder(records: string | null, label: string): void {
+  let previous: string | null = null;
+  for (const line of (records ?? "").split("\n")) {
+    if (!line.startsWith("root empty ")) {
+      previous = null;
+      continue;
+    }
+    const module = line.split(" ")[2] ?? "";
+    ok(previous === null || previous < module,
+      `${label}: the root empty lines must be sorted by module (${previous ?? ""} before ${module})`);
+    previous = module;
+  }
 }
 
 /** Deletes the records text beside `file`, so that a request that writes none leaves none. */
@@ -3941,6 +5484,8 @@ function prepare(group: Group): void {
   groupDce = group.dce ?? "full";
   groupMain = group.main ?? "mr.Main";
   groupArgsBeforeGenes = group.argsBeforeGenes ?? [];
+  groupProgramRoots = group.programRoots ?? [];
+  groupRootsBeforeGenes = group.rootsBeforeGenes === true;
   invalidateSaved = group.noInvalidate !== true;
   saved.clear();
 }
@@ -4188,16 +5733,31 @@ async function runGroup(group: Group,
       } else if (step.skipProgram !== true) {
         // The cold build of the preview check holds the same sources, unless
         // the step changes a file after the module request.
+        const strip = step.stripOnFull;
+        if (strip !== undefined) {
+          ok(step.module === undefined, `${label}: stripOnFull needs a step without a module request`);
+          writeFileSync(stripFlag, strip);
+        }
         const coldTree = previewCold !== undefined && step.afterModule === undefined
           ? previewCold : await coldBuild(compiler, label);
+        if (strip !== undefined) {
+          ok(!existsSync(stripFlag), `${label}: mr.Strip did not run in the cold build`);
+          writeFileSync(stripFlag, strip);
+        }
         const fullRefusal = step.initRefusal === "full" || step.initRefusal === "both";
         const program = await programRequest(server, label, step.raceOnFull, fullRefusal);
+        if (strip !== undefined) {
+          const [file, from] = strip.split("|");
+          ok(!existsSync(stripFlag), `${label}: mr.Strip did not run in the full request`);
+          ok(readFileSync(path.join(workspace, "src", file ?? ""), "utf8").includes(from ?? "|"),
+            `${label}: mr.Strip did not put the file back`);
+        }
         programMs = program.ms;
         const difference = treeDifference(hashTree(folder("program")), coldTree);
         deepStrictEqual(difference, [],
           `${label}: the full request after the step differs from the cold build:\n`
           + difference.join("\n"));
-        ok(program.refused || !fullRefusal,
+        ok(observe || program.refused || !fullRefusal,
           `${label}: the init macro rule did not refuse the full request`);
         base = hashTree(folder("program"));
         if (!observe) {
@@ -4205,6 +5765,7 @@ async function runGroup(group: Group,
           // advanced ones, and for the same sources they must be equal
           // (genes-f8vc.14.8), in its own check and in the plain text.
           const full = readRecordsText();
+          rootEmptyInOrder(full, label);
           const check = readRecordsReport().advancedCheck ?? "<absent>";
           if (advancedRecords !== null && step.afterModule === undefined && step.raceOnFull === undefined) {
             sameRecords(advancedRecords, full, label, "preview", "full request");
