@@ -127,24 +127,39 @@ import genes.util.PathUtil;
  * metadata, and that file was a macro module in the request that typed the
  * class, so the line does not count.
  *
- * Why it is safe: an edge only lets the rule count one more module as
- * staying, so a wrong edge could hide a module that leaves. Every edge
- * above is a program module that Haxe loads with its dependent. A line
- * that does not pass is dropped, which can only refuse a preview.
+ * Why it is safe: an edge (`result.edges`) only lets `module-may-leave` count
+ * one more module as staying, so a wrong edge could hide a module that leaves.
+ * Every edge above is a program module that Haxe loads with its dependent. A
+ * line that does not pass is dropped from `edges`, which can only refuse a
+ * preview (`module-may-leave`).
  *
- * Limits: a module whose file also holds a macro-defined type other than
- * the `genes.ts.Imports` holders that its own typing made (a
+ * `result.macroModules` works in the opposite direction: `ModuleRequest` uses
+ * it to refuse a structural edit with `opaque-macro` when the module calls a
+ * project macro without an `import` line, through `@:using`, or through a
+ * build macro that removes `:build`. Dropping a line from `macroModules`
+ * would accept a stale preview instead of refusing one. So `collect` merges
+ * every block of a file into `macroModules` and keeps every listed dependency
+ * with a macro function even when the dependent's file or the dependency's
+ * file is an entry of the program's list more than once. An extra macro module
+ * from another block of the same file can only refuse a preview
+ * (`opaque-macro`).
+ *
+ * Limits: for `edges`, a module whose file also holds a macro-defined type
+ * other than the `genes.ts.Imports` holders that its own typing made (a
  * `Context.defineType` of a project macro or a library, also one with an
  * explicit `moduleDependency` that names the module) carries no edge from
- * Haxe's list, so a module that only it reaches makes previews refuse. A
- * holder made by an older Genes without the definer metadata counts as such
- * a type until Haxe types its module again. A session `dump-path` folder that two Haxe processes share at the
- * same time can give one of them the other's lists (the development session
- * runs one server for its folder). On Windows, `scan` reads Haxe's text-mode
- * lists (`\r\n`, `\`), but a file whose full path Haxe spells otherwise
- * than `fullPath` (for example the drive letter's case) gives no edge; this
- * was checked only with `HaxeDependenciesProbe`, not on Windows. Haxe also writes `dependants.dump` for
- * both contexts, which Genes does not read; Haxe 4.3.7 has no define that
+ * Haxe's list, so a module that only it reaches makes previews refuse;
+ * `macroModules` still merges every block of that file so `opaque-macro`
+ * refusals keep working. A holder made by an older Genes without the
+ * definer metadata counts as such a type until Haxe types its module again.
+ * A session `dump-path` folder that two Haxe processes share at the same time
+ * can give one of them the other's lists (the development session runs one
+ * server for its folder).
+ * On Windows, `scan` reads Haxe's text-mode lists (`\r\n`, `\`), but a file
+ * whose full path Haxe spells otherwise than `fullPath` (for example the drive
+ * letter's case) is not matched in `byFile`; this was checked only with
+ * `HaxeDependenciesProbe`, not on Windows. Haxe also writes `dependants.dump`
+ * for both contexts, which Genes does not read; Haxe 4.3.7 has no define that
  * leaves it out. A hand-run request without a session `dump-path` reads the
  * shared `dump/macro` list of the working folder, which can hold another
  * process's list; that only adds suspects.
@@ -579,6 +594,7 @@ class HaxeDependencies {
     }
     final scanned = scan(main, wanted, WINDOWS);
     final entries = scanned.entries;
+    final macroSets = new Map<String, Map<String, Bool>>();
     // The blocks of each file, in the order of the list.
     final blocksOfFile = new Map<String, Array<Array<String>>>();
     final order = [];
@@ -596,25 +612,48 @@ class HaxeDependencies {
       final blocks = blocksOfFile.get(file);
       if (module == null || blocks == null)
         continue;
+      // `macroModules` feeds `opaque-macro` refusals rather than
+      // `module-may-leave` reachability, so dropping lines from a file that
+      // appears more than once would hide a project macro call and accept a
+      // stale preview (review of #274: `probe8b-multi-entry-opaque-macro`).
+      // Merge every block of `file` and keep every listed dependency with a
+      // macro function regardless of caller or callee entry count.
+      for (lines in blocks) {
+        for (line in lines) {
+          final dependency = byFile.get(line);
+          if (dependency == null || dependency == module
+            || macroFunctions.get(dependency) != true)
+            continue;
+          final existing = macroSets.get(module);
+          final seen = if (existing != null) existing else {
+            final created = new Map<String, Bool>();
+            macroSets.set(module, created);
+            created;
+          };
+          seen.set(dependency, true);
+        }
+      }
       // A file that is an entry more than once also names other modules: a
       // type that a macro defined with that file (`Context.defineType` takes
       // the file of the module being typed, or of the module that its
       // `moduleDependency` names), or a module that
-      // `registerModuleDependency` made (`$DEP`). The blocks count only when
-      // every other entry is a `genes.ts.Imports` holder that `module`'s
-      // typing made (genes-f8vc.14.41): `Imports.hx` records that module on
-      // each holder (`Imports.HOLDER_DEFINER_META`), and Haxe gives the
-      // holder that module's file, so the entries are `module` and its
-      // holders exactly when their number is one more than the holders that
-      // name `module`. A holder's block lists only `module`'s file, so the
-      // blocks together are `module`'s own. Any other type with that file (a
-      // project macro's type with an explicit `moduleDependency`, a `$DEP`
-      // module) adds an entry, and then no block counts, whatever the order
-      // of the list (`sort_types`). Positions play no part: a holder that
-      // Haxe made while it typed another module has that module's file
-      // (`probe8-displaced-holder-and-module-dependency`). A holder is
-      // shared by name: a second module that imports the same thing reuses
-      // it, its own file has one entry, and its block counts as before.
+      // `registerModuleDependency` made (`$DEP`). For `edges`, `facts`, and
+      // `newMacroStateModules`, the blocks count only when every other entry
+      // is a `genes.ts.Imports` holder that `module`'s typing made
+      // (genes-f8vc.14.41): `Imports.hx` records that module on each holder
+      // (`Imports.HOLDER_DEFINER_META`), and Haxe gives the holder that
+      // module's file, so the entries are `module` and its holders exactly
+      // when their number is one more than the holders that name `module`. A
+      // holder's block lists only `module`'s file, so the blocks together are
+      // `module`'s own. Any other type with that file (a project macro's type
+      // with an explicit `moduleDependency`, a `$DEP` module) adds an entry,
+      // and then no block counts for `edges`, `facts`, or
+      // `newMacroStateModules`, whatever the order of the list (`sort_types`).
+      // Positions play no part: a holder that Haxe made while it typed another
+      // module has that module's file
+      // (`probe8-displaced-holder-and-module-dependency`). A holder is shared
+      // by name: a second module that imports the same thing reuses it, its
+      // own file has one entry, and its block counts as before.
       final entryCount = entries.get(file) ?? 0;
       if (entryCount != blocks.length
         || entryCount != 1 + (holdersMadeBy.get(module) ?? 0))
@@ -664,14 +703,12 @@ class HaxeDependencies {
           suspects = [for (line in kept.files) line => true];
       }
       final found = [];
-      final macros = [];
       for (line => count in counts) {
         final dependency = byFile.get(line);
         if (dependency == null || dependency == module
           || (entries.get(line) ?? 0) != 1)
           continue;
         if (macroFunctions.get(dependency) == true) {
-          macros.push(dependency);
           if (count >= 2)
             found.push(dependency);
         } else if (suspects != null && !suspects.exists(line)
@@ -684,8 +721,11 @@ class HaxeDependencies {
         }
       }
       found.sort(compareStrings);
-      macros.sort(compareStrings);
       result.edges.set(module, found);
+    }
+    for (module => seen in macroSets) {
+      final macros = [for (dependency in seen.keys()) dependency];
+      macros.sort(compareStrings);
       result.macroModules.set(module, macros);
     }
     // Forget the facts of modules that are no longer in the program.
@@ -862,10 +902,12 @@ typedef HaxeDependencyEdges = {
   final edges: Map<String, Array<String>>;
 
   /**
-   * The listed modules with a macro function, by dependent module, also
-   * those listed once (an instance macro, a macro through `@:using`), which
-   * are no edge. `ModuleRequest` treats a project macro module among them
-   * as opaque.
+   * The listed modules with a macro function, by dependent module, each list
+   * deduplicated and sorted: also those listed once (an instance macro, a
+   * macro through `@:using`) and those read from or naming a file that is an
+   * entry of the program's list more than once (merged across every block of
+   * the module's file), which are no edge. `ModuleRequest` treats a project
+   * macro module among them as opaque.
    */
   final macroModules: Map<String, Array<String>>;
 }
