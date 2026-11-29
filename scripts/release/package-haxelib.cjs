@@ -11,6 +11,7 @@ const ROOT = path.resolve(__dirname, "../..");
 const PACKAGE_PATHS = [
   "src",
   "haxelib.json",
+  "LICENSE",
   "readme.md",
   "extraParams.hxml",
   "config/stdlib-overrides.json",
