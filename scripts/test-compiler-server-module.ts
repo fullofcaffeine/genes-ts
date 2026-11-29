@@ -107,6 +107,7 @@ import {
 import { cpus, loadavg } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { SourceMapConsumer, type RawSourceMap } from "source-map";
 import {
   hashTree,
   OwnedHaxeCompilerServer,
@@ -4470,6 +4471,409 @@ function multiEntryOpaqueMacroGroup(): Group {
   };
 }
 
+/**
+ * Returns where the source map of a generated file maps the first `token`:
+ * the source relative to the workspace's `src/`, its line (from 1) and its
+ * column (from 0). The `probe9f` rows use it to check the documented
+ * position of an import line: line 1, column 0 of the definer's file.
+ */
+function importLineOrigin(generatedPath: string, token: string):
+    { source: string | null, line: number | null, column: number | null } {
+  const generated = readFileSync(generatedPath, "utf8");
+  const offset = generated.indexOf(token);
+  ok(offset !== -1, `${generatedPath} contains ${token}`);
+  const before = generated.slice(0, offset).split("\n");
+  const consumer = new SourceMapConsumer(
+    JSON.parse(readFileSync(`${generatedPath}.map`, "utf8")) as RawSourceMap);
+  const original = consumer.originalPositionFor({
+    line: before.length,
+    column: before.at(-1)?.length ?? 0,
+    bias: SourceMapConsumer.GREATEST_LOWER_BOUND
+  });
+  const normalized = original.source === null ? null : original.source.replace(/\\/g, "/");
+  const marker = "/src/";
+  const source = normalized === null ? null
+    : normalized.includes(marker) ? normalized.slice(normalized.lastIndexOf(marker) + marker.length)
+    : normalized;
+  return { source, line: original.line, column: original.column };
+}
+
+/**
+ * Returns a check that a refusal names what a developer can find in the
+ * source: the definer `a.reach.First` and the import of `join` from
+ * `node:path` (S4 of the review of genes-f8vc.14.43). With `hidesHolder`,
+ * the reason must not name a holder's hashed class (`Import_<hash>`) at
+ * all; `other-modules-typed` names it in parentheses after the import.
+ */
+function namesJoinImport(hidesHolder: boolean): (report: ModuleReport, label: string) => void {
+  return (report, label) => {
+    for (const text of ["a.reach.First", "join", "node:path"])
+      reasonNames(text)(report, label);
+    ok(!hidesHolder || !String(report.reason).includes("Import_"),
+      `${label}: the reason must not name a holder's hashed class: ${String(report.reason)}`);
+  };
+}
+
+/**
+ * Modules that import the same thing with `genes.ts.Imports`
+ * (genes-f8vc.14.43 and genes-f8vc.14.44, found by Fable in the review of
+ * genes-ts #278). `mr.Main` names `a.reach.First` before
+ * `mr.reach.Second`, so a cold build types `First` first.
+ *
+ * Before genes-f8vc.14.43 a holder class (the hidden extern that prints the
+ * import) was shared by name: Haxe made it at the call site of the module
+ * that it typed first, and the import line of every importer's source map
+ * named that position. The output then depended on which module made the
+ * holder, and a warm request does not always make it in the same module as
+ * a cold build. Now the name of a holder includes the module whose typing
+ * makes it (`Imports.ensureExternImportType`), so each importer makes its
+ * own holder, positioned at the start of its own file (`holderReviewGroups`
+ * shows why not at a call site). A holder has no output file, but it is a
+ * module of the stored records, so a module request that no longer makes
+ * one of its holders is refused (`module-may-leave`, genes-f8vc.14.44): a
+ * preview advances only the records of its own module, and they would keep
+ * the holder that a full build no longer has.
+ *
+ * - `probe9b-holder-maker-drops-import`: `First` and `Second` both import
+ *   `join`, and `First` makes the holder. When `First` replaces the import
+ *   with a local function, a cold build made the holder in `Second`, so
+ *   `mr/reach/Second.ts.map` changed, but the module request of `First`
+ *   published a preview (b39e32c9: "the preview was accepted, but cold also
+ *   changes other files than those of a.reach.First:
+ *   mr/reach/Second.ts.map"). Now it is `module-may-leave`. When `First`
+ *   imports `join` again, the warm full request reused the holder that
+ *   `Second` made (b39e32c9, `--observe`: the full request differs from
+ *   cold in `a/reach/First.ts.map` and `mr/reach/Second.ts.map`). Now the
+ *   module request is `other-modules-typed` (Haxe makes a holder that the
+ *   stored records do not hold), and the full request equals cold.
+ * - `probe9d-module-drops-its-own-import`: `First` imports `join` and
+ *   `Second` imports `resolve`, so each holder has one importer. When
+ *   `First` drops its import, b39e32c9 published a preview whose records
+ *   still held `First`'s holder, while the full request after it had none
+ *   ("the records after the preview differ from the records after the full
+ *   request"). Now it is `module-may-leave`.
+ * - `probe9e-inline-holder-of-another-module`: `Second` inlines
+ *   `First.join()`, so `Second` loads the holder that `First` makes. When
+ *   that inline function drops the import, the request is refused before
+ *   the holder rule, because an inline body is part of the public shape
+ *   (`public-shape-changed`, also on b39e32c9). Inline code is the usual
+ *   way for a module to load another module's holder (also a `@:generic`
+ *   function, whose typed body Haxe copies).
+ * - `probe9c-earlier-module-adds-shared-import`: `First` starts without the
+ *   import, and `Second` makes the holder. When `First` adds the import,
+ *   the warm full request reused the holder that `Second` made, while a
+ *   cold build made it in `First` (b39e32c9, also with `--observe`: "the
+ *   full request after the step differs from the cold build:
+ *   a/reach/First.ts.map mr/reach/Second.ts.map"). Now it equals cold.
+ */
+function sharedHolderGroups(): ReadonlyArray<Group> {
+  const importJoin = "genes.ts.Imports.namedImport('node:path', 'join')";
+  const localJoin = "(a: String, b: String) -> a + '/' + b";
+  const user = (pack: string, name: string, word: string, join: string): string =>
+    `package ${pack};\n\nclass ${name} {\n  public static function text(): String {\n`
+    + `    final join: (String, String) -> String = ${join};\n`
+    + `    return '${word} ' + join('a', 'b');\n  }\n}\n`;
+  const main = mainWith(["trace(a.reach.First.text());", "trace(mr.reach.Second.text());"]);
+
+  return [
+    {
+      name: "probe9b-holder-maker-drops-import",
+      dce: "std",
+      files: {
+        "mr/Main.hx": main,
+        "a/reach/First.hx": user("a.reach", "First", "first", importJoin),
+        "mr/reach/Second.hx": user("mr.reach", "Second", "second", importJoin)
+      },
+      steps: [
+        { id: "probe9b: First, which made the shared holder, drops the import (module-may-leave)",
+          apply: () => editSource("a/reach/First.hx", importJoin, localJoin),
+          module: "a.reach.First", expect: "module-may-leave", check: namesJoinImport(true) },
+        { id: "probe9b: First imports join again while Second holds it (other-modules-typed)",
+          apply: () => editSource("a/reach/First.hx", localJoin, importJoin),
+          module: "a.reach.First", expect: "other-modules-typed", check: namesJoinImport(false) }
+      ]
+    },
+    {
+      name: "probe9d-module-drops-its-own-import",
+      dce: "std",
+      files: {
+        "mr/Main.hx": main,
+        "a/reach/First.hx": user("a.reach", "First", "first", importJoin),
+        "mr/reach/Second.hx": user("mr.reach", "Second", "second",
+          "genes.ts.Imports.namedImport('node:path', 'resolve')")
+      },
+      steps: [
+        { id: "probe9d: First drops its import while Second imports another export (module-may-leave)",
+          apply: () => editSource("a/reach/First.hx", importJoin, localJoin),
+          module: "a.reach.First", expect: "module-may-leave", check: namesJoinImport(true) }
+      ]
+    },
+    {
+      name: "probe9e-inline-holder-of-another-module",
+      dce: "std",
+      files: {
+        "mr/Main.hx": main,
+        "a/reach/First.hx": "package a.reach;\n\nclass First {\n"
+          + "  public static inline function join(): (String, String) -> String {\n"
+          + `    return ${importJoin};\n  }\n\n`
+          + "  public static function text(): String {\n    return 'first ' + join()('a', 'b');\n  }\n}\n",
+        "mr/reach/Second.hx": reachUser("Second", "second", "a.reach.First.join()('a', 'b')")
+      },
+      steps: [
+        { id: "probe9e: the inline function that Second inlines drops the import (public-shape-changed)",
+          apply: () => editSource("a/reach/First.hx", `return ${importJoin};`, `return ${localJoin};`),
+          module: "a.reach.First", expect: "public-shape-changed" }
+      ]
+    },
+    {
+      name: "probe9c-earlier-module-adds-shared-import",
+      dce: "std",
+      files: {
+        "mr/Main.hx": main,
+        "a/reach/First.hx": user("a.reach", "First", "first", localJoin),
+        "mr/reach/Second.hx": user("mr.reach", "Second", "second", importJoin)
+      },
+      steps: [
+        // A full request only: it is the authority and must equal cold.
+        { id: "probe9c: First adds the import that Second holds (full request)",
+          apply: () => editSource("a/reach/First.hx", localJoin, importJoin) }
+      ]
+    }
+  ];
+}
+
+/**
+ * The rows of the second review of genes-f8vc.14.43 and genes-f8vc.14.44
+ * (Fable on fa51ca57). Each one names the commit where it was red.
+ *
+ * - `probe9f-holder-position-full`, `-preview` and `-inline`: `First` calls
+ *   `namedImport('node:path', 'join')` in `one()` and in `two()`, and
+ *   `Main` calls only `two()`. On fa51ca57 a holder was positioned at the
+ *   first call that Haxe typed in its module. Haxe types a function body at
+ *   its first use, so that call depends on the rest of the program: after
+ *   `Main` calls `one()` instead, the warm full request kept the holder at
+ *   `two()` ("the full request after the step differs from the cold
+ *   build", `a/reach/First.ts.map`); a literal edit of `First` gave a
+ *   preview whose module request typed `one()` first ("a/reach/First.ts.map
+ *   of the preview differs from the cold build"); the same with `Second`
+ *   inlining `First.first()` and a moved call in `two()`. Now a holder is
+ *   positioned at the start of its definer's file, and the preview row also
+ *   checks that position: the import line of the preview and of the full
+ *   request maps to line 1, column 0 of `a/reach/First.hx`
+ *   (`importLineOrigin`; red with the local class's own position).
+ * - `probe9f-holder-position-macro`: the same as `-full`, but `one()` gets
+ *   its import from a project macro, `a.reach.JoinMacro.join()`, whose
+ *   `namedImport` literal is in the macro's own file. The holder takes its
+ *   file from the local class (`Imports.holderPosition`); with the file of
+ *   the call, the warm full request differed from cold in
+ *   `a/reach/First.ts.map` (the holder was in `First.hx` warm and in
+ *   `JoinMacro.hx` cold).
+ * - `probe9g-holder-in-dead-code` (`-dce std`): `First` calls `namedImport`
+ *   under `if (SERVER)`, an inline `false`. The macro ran, so the holder
+ *   exists, but Haxe removes the code before Genes reads the bodies. On
+ *   fa51ca57 a literal edit of `Second` was `module-may-leave` (no kept
+ *   body named the holder). Now the holder rule reads the definer that the
+ *   full request stored, and both literal edits preview.
+ * - `probe9h-dead-function-drops-import-full` (`-dce full`): a private
+ *   function that nothing calls drops its call. On b39e32c9 and fa51ca57
+ *   the preview was accepted, and its records still held the holder ("the
+ *   records after the preview differ from the records after the full
+ *   request"). Now it is `module-may-leave` under every `-dce` profile, and
+ *   the reason names the module and the import.
+ * - `probe9i-importer-reached-through-inline-constant` (`-dce std`):
+ *   `Second` reads only the inline constant `First.WORD`, and `First` calls
+ *   `namedImport`. On b39e32c9 and fa51ca57 a literal edit of `mr.Button`
+ *   was `module-may-leave`: `First`'s file is an entry of Haxe's list for
+ *   `First` and for its holder, so the line of `Second` did not count. Now
+ *   it counts when the extra entries are `First`'s own holders.
+ * - `probe9j-two-holders-of-one-import`: `First` holds its own holder of
+ *   `join` and the one of `Second.join()`, which it inlines. The preview
+ *   and the full request print one import line (`Dependencies.pushAndGet`).
+ *   Green on fa51ca57; it covers a path that no row ran before.
+ * - `probe9k-previews-in-a-row-with-a-holder` (`-dce std`): a preview of
+ *   `First`, then a module request of `Second` with no full request
+ *   between them. The review predicted `other-modules-changed` for the
+ *   holder, whose stored stamp the preview does not advance. The answer is
+ *   `other-modules-typed` for `First` (also on b39e32c9): Genes makes the
+ *   next request type each module that a module request typed
+ *   (`retypeLater`), so Haxe makes the holder again with its definer.
+ */
+function holderReviewGroups(): ReadonlyArray<Group> {
+  const importJoin = "genes.ts.Imports.namedImport('node:path', 'join')";
+  const localJoin = "(a: String, b: String) -> a + '/' + b";
+  /** A static function `name` whose body imports `join` with its own call. */
+  const joinFunction = (head: string, name: string, word: string): string =>
+    `  ${head} function ${name}(): String {\n`
+    + `    final join: (String, String) -> String = ${importJoin};\n`
+    + `    return '${word} ' + join('a', 'b');\n  }\n`;
+  const firstWith = (body: string): string => `package a.reach;\n\nclass First {\n${body}}\n`;
+  const twoCalls = firstWith(joinFunction("public static", "one", "one") + "\n"
+    + joinFunction("public static", "two", "two"));
+  /** The import lines of `node:path` in one published TypeScript file. */
+  const pathImports = (file: string): ReadonlyArray<string> =>
+    readFileSync(file, "utf8").split("\n")
+      .filter((line) => line.startsWith("import") && line.includes("\"node:path\""));
+  return [
+    {
+      name: "probe9f-holder-position-full",
+      files: {
+        "mr/Main.hx": mainWith(["trace(a.reach.First.two());"]),
+        "a/reach/First.hx": twoCalls
+      },
+      steps: [
+        { id: "probe9f: Main calls one() instead of two() (full request)",
+          apply: () => editSource("mr/Main.hx", "a.reach.First.two()", "a.reach.First.one()") }
+      ]
+    },
+    {
+      name: "probe9f-holder-position-preview",
+      files: {
+        "mr/Main.hx": mainWith(["trace(a.reach.First.two());"]),
+        "a/reach/First.hx": twoCalls
+      },
+      steps: [
+        { id: "probe9f: a literal edit of First, whose module request types one() first (preview)",
+          apply: () => editSource("a/reach/First.hx", "'two '", "'twO '"),
+          module: "a.reach.First", expect: "preview",
+          check: (_report, label) => {
+            // The documented position, not only warm equal to cold: the
+            // import line maps to line 1, column 0 of the definer's file.
+            for (const tree of ["preview", "program"])
+              deepStrictEqual(importLineOrigin(path.join(folder(tree), "a/reach/First.ts"), "join as"),
+                { source: "a/reach/First.hx", line: 1, column: 0 },
+                `${label}: the import line of ${tree} a/reach/First.ts must map to line 1, column 0 of a/reach/First.hx`);
+          } }
+      ]
+    },
+    {
+      name: "probe9f-holder-position-macro",
+      files: {
+        "mr/Main.hx": mainWith(["trace(a.reach.First.two());"]),
+        "a/reach/JoinMacro.hx": "package a.reach;\n\nimport haxe.macro.Expr;\n\nclass JoinMacro {\n"
+          + "  public static macro function join(): Expr {\n"
+          + `    return macro ${importJoin};\n  }\n}\n`,
+        "a/reach/First.hx": firstWith("  public static function one(): String {\n"
+          + "    final join: (String, String) -> String = a.reach.JoinMacro.join();\n"
+          + "    return 'one ' + join('a', 'b');\n  }\n\n"
+          + joinFunction("public static", "two", "two"))
+      },
+      steps: [
+        { id: "probe9f: Main calls one(), whose import comes from a macro in another file (full request)",
+          apply: () => editSource("mr/Main.hx", "a.reach.First.two()", "a.reach.First.one()") }
+      ]
+    },
+    {
+      name: "probe9f-holder-position-inline",
+      files: {
+        "mr/Main.hx": mainWith(["trace(a.reach.First.two());", "trace(mr.reach.Second.text());"]),
+        "a/reach/First.hx": firstWith(joinFunction("public static inline", "first", "one") + "\n"
+          + "  public static function two(): String {\n"
+          + `    final joinTwo: (String, String) -> String = ${importJoin};\n`
+          + "    return 'two ' + joinTwo('a', 'b');\n  }\n"),
+        "mr/reach/Second.hx": reachUser("Second", "second", "a.reach.First.first()")
+      },
+      steps: [
+        { id: "probe9f: the call in two() moves; Second inlines first() (preview)",
+          apply: () => editSource("a/reach/First.hx", "joinTwo: (String, String) -> String = ",
+            "joinTwo: (String, String) -> String = /* moved */ "),
+          module: "a.reach.First", expect: "preview" }
+      ]
+    },
+    {
+      name: "probe9g-holder-in-dead-code",
+      dce: "std",
+      files: {
+        "mr/Main.hx": mainWith(["trace(a.reach.First.text());", "trace(mr.reach.Second.text());"]),
+        "a/reach/First.hx": firstWith("  static inline final SERVER = false;\n\n"
+          + "  public static function text(): String {\n    if (SERVER) {\n"
+          + `      final join: (String, String) -> String = ${importJoin};\n`
+          + "      return join('a', 'b');\n    }\n    return 'first';\n  }\n"),
+        "mr/reach/Second.hx": reachUser("Second", "second", "'b'")
+      },
+      steps: [
+        { id: "probe9g: a literal edit of Second while First imports in dead code (preview)",
+          apply: () => editSource("mr/reach/Second.hx", "'second '", "'secand '"),
+          module: "mr.reach.Second", expect: "preview" },
+        { id: "probe9g: a literal edit of First, which still makes its holder (preview)",
+          apply: () => editSource("a/reach/First.hx", "'first'", "'firzt'"),
+          module: "a.reach.First", expect: "preview" }
+      ]
+    },
+    {
+      name: "probe9h-dead-function-drops-import-full",
+      files: {
+        "mr/Main.hx": mainWith(["trace(a.reach.First.text());"]),
+        "a/reach/First.hx": firstWith("  public static function text(): String {\n"
+          + "    return 'first';\n  }\n\n" + joinFunction("static", "unused", "unused"))
+      },
+      steps: [
+        { id: "probe9h: a function that nothing calls drops its import under -dce full (module-may-leave)",
+          apply: () => editSource("a/reach/First.hx", importJoin, localJoin),
+          module: "a.reach.First", expect: "module-may-leave", check: namesJoinImport(true) }
+      ]
+    },
+    {
+      name: "probe9i-importer-reached-through-inline-constant",
+      dce: "std",
+      files: {
+        "mr/Main.hx": mainWith(["trace(mr.reach.Second.text());"]),
+        "a/reach/First.hx": firstWith("  public static inline final WORD = 'word';\n\n"
+          + joinFunction("public static", "text", "first")),
+        "mr/reach/Second.hx": reachUser("Second", "second", "a.reach.First.WORD")
+      },
+      steps: [
+        { id: "probe9i: a literal edit of Button while Second reaches First only through an inline constant (preview)",
+          apply: () => edit("Button.hx", "return 'Save';", "return 'Store';"),
+          module: "mr.Button", expect: "preview" }
+      ]
+    },
+    {
+      name: "probe9j-two-holders-of-one-import",
+      files: {
+        "mr/Main.hx": mainWith(["trace(a.reach.First.text());", "trace(mr.reach.Second.text());"]),
+        "a/reach/First.hx": firstWith("  public static function text(): String {\n"
+          + `    final join: (String, String) -> String = ${importJoin};\n`
+          + "    return 'first ' + join('a', 'b') + mr.reach.Second.join()('c', 'd');\n  }\n"),
+        "mr/reach/Second.hx": "package mr.reach;\n\nclass Second {\n"
+          + "  public static inline function join(): (String, String) -> String {\n"
+          + `    return ${importJoin};\n  }\n\n`
+          + "  public static function text(): String {\n    return 'second ' + join()('a', 'b');\n  }\n}\n"
+      },
+      steps: [
+        { id: "probe9j: a literal edit of First, which holds its own holder and Second's (preview)",
+          apply: () => editSource("a/reach/First.hx", "'first '", "'firzt '"),
+          module: "a.reach.First", expect: "preview",
+          check: (_report, label) => {
+            for (const tree of ["preview", "program"]) {
+              const lines = pathImports(path.join(folder(tree), "a/reach/First.ts"));
+              strictEqual(lines.length, 1,
+                `${label}: ${tree} a/reach/First.ts must import node:path once: ${lines.join(" | ")}`);
+              ok(lines[0] !== undefined && !lines[0].includes(","),
+                `${label}: ${tree} a/reach/First.ts must import join once: ${lines.join(" | ")}`);
+            }
+          } }
+      ]
+    },
+    {
+      name: "probe9k-previews-in-a-row-with-a-holder",
+      dce: "std",
+      files: {
+        "mr/Main.hx": mainWith(["trace(mr.reach.Second.text());"]),
+        "a/reach/First.hx": firstWith(joinFunction("public static", "text", "first")),
+        "mr/reach/Second.hx": reachUser("Second", "second", "a.reach.First.text()")
+      },
+      steps: [
+        { id: "probe9k: a literal edit of First, which makes its holder again (preview)",
+          apply: () => editSource("a/reach/First.hx", "'first '", "'firzt '"),
+          module: "a.reach.First", expect: "preview", skipProgram: true },
+        { id: "probe9k: then a literal edit of Second, which loads First and its holder (other-modules-typed)",
+          apply: () => editSource("mr/reach/Second.hx", "'second '", "'secand '"),
+          module: "mr.reach.Second", expect: "other-modules-typed" }
+      ]
+    }
+  ];
+}
+
 const groups: ReadonlyArray<Group> = [
   { name: "base", steps: baseSteps },
   ...chainGroups(),
@@ -4482,6 +4886,8 @@ const groups: ReadonlyArray<Group> = [
   explicitModuleDependencyGroup("hand-written-definer"),
   displacedHolderGroup(),
   multiEntryOpaqueMacroGroup(),
+  ...sharedHolderGroups(),
+  ...holderReviewGroups(),
   ...privateAccessGroups(),
   ...anonFactGroups(),
   {

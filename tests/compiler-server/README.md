@@ -1289,16 +1289,22 @@ module's file, so Genes compares the entry count with one more than the
 holders that name the module; positions play no part, and only a class of the
 package `genes.ts.imports` counts as a holder
 (`probe9-hand-written-definer-metadata` writes the same metadata on a project
-macro's type: it does not balance the extra entry, and the row is refused). A
-holder is shared by name: a second module that imports the same thing reuses
-it, its own file has one entry, and its block counts as before. Any other
-macro-defined type with that file adds an entry, and then no block counts for
-`edges`: a module with such a type in its file carries no edge from Haxe's
-list. Two merges tried in the review of #274 (by position, 979f8a64 and
-932c1823) each gave a stale preview, and a51bf6b6 counted no block of such a
-file. `macroModules` works in the opposite direction (`opaque-macro`
-refusals), so `HaxeDependencies.collect` always merges every block of a file
-into `macroModules` and keeps every listed dependency with a macro function
+macro's type: it does not balance the extra entry, and the row is refused).
+Each module makes its own holders: the name of a holder includes the module
+whose typing made it (genes-f8vc.14.43, see the shared-holder rows below). A
+module that inlines a function of another module that calls
+`genes.ts.Imports` loads that module's holder; its own file has one entry,
+and its block counts as before. The same count decides whether a line of
+another module that names the file counts: the file may be an entry once, or
+once more than the holders of its module
+(`probe9i-importer-reached-through-inline-constant`). Any other macro-defined
+type with that file adds an entry, and then no block counts for `edges`: a
+module with such a type in its file carries no edge from Haxe's list. Two
+merges tried in the review of #274 (by position, 979f8a64 and 932c1823) each
+gave a stale preview, and a51bf6b6 counted no block of such a file.
+`macroModules` works in the opposite direction (`opaque-macro` refusals), so
+`HaxeDependencies.collect` always merges every block of a file into
+`macroModules` and keeps every listed dependency with a macro function
 regardless of caller or callee entry count. The rows:
 
 - `probe5-inline-and-import-holder` and
@@ -1345,6 +1351,128 @@ regardless of caller or callee entry count. The rows:
   rows published `STALE` previews; now `macroModules` merges every block of a
   file regardless of caller or callee entry count, and all three rows are
   refused with `opaque-macro`.
+
+The shared-holder rows (genes-f8vc.14.43 and genes-f8vc.14.44, Fable in the
+reviews of #278 and of fa51ca57). A holder is the hidden extern class that
+`genes.ts.Imports` defines for one import; its metadata makes Genes print
+the import line. Each holder now comes from two facts only: the import and
+the module whose typing makes it (the definer,
+`Imports.ensureExternImportType`):
+
+- its name is a digest of both, so each importer makes its own holder, and
+  an edit of one module cannot change the holder of another;
+- its position, which the import line of the source map names, is the
+  start of the definer's file, not a call site. Haxe types a function body
+  when something first uses it, so with a call-site position the order in
+  which Haxe typed the calls of one module decided the map.
+
+A holder has no output file, but it is a module of the stored records, and
+a preview advances only the records of its own module. So the full request
+stores the definer and the import of each holder, and a module request
+whose module no longer makes one of its stored holders is refused
+(`module-may-leave`, under every `-dce` profile); the reason names the
+module and the import, for example `a.reach.First no longer imports join
+from "node:path" (with genes.ts.Imports or a helper that uses it)`. This
+check needs no walk over typed bodies, and it covers only the requested
+module's own holders. A holder also leaves when its definer leaves the
+program: under `-dce std`, `modulesThatMayLeave` covers that, because a
+definer has an output file there; under `-dce full` no rule covers it (see
+the limit below). `mr.Main` names `a.reach.First`
+before `mr.reach.Second`, so a cold build types `First` first:
+
+- `probe9b-holder-maker-drops-import`: `First` and `Second` both call
+  `namedImport('node:path', 'join')`. When `First` replaces the call with a
+  local function, b39e32c9 published a preview while cold also changed
+  `mr/reach/Second.ts.map` (the shared holder moved to `Second`); now the
+  row is `module-may-leave`. When `First` calls `namedImport` again, the
+  warm full request on b39e32c9 reused the holder that `Second` made and
+  differed from cold in `a/reach/First.ts.map` and
+  `mr/reach/Second.ts.map`; now the module request is
+  `other-modules-typed` (Haxe makes a holder that the stored records do not
+  hold; the reason names its import and its definer), and the full request
+  equals cold;
+- `probe9c-earlier-module-adds-shared-import`: `First` starts with the local
+  function, and `Second` makes the holder. When `First` adds the call, the
+  warm full request on b39e32c9 differed from cold in the same two maps
+  (`--observe` also fails on it, because a full request is the authority);
+  now it equals cold;
+- `probe9d-module-drops-its-own-import`: `First` imports `join` and `Second`
+  imports `resolve`, so no holder is shared. When `First` drops its call,
+  b39e32c9 published a preview whose records still held `First`'s holder,
+  which the full request after it no longer had; now the row is
+  `module-may-leave`;
+- `probe9e-inline-holder-of-another-module`: `Second` inlines
+  `First.join()`, which calls `namedImport`, so `Second` loads `First`'s
+  holder. Inline code is the usual way that a module loads another
+  module's holder (also a `@:generic` function, whose typed body Haxe
+  copies; code that names a holder class by hand is not checked). When the
+  inline function drops the call, the request is refused before the holder
+  rule, because an inline body is part of the public shape
+  (`public-shape-changed`, also on b39e32c9);
+- `probe9f-holder-position-full`, `probe9f-holder-position-preview` and
+  `probe9f-holder-position-inline`: `First` calls `namedImport` for `join`
+  in `one()` and in `two()`, and `mr.Main` calls only `two()`. On fa51ca57,
+  where a holder was positioned at the first call that Haxe typed, each row
+  was red: after `Main` calls `one()` instead, the warm full request kept
+  the holder at `two()` and differed from cold in `a/reach/First.ts.map`;
+  a literal edit of `First` gave a preview whose `a/reach/First.ts.map`
+  differed from cold (the module request typed `one()` first); and with
+  `Second` inlining a `First` function, a moved call in `two()` gave the
+  same stale map. Now all three equal cold, and the preview row checks the
+  documented position: the import line maps to line 1, column 0 of
+  `a/reach/First.hx` (it was red on a test copy that used the position of
+  the local class instead);
+- `probe9f-holder-position-macro`: the same as the first `probe9f` row, but
+  `one()` gets its import from the project macro `a.reach.JoinMacro.join()`,
+  whose `namedImport` literal is in the macro's own file. A holder takes
+  its file from the class that Haxe is typing, not from the call: on a test
+  copy that used the file of the call, the warm full request differed from
+  cold in `a/reach/First.ts.map`;
+- `probe9g-holder-in-dead-code` (`-dce std`): `First` calls `namedImport`
+  inside `if (SERVER)`, where `SERVER` is an inline `false`. Haxe removes
+  that code before Genes reads the bodies, but the macro ran, so the holder
+  exists. On fa51ca57, a literal edit of `Second` was `module-may-leave`,
+  because no kept body named the holder; now it previews, and so does a
+  literal edit of `First`;
+- `probe9h-dead-function-drops-import-full` (`-dce full`): a private
+  function that nothing calls drops its `namedImport` call. On b39e32c9 and
+  fa51ca57 the preview was accepted with records that still held the
+  holder (and `genes.ts.Imports`), which the full request after it no
+  longer had. Now it is `module-may-leave`;
+- `probe9i-importer-reached-through-inline-constant` (`-dce std`):
+  `Second` reads only the inline constant `First.WORD`, and `First` calls
+  `namedImport`. On b39e32c9 and fa51ca57 a literal edit of `mr.Button` was
+  `module-may-leave`, because `First`'s file was an entry of Haxe's list
+  more than once (`First` and its holder), so the line of `Second` that
+  names it did not count. Now the line counts when the extra entries are
+  `First`'s own holders, and the row previews;
+- `probe9j-two-holders-of-one-import`: `First` calls `namedImport` for
+  `join` and inlines `Second.join()`, which does the same, so `First` holds
+  two holders of one import. The preview and the full request print one
+  import line (`Dependencies.pushAndGet` keeps the first holder in plan
+  order). `yarn test` checks the same case in classic output at run time
+  (`tests/TestImportHelper.hx`, `testTwoHoldersOfOneImport`);
+- `probe9k-previews-in-a-row-with-a-holder` (`-dce std`): a preview of
+  `First`, then a module request of `Second`, which loads `First`, with no
+  full request between them. The second request is `other-modules-typed`
+  (also on b39e32c9): Genes makes the next request type each module that a
+  module request typed (`retypeLater`), so Haxe makes `First`'s holder
+  again with it, and a holder with a newer stamp than the stored one never
+  meets an unchanged definer.
+
+Limits (no row in the gate; genes-f8vc.14.46):
+
+- a hand-written module that has no output file, such as an extern class
+  with `@:jsRequire` alone in its file, is not a candidate of
+  `modulesThatMayLeave`. Under `-dce std`, when the requested module drops
+  its only use of such a module, the preview is accepted with records that
+  still hold it (red on b39e32c9 and on fa51ca57; the holder rule of
+  genes-f8vc.14.44 does not cover it);
+- under `-dce full`, no rule covers a module with holders that the
+  requested module stops loading, for example through an unused `import`
+  line or a function that nothing calls. A preview can then be accepted
+  with records that still hold that module and its holders. This is
+  predicted from the code, not shown by a row.
 
 `yarn test` checks the reader of Haxe's list, also its Windows form
 (`tests/haxedependencies/HaxeDependenciesProbe.hx`).
@@ -1720,9 +1848,10 @@ macro makes by name
 to a module outside the request's program; an after-save callback that
 another after-save callback registers while the save phase runs, when it is
 registered after the callback of Genes; and a file that a macro reads in a
-module outside the request, other than `import.hx` and resources. No group
-covers a redefined extern module (a `genes.ts.imports` holder); the shadow
-gate covers its fingerprint for full requests.
+module outside the request, other than `import.hx` and resources. A
+redefined extern module (a `genes.ts.imports` holder that the requested
+module makes again) is covered by the shared-holder rows (`probe9b` to
+`probe9k`), and the shadow gate covers its fingerprint for full requests.
 
 `--keep-control` also roots one module request with `--macro keep(<module>)`
 instead and prints whether the next full request differs from cold (it does:
