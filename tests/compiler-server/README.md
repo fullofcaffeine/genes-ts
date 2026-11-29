@@ -1847,8 +1847,9 @@ order check sees swapped hook marks (the walk keeps its name under any
 parent): with the two after-typing marks swapped on purpose, the group
 failed with "phase start order is haxe.filters, genes.after-typing.walk,
 genes.after-typing". Then the same module request runs four
-times; the last three must give equal counts and phases, and words within
-0.5%.
+times; the last three must give equal counts and phases, minor-collection
+counts within 1, and words within 0.5% (plus up to one minor heap, 262,144
+words, when minor-collection counts differ by 1).
 
 `yarn compiler-server:pair` compares two Genes sources (`--a=<src>`,
 `--b=<src>`, or `--define-b=<name>` for one source with and without a

@@ -6236,8 +6236,9 @@ function checkMeasure(measure: RequestMeasure | null | undefined, label: string)
  * (whose generation report and records report must carry a measure), the
  * same module request runs four times on the warm server with no edit
  * between; the last three must report equal work counts, equal phase
- * names and calls, and allocated words within 0.5% (the first one warms
- * the module request's own state). Counts and words of equal work must not
+ * names and calls, minor-collection counts within 1, and allocated words
+ * within 0.5% (plus up to one minor heap, 262,144 words, when minor-collection
+ * counts differ by 1) (the first one warms the module request's own state). Counts and words of equal work must not
  * depend on the load of the host; CPU and wall time may.
  */
 async function runMeasureRepeats(
@@ -6278,9 +6279,21 @@ async function runMeasureRepeats(
         `measure repeat ${index + 2}: phases differ`);
     }
     const words = repeats.map((measure) => measure.words);
+    const collections = repeats.map((measure) => measure.minorCollections);
+    const collectionSpread = Math.max(...collections) - Math.min(...collections);
     const wordSpread = (Math.max(...words) - Math.min(...words)) / Math.min(...words);
-    ok(wordSpread <= 0.005, `measure repeats: words ${words.join(", ")} differ by ${(wordSpread * 100).toFixed(3)}%`);
-    return `measure repeats: 3 equal work counts, words within ${(wordSpread * 100).toFixed(4)}%`;
+    // OCaml 5.1 adds the unused tail of the minor heap (up to 262,144 words
+    // with Haxe's default minor heap) at each minor collection (`RequestMeasure`).
+    // When equal repeats cross one minor-collection boundary differently
+    // (`collectionSpread === 1`), `words` can shift by up to one minor heap.
+    const minorHeapWords = 262_144;
+    const maxWordSpread = 0.005 + (collectionSpread * minorHeapWords) / Math.min(...words);
+    ok(collectionSpread <= 1,
+      `measure repeats: minor collections ${collections.join(", ")} differ by ${collectionSpread}`);
+    ok(wordSpread <= maxWordSpread,
+      `measure repeats: words ${words.join(", ")} (minor collections ${collections.join(", ")}) `
+      + `differ by ${(wordSpread * 100).toFixed(3)}% (limit ${(maxWordSpread * 100).toFixed(3)}%)`);
+    return `measure repeats: 3 equal work counts, minor collections ${collections.join("/")}, words within ${(wordSpread * 100).toFixed(4)}%`;
   } finally {
     measureRequests = false;
     await server.stop();
