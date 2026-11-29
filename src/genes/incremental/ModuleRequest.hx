@@ -66,6 +66,26 @@ typedef ModuleRecord = {
    * source maps.
    */
   final positions: String;
+
+  /**
+   * The anonymous-field facts that the module's typedefs wrote at fields
+   * of other files (`genes.ts.SignatureCache.foreignAnonFactsOf`), sorted.
+   * Example: `anonTs src/ui/Base.hx:120:140 +"a" | "b"` for `typedef Props =
+   * { > ui.Base.BaseProps, ... }`. Usually empty. `decide` refuses a
+   * request in which they differ (`foreign-facts-changed`, genes-f8vc.14.27).
+   */
+  final foreignFacts: Array<String>;
+
+  /**
+   * The source positions of the fields of other files that the module's
+   * typedef bodies hold, with or without a fact (`foreignFieldsOf`), sorted.
+   * Example: `src/ui/Frame.hx:120:131` for `typedef First<X> = {>
+   * ui.Frame.Frame<X>, extra: Int}`. A typedef of another module that
+   * extends `First<Tone>` writes its facts at these fields. `decide`
+   * refuses a request in which they differ (`foreign-fields-changed`, review
+   * round 2 of genes-ts #273).
+   */
+  final foreignFields: Array<String>;
 }
 
 /**
@@ -668,8 +688,16 @@ typedef ModuleRecordsReport = {
  *   private typedef below it that another module imports;
  * - every question that planning and printing of the module asked
  *   (features, module map, import cycles, signature facts) got the answer
- *   of a full build (`featureAnswer`, `wrongAnswer`), and no question names
+ *   of a full build (`featureAnswer`, `wrongAnswers`), and no question names
  *   a feature that emission of another module can add;
+ * - each signature fact that the dependency plan of another module read
+ *   in this request (for example the plan of an imported component module,
+ *   built to answer its React Fast Refresh split) has the answer of the
+ *   stored full request (`planFactAnswers`, `answers-changed`), and the
+ *   module's typedefs write the same facts at fields of other files as
+ *   there (`foreign-facts-changed`, genes-f8vc.14.27) and hold the same
+ *   fields of other files, with or without a fact (`foreign-fields-changed`,
+ *   because a module that extends such a typedef writes its facts there);
  * - Haxe's own printer was not used, nothing was looked up by name outside
  *   the inventory, the output folder is not the program's, and no source of
  *   its maps is inside a folder where the program and preview output paths
@@ -3348,7 +3376,9 @@ class ModuleRequest {
         foreignRefs: references.foreign,
         skeleton: references.skeleton,
         shape: shapes.get(module),
-        positions: reuse ? earlier.positions : importedPositions(own)
+        positions: reuse ? earlier.positions : importedPositions(own),
+        foreignFacts: genes.ts.SignatureCache.foreignAnonFactsOf(module),
+        foreignFields: reuse ? earlier.foreignFields : foreignFieldsOf(own)
       });
     }
     final seen = new Map<String, String>();
@@ -3548,7 +3578,9 @@ class ModuleRequest {
       foreignRefs: facts.references.foreign,
       skeleton: facts.references.skeleton,
       shape: shape,
-      positions: importedPositions(facts.types)
+      positions: importedPositions(facts.types),
+      foreignFacts: genes.ts.SignatureCache.foreignAnonFactsOf(module),
+      foreignFields: foreignFieldsOf(facts.types)
     });
     storedEpochs.set(module, epochs);
     final targetFacts = requestFacts.get(module);
@@ -4394,12 +4426,36 @@ class ModuleRequest {
     // After a structural edit the module can ask whether a module that it
     // imports now reaches it (`cycle`); `structuralRefusal` proved from the
     // stored runtime requests that none does.
-    final wrong = wrongAnswer(recorded.answers, entry.answers, ownFiles,
-      structural ? test -> !reachesAtRuntime(test, module) : null);
-    if (wrong != null)
-      return refuse('answers-changed',
-        'an answer that $module asked may ' +
-        'differ in a full build: ${GenerationCache.answerText(wrong)}');
+    // The fields of other files that the module's typedefs hold
+    // (`{> Other.Frame<X>, ...}`, `foreignFieldsOf`), with or without a
+    // fact, and the facts that their captures write there. Another module
+    // prints those fields, and a preview prints only this module, so a
+    // change is a refusal. A module outside this request that extends such
+    // a typedef (`{> First<Tone>, ...}`) is typed again in the next full
+    // build and writes its facts at the fields that the typedef holds: with
+    // the same fields, at the same places as in the full request.
+    // `planFactAnswers` also needs the same order of the writers (see
+    // there).
+    final foreignFacts = genes.ts.SignatureCache.foreignAnonFactsOf(module);
+    if (foreignFacts.join('\n') != record.foreignFacts.join('\n'))
+      return refuse('foreign-facts-changed',
+        'a typedef of $module writes other facts at fields of other files ' +
+        'than in the full request, which other modules read: ' +
+        firstDifference(record.foreignFacts.join('\n'),
+          foreignFacts.join('\n')));
+    final foreignFields = foreignFieldsOf(facts.types);
+    if (foreignFields.join('\n') != record.foreignFields.join('\n'))
+      return refuse('foreign-fields-changed',
+        'a typedef of $module holds other fields of other files than in the '
+        + 'full request, where typedefs of other modules that extend it write '
+        + 'their facts: '
+        + firstDifference(record.foreignFields.join('\n'),
+          foreignFields.join('\n')));
+    final wrong = wrongAnswers(recorded.answers, entry.answers, ownFiles,
+      structural ? test -> !reachesAtRuntime(test,
+        module) : null).concat(planFactAnswers(module));
+    if (wrong.length > 0)
+      return refuse('answers-changed', answersChangedReason(module, wrong));
     if (entry.usedHaxePrinter || genes.HaxePrinterUse.used(module))
       return refuse('haxe-printer', '$module used Haxe\'s own printer');
     final lookups = TypedModuleInventory.fallbackLookups();
@@ -5192,8 +5248,11 @@ class ModuleRequest {
   }
 
   /**
-   * Returns the first answer of the requested module that can differ from
-   * the answer of a full build, or `null` when none can.
+   * Returns every answer of the requested module that can differ from the
+   * answer of a full build, as `GenerationCache.answerText` with the stored
+   * answer after it (`answersChangedReason` prints them), or an empty list
+   * when none can. All of them, not only the first: one refusal then shows
+   * the whole set (genes-f8vc.14.27).
    *
    * - `feature`: `featureAnswer` gave the full build's answer, unless it
    *   kept a "no" against a stored "yes".
@@ -5222,8 +5281,14 @@ class ModuleRequest {
    * `cycle` question that the stored request did not ask, answered "no",
    * then holds.
    */
-  static function wrongAnswer(now: Array<String>, stored: Array<String>,
-      ownFiles: Map<String, Bool>, ?noCycle: String->Bool): Null<String> {
+  static function wrongAnswers(now: Array<String>, stored: Array<String>,
+      ownFiles: Map<String, Bool>, ?noCycle: String->Bool): Array<String> {
+    final wrong: Array<String> = [];
+    function differs(line: String, before: Null<String>): Void
+      wrong.push(GenerationCache.answerText(line)
+        + ' (full request: '
+        + (before == null ? 'not asked' : before)
+        + ')');
     final storedAnswers = new Map<String, String>();
     final storedMoved = new Map<String, Array<{at: Int, line: String}>>();
     final nowMoved = new Map<String, Array<{at: Int, line: String}>>();
@@ -5231,7 +5296,12 @@ class ModuleRequest {
         line: String, into: Map<String, Array<{at: Int, line: String}>>): Bool {
       if (answer.kind != 'anonTs' && answer.kind != 'anonSource')
         return false;
-      final parts = answer.name.split(':');
+      // A key that names a typedef's copy of a field ends with
+      // `@<typedef>` (`SignatureCache.copyKey`, genes-f8vc.14.31).
+      final mark = genes.ts.SignatureCache.copyMarkIndex(answer.name);
+      final position = mark < 0 ? answer.name : answer.name.substr(0, mark);
+      final copy = mark < 0 ? '' : answer.name.substr(mark);
+      final parts = position.split(':');
       if (parts.length < 3)
         return false;
       final file = parts.slice(0, parts.length - 2).join(':');
@@ -5239,7 +5309,7 @@ class ModuleRequest {
         return false;
       final at = Std.parseInt(parts[parts.length - 2]);
       final list = into.get(answer.kind);
-      final item = {at: at == null ? 0 : at, line: answer.answer};
+      final item = {at: at == null ? 0 : at, line: copy + ' ' + answer.answer};
       if (list == null)
         into.set(answer.kind, [item]);
       else
@@ -5262,11 +5332,26 @@ class ModuleRequest {
       final current = nowMoved.get(kind);
       final left = before == null ? [] : before;
       final right = current == null ? after : current;
-      left.sort((a, b) -> a.at - b.at);
-      right.sort((a, b) -> a.at - b.at);
-      if ([for (item in left) item.line].join('\n') != [for (item in right) item.line].join('\n'))
-        return GenerationCache.answerLine(kind,
-          'facts in the source of the module', 'differ after the edit');
+      // Grouped by the typedef copy that a key names (`@<typedef>`, empty
+      // for a field's own declaration), each group in source order: an edit
+      // that makes a typedef copy other fields of the module's own file
+      // moves its keys, but the answers of each copy keep their order
+      // (genes-f8vc.14.31).
+      function byPosition(a: {at: Int, line: String},
+          b: {at: Int, line: String}): Int {
+        final copyA = a.line.substr(0, a.line.indexOf(' '));
+        final copyB = b.line.substr(0, b.line.indexOf(' '));
+        return copyA != copyB ? compareStrings(copyA,
+          copyB) : a.at != b.at ? a.at
+          - b.at : compareStrings(a.line, b.line);
+      }
+      left.sort(byPosition);
+      right.sort(byPosition);
+      final leftText = [for (item in left) item.line].join(', ');
+      final rightText = [for (item in right) item.line].join(', ');
+      if (leftText != rightText)
+        wrong.push('$kind facts in the source of the module differ after '
+          + 'the edit: now [$rightText] (full request: [$leftText])');
     }
     for (line in now) {
       final answer = GenerationCache.parseAnswer(line);
@@ -5282,16 +5367,152 @@ class ModuleRequest {
           // A new question of a structural edit: the full build answers "no"
           // too when the named module does not reach this one.
           if (!noCycle(answer.name))
-            return line;
+            differs(line, before);
         case 'feature' | 'module' | 'cycle':
           if (before == null ? answer.answer != '1' : before != answer.answer)
-            return line;
+            differs(line, before);
         default:
           if (before != answer.answer)
-            return line;
+            differs(line, before);
       }
     }
-    return null;
+    return wrong;
+  }
+
+  /**
+   * Returns each `SignatureCache` fact that the dependency plan of another
+   * module read in this request (`IncrementalShadow.planOf`) and that can
+   * differ from the stored full request, in the form of `wrongAnswers`.
+   * Empty when each such answer equals the answer of the stored full
+   * request for the same key.
+   *
+   * Why: such a plan belongs to a module that Haxe did not type again, so
+   * its answers are not the requested module's own (the stored entry of the
+   * requested module never asked them, genes-f8vc.14.27). Example: to print
+   * an import of a component module, the requested module asks for the
+   * React Fast Refresh split of that module, and the plan of that module
+   * reads the fields of its private typedefs.
+   *
+   * What this check proves, and what it does not. It can only refuse. The
+   * requested module's own output depends on such a plan through answers
+   * that the requested module records itself: the split of the import
+   * (`refreshSplit`) and import cycles (`cycle`). `wrongAnswers` compares
+   * them with the stored ones; they carry the proof for its files. The
+   * files of other modules are guarded by `foreign-facts-changed`. This
+   * check adds that the late plan read the facts of the stored full
+   * request. An equal answer is the answer of a full build after the edit
+   * when the same typedef captures write each such field, in the same
+   * order:
+   *
+   * - every module of this request other than the requested one is the
+   *   stored one (`decide` checked its epochs, its sources and that Haxe did
+   *   not type it again), so its captures are the stored ones;
+   * - a module outside this request that imports the requested one is typed
+   *   again in the next full build. Its typedefs type the same, because the
+   *   visible public shape of the requested module is equal
+   *   (`public-shape-changed`; the values of an enum abstract are inline
+   *   bodies in the shape). But a capture writes at the positions of fields,
+   *   which the shape does not hold. Such a module writes at the fields of
+   *   its own typedefs, of unchanged modules, and of the requested module's
+   *   typedefs that it extends. These last are fields of the requested
+   *   module's own file, whose facts the module's own questions compare in
+   *   source order (`wrongAnswers`), or fields of other files that its
+   *   typedefs hold, which must be the stored ones (`foreign-fields-changed`,
+   *   review round 2 of genes-ts #273: `First<X> = {> Frame<X>, ...}`
+   *   becomes `{> Frame2<X>, ...}`, and an importer's `{> First<Tone>, ...}`
+   *   then writes at `Frame2.value`);
+   * - the requested module writes the same facts at fields of other files as
+   *   in the full request (`foreign-facts-changed`);
+   * - the order of the captures follows Haxe's list of declarations, which
+   *   this request does not prove. Two typedefs that write different facts
+   *   at one field make a full build depend on that order already
+   *   (genes-f8vc.14.31).
+   *
+   * A fact that the stored full request never read, or read with another
+   * answer, is a refusal.
+   *
+   * The stored answer of a key is the same in each stored entry: the facts
+   * are fixed after typing, and a replayed entry keeps answers that its
+   * replay found equal (`planReplay`). A key with two stored answers is
+   * treated as unknown.
+   */
+  static function planFactAnswers(module: String): Array<String> {
+    final wrong: Array<String> = [];
+    var stored: Null<Map<String, String>> = null;
+    for (other in IncrementalShadow.answeredModules(module))
+      for (line in IncrementalShadow.recordedModule(other).answers) {
+        final answer = GenerationCache.parseAnswer(line);
+        if (!isFactKind(answer.kind))
+          continue;
+        final known = stored == null ? (stored = storedFactAnswers()) : stored;
+        final before = known.get('${answer.kind}\x01${answer.name}');
+        if (before != answer.answer)
+          wrong.push(GenerationCache.answerText(line)
+            + ' (read by the plan of '
+            + '$other; full request: '
+            +
+            (before == null ? 'not asked' : before == CONFLICTING_ANSWERS ? 'two answers' : before)
+            + ')');
+      }
+    return wrong;
+  }
+
+  /** The stored answer of a key that two stored entries answered differently; no answer equals it. */
+  static inline final CONFLICTING_ANSWERS = '\x00two answers';
+
+  /** True for the answer kinds that `IncrementalShadow.recordFact` records. */
+  static function isFactKind(kind: String): Bool {
+    return kind == genes.ts.SignatureCache.ANON_TS
+      || kind == genes.ts.SignatureCache.ANON_SOURCE
+      || kind == genes.ts.SignatureCache.BODY_PARAMS
+      || kind == genes.ts.SignatureCache.BODY_TYPE;
+  }
+
+  /**
+   * Returns the answers of the `SignatureCache` facts of the stored full
+   * request, keyed by `<kind>\x01<key>`: from the entry of each stored
+   * module and from the request-wide answers.
+   */
+  static function storedFactAnswers(): Map<String, String> {
+    final known = new Map<String, String>();
+    function add(line: String): Void {
+      final answer = GenerationCache.parseAnswer(line);
+      if (!isFactKind(answer.kind))
+        return;
+      final key = '${answer.kind}\x01${answer.name}';
+      final before = known.get(key);
+      known.set(key, before == null || before == answer.answer ? answer.answer : CONFLICTING_ANSWERS);
+    }
+    for (name in GenerationCache.storedModules()) {
+      final entry = GenerationCache.entry(name);
+      if (entry != null)
+        for (line in entry.answers)
+          add(line);
+    }
+    for (line in GenerationCache.globalAnswers())
+      add(line);
+    return known;
+  }
+
+  /** The most differences that the reason of `answers-changed` names. */
+  static inline final MAX_NAMED_ANSWERS = 40;
+
+  /**
+   * Returns the reason of an `answers-changed` refusal: how many answers
+   * may differ, then each of them (at most `MAX_NAMED_ANSWERS`), with the
+   * answer of the stored full request. Example:
+   * `2 answers that app.Card asked may differ in a full build: anonTs
+   * src/app/Clip.hx:116:132 = - (full request: +number); ...`.
+   */
+  static function answersChangedReason(module: String,
+      wrong: Array<String>): String {
+    final named = wrong.slice(0, MAX_NAMED_ANSWERS);
+    final rest = wrong.length - named.length;
+    return
+      (wrong.length == 1 ? 'an answer that $module asked may differ' : '${wrong.length} answers that $module asked may differ')
+      + ' in a full build: '
+      + named.join('; ')
+      + (rest > 0 ? '; and $rest more' : '');
   }
 
   /**
@@ -5462,6 +5683,10 @@ class ModuleRequest {
       for (line in record.positions.split('\n'))
         if (line.length > 0)
           buffer.add('  position $line\n');
+      for (line in record.foreignFacts)
+        buffer.add('  foreign-fact $line\n');
+      for (line in record.foreignFields)
+        buffer.add('  foreign-field $line\n');
     }
     final classes = storedClassFacts.get(module);
     if (classes != null) {
@@ -6201,6 +6426,14 @@ class ModuleRequest {
    * `class Card` moves the class one line down, and the map of every module
    * that imports `Card` changes in a full build, although no other output
    * text does.
+   *
+   * Also each field of an anonymous structure that a typedef body holds and
+   * that a file of the module declares, by the typedef and its field path
+   * (genes-f8vc.14.31). A typedef of another module that copies these fields
+   * (`typedef Use = {> First<Tone>, ...}`) prints them with these
+   * positions in its map. Example: `typedef First<X> = {> S<X>, extra:
+   * Int}` becomes `{> S2<X>, extra: Int}`; the field `First.value` now has
+   * the position of `S2.value`, and the map of the module of `Use` changes.
    */
   static function importedPositions(types: Array<Type>): String {
     if (!Context.defined('debug') && !Context.defined('js_source_map'))
@@ -6230,8 +6463,117 @@ class ModuleRequest {
           add(TypeUtil.baseTypeFullName(base), base.pos);
       }
     }
+    final ownFiles = new Map<String, Bool>();
+    for (type in types) {
+      final pos = positionOf(type);
+      if (pos != null)
+        ownFiles.set(Context.getPosInfos(pos).file, true);
+    }
+    function addFields(label: String, type: Type, depth: Int): Void {
+      if (depth > 64)
+        return;
+      switch type {
+        case TLazy(force):
+          addFields(label, force(), depth + 1);
+        case TAnonymous(_.get() => anonymous):
+          for (field in anonymous.fields) {
+            final path = '$label.${field.name}';
+            if (ownFiles.exists(Context.getPosInfos(field.pos).file))
+              add('field $path', field.pos);
+            addFields(path, field.type, depth + 1);
+          }
+        case TInst(_, params) | TEnum(_, params) | TAbstract(_, params) |
+          TType(_, params):
+          for (param in params)
+            addFields(label, param, depth + 1);
+        case TFun(args, ret):
+          for (arg in args)
+            addFields(label, arg.t, depth + 1);
+          addFields(label, ret, depth + 1);
+        default:
+      }
+    }
+    for (type in types)
+      switch type {
+        case TType(reference, _):
+          final definition = reference.get();
+          addFields(TypeUtil.baseTypeFullName(definition), definition.type, 0);
+        default:
+      }
     lines.sort(compareStrings);
     return lines.join('\n');
+  }
+
+  /**
+   * Returns the source positions (`<file>:<min>:<max>`, as the facts of
+   * `genes.ts.SignatureCache` key them) of each field of an anonymous
+   * structure that a typedef of `types` holds and that another file
+   * declares, sorted, each once. It reads the typed typedefs, so a request
+   * whose `SignatureCache` facts came from kept buckets gives the same list.
+   *
+   * Why (review round 2 of genes-ts #273): a typedef that copies the fields
+   * of a typedef of another file (`typedef First<X> = {> Frame<X>, extra:
+   * Int}`) holds those fields with their own positions. A typedef of
+   * another module that extends it (`typedef Use = {> First<Tone>, ...}`)
+   * writes its facts there, and both files print them. When `First` copies
+   * `Frame2` instead, the signature and the visible shape stay, but a full
+   * build types that other module again and it writes at the fields of
+   * `Frame2`. A module request does not see that module, so the list of
+   * such fields must stay (`foreign-fields-changed`).
+   *
+   * The walk is the one of `SignatureCache.captureAnonFieldTypes`: the
+   * fields of an anonymous structure and their types, the argument of
+   * `Null`, the type arguments of a named type (not its body), function
+   * arguments and results. A field of a file of the module itself is left
+   * out, so a literal edit that moves the module's own fields changes
+   * nothing; a typedef that a macro made with fields of another file counts
+   * as long as those fields stay the same.
+   */
+  static function foreignFieldsOf(types: Array<Type>): Array<String> {
+    final ownFiles = new Map<String, Bool>();
+    for (type in types) {
+      final pos = positionOf(type);
+      if (pos != null)
+        ownFiles.set(Context.getPosInfos(pos).file, true);
+    }
+    final found = new Map<String, Bool>();
+    function walk(type: Type, depth: Int): Void {
+      if (depth > 64)
+        return;
+      switch type {
+        case TLazy(force):
+          walk(force(), depth + 1);
+        case TAnonymous(_.get() => anonymous):
+          for (field in anonymous.fields) {
+            final info = Context.getPosInfos(field.pos);
+            if (!ownFiles.exists(info.file))
+              found.set('${info.file}:${info.min}:${info.max}', true);
+            walk(field.type, depth + 1);
+          }
+        case TInst(_, params) | TEnum(_, params) | TAbstract(_, params) |
+          TType(_, params):
+          for (param in params)
+            walk(param, depth + 1);
+        case TFun(args, ret):
+          for (arg in args)
+            walk(arg.t, depth + 1);
+          walk(ret, depth + 1);
+        case TDynamic(inner) if (inner != null):
+          walk(inner, depth + 1);
+        case TMono(reference) if (reference.get() != null):
+          walk(reference.get(), depth + 1);
+        default:
+      }
+    }
+    for (type in types)
+      switch type {
+        case TType(reference, _):
+          walk(reference.get().type, 0);
+        default:
+      }
+    final keys = [for (key in found.keys()) key];
+    keys.sort(compareStrings);
+    return keys;
   }
 
   /**

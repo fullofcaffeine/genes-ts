@@ -3014,7 +3014,8 @@ class TsModuleEmitter extends JsModuleEmitter {
         // nominal source leaf; use the frozen enum values before falling back
         // to a declaration-position lookup.
         final explicit = explicitFieldTsType(field);
-        final cached = SignatureCache.getAnonFieldTsType(field.pos);
+        final cached = SignatureCache.getAnonFieldTsType(field.pos,
+          receiverTypedef(receiver.t));
         final direct = SignatureCache.enumAbstractLiteralUnionTsType(field.type);
         if (explicit != null) explicit; else
           if (receiverHasEmittedTypeOverride(receiver)) null; else
@@ -3023,6 +3024,41 @@ class TsModuleEmitter extends JsModuleEmitter {
                 if (cached == expectedTsType) cached; else cached ?? direct;
       case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
         cachedFieldValueTsType(inner, expectedTsType);
+      default:
+        null;
+    }
+  }
+
+  /**
+   * Returns the typedef of a field access's receiver type (through `Null`,
+   * lazy types and aliases), or `null` when the receiver has no typedef
+   * type. Its copy of an anonymous field has its own facts
+   * (genes-f8vc.14.31). Example: for `writer.value` with `writer: Writer`
+   * and `typedef Writer = {> S<Tone>, w: Int}`, the facts of `Writer`'s copy
+   * of `S.value`. An alias (`typedef A = Writer`) leads to the first typedef
+   * whose body is not another typedef, so `a.value` reads the same facts
+   * (review of genes-ts #276).
+   */
+  static function receiverTypedef(type: Type, depth = 0): Null<DefType> {
+    if (depth > 32)
+      return null;
+    return switch type {
+      case TLazy(resolve):
+        receiverTypedef(resolve(), depth + 1);
+      case TAbstract(_.get() => {pack: [], name: "Null"}, [inner]) |
+        TType(_.get() => {pack: [], name: "Null"}, [inner]):
+        receiverTypedef(inner, depth + 1);
+      case TType(reference, _):
+        final definition = reference.get();
+        switch definition.type {
+          case TType(_.get() => {pack: [], name: "Null"}, _):
+            definition;
+          case TType(_, _) | TLazy(_):
+            final next = receiverTypedef(definition.type, depth + 1);
+            next == null ? definition : next;
+          default:
+            definition;
+        }
       default:
         null;
     }
@@ -5271,12 +5307,16 @@ class TsModuleEmitter extends JsModuleEmitter {
     if (typeOverride != null)
       write(typeOverride);
     else {
-      final capturedSourceType = SignatureCache.getTypedefSourceType(def,
-        params);
-      if (capturedSourceType != null)
-        TypeEmitter.emitCapturedSourceType(this, capturedSourceType);
-      else
-        emitType(PublicSurface.forTypedef(def).aliasTypeFor(params));
+      // The fields that this typedef copies from another structure print
+      // with the facts of the copy (genes-f8vc.14.31).
+      SignatureCache.readingTypedefBody(def, () -> {
+        final capturedSourceType = SignatureCache.getTypedefSourceType(def,
+          params);
+        if (capturedSourceType != null)
+          TypeEmitter.emitCapturedSourceType(this, capturedSourceType);
+        else
+          emitType(PublicSurface.forTypedef(def).aliasTypeFor(params));
+      });
     }
     writeNewline();
   }
