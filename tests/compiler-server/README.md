@@ -83,6 +83,22 @@ the kept records and the kept buckets must be above 0; in `reuse` the skipped
 audits and captures too; for the buckets also the same-object tests, and in
 `compare` the compared answers. The compare failures must be 0.
 
+Body reads of kept classes (genes-gz0l, report format 3): `keptBodyReads`
+counts the typed field bodies that the walk copied from classes that Haxe
+kept. In each `reuse` request with no edit in which `SignatureCache` did no
+work, it must be 0: every record and bucket is kept, so no pass reads such
+a body, and `PublicSurface` reads a body only when a printer asks for it
+(`PublicMember.expr`). Row "no edit with the deep type" is left out:
+`Lone` gets no bucket, so `SignatureCache` captures it in each request and
+reads its bodies (3). At least one request of the full gate must apply the
+rule. In `measure` and
+`compare` it must be above 0, so the rule cannot pass because nothing is
+counted. The count sees only reads through `AfterTypingClass.body`: a read
+of `PublicMember.expr` during the walk would not be counted. No code reads
+it there today. Red before the change: `--lanes=project-a --modes=reuse,measure`
+failed with `project-a reuse "no edit": the walk copied 480 typed bodies of
+classes that Haxe kept`.
+
 Rows of the `kept-types` list that only a complete keep rule passes, each
 for the `SignatureCache` bucket:
 
@@ -208,6 +224,7 @@ The checkpoint classifications are:
 | `CompilerInternal.GENERATOR_ACTIVE_DEFINE` | Active Genes requests followed by `genes.disable`, then a successful request | **Request-scoped in the supported lane.** The disabled request fails at the authored carrier and publishes nothing. |
 | `PublicSurface` | Application/library DCE changes and two same-named projects with different public field types | **Explicit reset is effective.** Strict consumers observe only the current project's surface. |
 | `SignatureCache` | Same-named projects with String versus Int fields and generic arguments | **Explicit reset is effective.** Generated implementation and classic declarations equal isolated cold builds. |
+| `JsxContext.intrinsicContracts` (genes-gz0l) | `a-intrinsic-provider-edit`: `IntrinsicCompA` and `IntrinsicCompB` use one custom intrinsic tag; after one request, the provider changes the callback payload from `PingA` to `PingB` | **Defect reproduced and fixed.** Before the genes-gz0l fix, only the first module that looked the tag up called `Context.getType` for the provider, so the server kept `IntrinsicCompB` and its callback kept `PingA` (warm differed from cold). A shared answer now asks Haxe for each recorded provider path again, so every module depends on the provider. Warm equals cold, and both modules name `PingB` only. |
 | `ModuleDirectivePlan` | Edited/restored directives and distinct same-named project prologues | **Explicit reset is effective.** Directive spelling/order follows the current request. |
 | `TypeUtil.registerType` / `bootType` | Intrinsic-first and direct-import-first field-level `@:jsRequire` edits in `yarn test:genes-ts:source-inline-server`, plus the complete server matrix | **Defect reproduced and fixed.** The first `Generator.use()` in every request refreshes that compilation's declarations; both edit orders restore byte-identical trees on Haxe 4.3.7. Haxe 5 preview still exposes the separate advisory DCE variance described below. |
 | Generator output path and sentinel fields | Changed roots, TS/classic extensions, staged failure/recovery, manifest and sentinel checks | **Current request wins.** Prior owners remain intact and private debris is removed. |
@@ -296,11 +313,12 @@ when the reuse pass replayed none.
 A replayed module is not printed, so its own stages read none of its typed
 bodies (genes-wcd0). The report counts the bodies that Genes read for the
 replayed modules outside the replay audit (`replayedBodyReads`, report
-format 6). The count does not depend on host speed. Two reads stay eager and
-are not counted: the constructor body in `Module.fieldsOf` (it gives the
-field its type and position), and the overload signatures that
-`PublicMember.capture` reads (the review of genes-ts #263 measured 21 such
-reads in the `no edit` row).
+format 6). The count does not depend on host speed. One read stays eager and
+is not counted: the constructor body in `Module.fieldsOf` (it gives the
+field its type and position). The bodies of overload signatures were also
+eager until genes-gz0l; `PublicMember.expr` now reads them on first use, and
+such a read is not counted either (the review of genes-ts #263 measured 21
+eager reads of both kinds in the `no edit` row).
 
 The gate requires 0 on every request. That holds only because no fixture
 has a dirty module that calls `resolveModuleFunction` on a clean module.
@@ -1182,6 +1200,154 @@ first walk. The rows:
   339b4855 they followed the order of the folder listing (APFS:
   `mr.inc.Zeta` before `mr.inc.Beta`). The gate checks this order after
   every full request.
+
+The `std-inline-reach` groups (genes-f8vc.14.26) hold modules that only an
+inline call or a macro call brings into the program. Haxe types such a call
+in the caller and leaves no reference to the callee's class in the typed
+body, but it still loads the callee's module, and a full build writes its
+file. Before the fix `DceStdUses.dependenciesOf` read only typed bodies and
+import lines, so no module that stays was known to load the callee, and
+every `-dce std` module request was refused (`module-may-leave`; measured on
+Caffeine, 0 of 18 edits previewed). Now Genes also reads Haxe's own list of
+the modules that each module loads (`HaxeDependencies`, written with
+`-D dump-dependencies` beside the descriptor):
+
+- `std-inline-reach`: `mr.reach.ViaInline` calls the inline
+  `Codec.assume`, `mr.reach.ViaFinal` reads the inline constant
+  `Names.CITATION`, and `mr.reach.ViaMacro` calls the project macro
+  `Twice.twice`. A literal edit of `mr.Button` and of each of the three
+  modules previews, byte-identical to cold (each was `module-may-leave` on
+  ad63a932, run with `--observe` and `GENES_TEST_SOURCE`). Removing the
+  only call is still refused (`module-may-leave`, the reason names the
+  callee): a full build then drops its file;
+- `std-inline-reach-caffeine-shaped`: Caffeine's three shapes.
+  `app.read.ReadModel` calls `genes.ts.Json.value`, whose
+  `Json.checkedValue` reaches `genes.ts.JsonCodec` only through the inline
+  `unsafeAssumeJson`, and reads `app.graph.ReferenceCard.CitationProperty`,
+  a `public static inline final` of another package. `app.read.Typed`, which
+  an `include` line adds, calls the Genes macro `genes.ts.TypeArguments.call`.
+  `--macro genes.js.Async.enable()` gives every class a global build
+  macro, as in Caffeine's development build. Literal edits of `mr.Button`,
+  `app.read.ReadModel` and `app.read.Typed` and a structural edit of
+  `app.read.Typed` preview (each was `module-may-leave` on ad63a932; on
+  d64d0ee2, which distrusted every line of Haxe's list that is listed once
+  for a module that ran any build macro, all but the `app.read.ReadModel`
+  row still were); removing the only read of the constant is refused
+  (`module-may-leave`, naming `app.graph.ReferenceCard`).
+
+The `review-` groups come from the review of genes-ts #272 (round 1, on
+7447d44d). `mr.reach.Built` has `@:build(mr.reach.Model.build())`;
+`mr.reach.Model` has a runtime `label()` and, inside `#if macro`, the static
+`build()`, so Haxe's list of `mr.reach.Built` names `mr/reach/Model.hx` for
+a module of its macro context. `mr.reach.User` is the only module that calls
+`Model.label()`, and the last row removes that call:
+
+- `review-plain-build`: the build macro does nothing (a control,
+  `module-may-leave` on 7447d44d too);
+- `review-build-removes-meta`: the build macro removes its own `@:build`
+  metadata. On 7447d44d the line counted and the preview kept
+  `mr/reach/Model.ts` (`STALE` with `--observe` and `GENES_TEST_SOURCE`);
+- `review-build-registers-own-file`: the build macro registers
+  `mr/reach/Model.hx` with `registerModuleDependency`, so the line is listed
+  twice. On 7447d44d "listed twice" counted, and the preview was `STALE`.
+
+Each first row (a literal edit of `mr.Button`) previews, and each last row
+is now `module-may-leave`: a line listed once counts only when its file was
+no module of the macro context in the request that typed the dependent,
+twice only when the module has a macro function, and never when the file is
+a second entry of the program's list.
+
+Round 2 of that review added `review-build-removes-meta-session`: the same
+build macro with `-D dump-path=../session-dump`, the define that the Genes
+development session gives (`HAXE_DEPENDENCIES_FOLDER`). Its first row checks
+that Haxe wrote both lists into that folder, that Genes deleted nothing
+there, and that no `dump` folder was made in the working folder. The first
+row of each group without that define checks that Genes deleted the two
+files of the shared `dump/macro` folder of the working folder and left the
+folder (on 4cf8ed42 Genes also deleted the empty folders, which another
+process could be writing into). A row for a module whose program part has
+only typedefs could not be built: Genes prints such a module only for a
+signature that names the typedef, and removing that name is refused before
+the `module-may-leave` check (`public-shape-changed`).
+
+The review of #272 round 3 (genes-f8vc.14.35) hardened the rule. A line
+listed once no longer counts for a module without a class or enum in the
+program. No row shows it: such a module (typedefs and a macro-only class)
+gets a file only through a reference to the typedef, and removing that
+reference is refused before the `module-may-leave` check, by
+`public-shape-changed` for a public signature, or by `walkTargetFailure`
+(`walk-target-removed`) for a private signature or a body.
+
+For `edges` (`module-may-leave`), the blocks of a file that is an entry of
+Haxe's list more than once count together only when every other entry is a
+`genes.ts.Imports` holder that the file's own module made (genes-f8vc.14.41).
+Such a file also holds a type that a macro defined (`Context.defineType`
+takes the file of the module being typed, or of the module that its
+`moduleDependency` names). `Imports.hx` records the module whose typing made
+each holder (`@:genes.importDefiner`), and Haxe gives the holder that
+module's file, so Genes compares the entry count with one more than the
+holders that name the module; positions play no part, and only a class of the
+package `genes.ts.imports` counts as a holder
+(`probe9-hand-written-definer-metadata` writes the same metadata on a project
+macro's type: it does not balance the extra entry, and the row is refused). A
+holder is shared by name: a second module that imports the same thing reuses
+it, its own file has one entry, and its block counts as before. Any other
+macro-defined type with that file adds an entry, and then no block counts for
+`edges`: a module with such a type in its file carries no edge from Haxe's
+list. Two merges tried in the review of #274 (by position, 979f8a64 and
+932c1823) each gave a stale preview, and a51bf6b6 counted no block of such a
+file. `macroModules` works in the opposite direction (`opaque-macro`
+refusals), so `HaxeDependencies.collect` always merges every block of a file
+into `macroModules` and keeps every listed dependency with a macro function
+regardless of caller or callee entry count. The rows:
+
+- `probe5-inline-and-import-holder` and
+  `probe5-inline-and-import-holder-a-package`: `<pack>.ViaBoth` calls the
+  inline `Codec.assume` and owns a holder of
+  `genes.ts.Imports.namedImport`. The literal edit of `mr.Button` previews
+  (it previewed for `mr.reach` only on da5b15e7, where the order of the list
+  decided, and was `module-may-leave` on def4b46f and a51bf6b6, which
+  counted no block of such a file). The literal edit of `ViaBoth` previews,
+  and removing the only inline call is refused. 16 Caffeine files use
+  `genes.ts.Imports`;
+- `probe7-explicit-module-dependency`: the project macro
+  `Gen.companion('on')`, called by `mr.reach.Definer`, defines the extern
+  class `mr.reach.OwnerCompanion` with
+  `Context.defineType(def, 'mr.reach.Owner')`, a position in `Owner.hx`
+  and a field of type `mr.reach.Hidden`, which nothing else names. When
+  `Definer` stops making the companion (`'on'` to `'of'`, no other typed
+  change), cold drops `mr/reach/Hidden.ts`: the row was `STALE` on
+  da5b15e7 and on 979f8a64 and is `module-may-leave` now. The first row is
+  a literal edit of `Definer` (a preview on every commit), not of
+  `mr.Button`: after an edit of `mr.Button`, Haxe reuses `Definer` from its
+  cache without running the macro, so the warm full request has no
+  companion and no `Hidden` while a cold build has both, a difference of
+  Haxe itself (genes-f8vc.14.39);
+- `probe8-displaced-holder-and-module-dependency` (Fable on 932c1823): the
+  same with the companion positioned in `Definer.hx`, `mr.reach.Other`
+  calling a project macro that returns a `namedImport` call positioned in
+  `Owner.hx` (a holder positioned there but made while Haxe typed `Other`),
+  and `mr.reach.Normal` calling `namedImport` the ordinary way. 932c1823,
+  which merged a file's blocks when every other module positioned there was
+  a holder, gave the companion's lines to `Owner`: the second row was
+  `STALE mr/reach/Hidden.ts` there and on da5b15e7, and is
+  `module-may-leave` now (also on def4b46f and a51bf6b6): the holder names
+  `Other` and has `Other`'s file, so `Owner.hx` has one entry (the
+  companion) more than `Owner` and its holders;
+- `probe8b-multi-entry-opaque-macro` (review of #274, round 4, on 98291deb):
+  a multi-entry caller (`mr.reach.ViaBoth` sorting after `genes.ts.imports.*`,
+  and `a.reach.ViaBoth` sorting before it) adds a qualified call without an
+  `import` line to a cached runtime+macro module (`mr.reach.MacroLib.makeText()`),
+  and a single-entry caller (`mr.reach.PlainCaller`) adds a qualified call to
+  a multi-entry cached runtime+macro module (`mr.reach.MultiMacroLib.makeText()`),
+  where `makeText()` reads `Compiler.getConfiguration().mainClass`. On
+  98291deb skipping repeated entries dropped `macroModules` too, so all three
+  rows published `STALE` previews; now `macroModules` merges every block of a
+  file regardless of caller or callee entry count, and all three rows are
+  refused with `opaque-macro`.
+
+`yarn test` checks the reader of Haxe's list, also its Windows form
+(`tests/haxedependencies/HaxeDependenciesProbe.hx`).
 
 The contract with a client: a module request may leave out only what Genes
 reads (`--main`, class-name arguments and `--macro include(...)` lines with
