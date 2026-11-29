@@ -268,8 +268,9 @@ structure `inc.Env.Envelope` and so writes the signature fact of its field
 (both directions), a macro of another module and an after-typing macro
 (`inc.MetaMacro`, `inc.MarkMacro`) that add `@:ts.returnType` to a field of
 `inc.MetaTarget`, which Haxe does not type again, and a value of the enum
-abstract `inc.Color` that `inc.Env` spells through a fact that
-`inc.ColorFacts` writes (only rule 7, the witness, makes `inc.Env` dirty), private types
+abstract `inc.Color` that the copy in `inc.ColorFacts` spells (`inc.ColorFacts`
+must be dirty; before genes-f8vc.14.31 the generic `inc.Env.Bag` spelled the
+values too, and only rule 7, the witness, made `inc.Env` dirty), private types
 with one name, enum abstract values, new, edited, deleted and renamed
 declarations, type errors, a generation diagnostic, a failure in
 `onGenerate` and one after the commit (`inc.FailMacro` and flag files), a
@@ -906,6 +907,158 @@ which keeps the strict rule (`signature-changed`). On Genes before the rule
 `signature-changed` or `uses-changed`, and so does every row with a new
 code except `public-shape-changed` and the two `other-modules-typed` rows.
 
+The `anon-` groups (genes-f8vc.14.27) are React Fast Refresh programs
+shaped like the Caffeine components that a module request refused on
+2026-11-25 (`-D genes.react_refresh_modules`, with Genes' `InlineMarkup`
+and `ReactDiagnosticsMacro`, as in Caffeine). When the edited component
+prints an import of a component module, it asks whether Genes splits that
+module. A module request builds the dependency plan of the import late to
+answer, and the plan reads the anonymous-field facts (`anonTs`,
+`anonSource`) of the fields of its typedefs. Before the fix those answers
+were recorded for the edited module, whose stored entry never asked them,
+so the request was refused (`answers-changed`). Now
+`IncrementalShadow.planOf` records them for the module whose plan reads
+them, and `ModuleRequest.planFactAnswers` requires that each one equals the
+answer of the stored full request:
+
+- `anon-private-typedef`: `mr.Creation` renders `mr.Timeline`, whose
+  private typedef `SampleClip` has the field `scene: Int`. On ad63a932 the
+  first literal edit of `mr.Creation` gave `answers-changed`. With only the
+  report change, the reason lists three differences, each "full request:
+  not asked": `anonTs mr/Timeline.hx:72:89` (`scene`), `:90:107` (`start`)
+  and `:134:154` (`selected` of `TimelineProps`). Now it previews, equal to
+  cold. The second edit
+  and an edit of `mr.Timeline` preview on both. The second edit previewed
+  on ad63a932 too, because its full request takes the stored walk steps
+  of `mr.Timeline` and so built that plan during the print of
+  `mr.Creation`. For the same reason the entry that a preview stored
+  differed from the entry of the next full request before `planOf` held in
+  every request;
+- `anon-transitive`: `mr.Idea` renders `mr.Draft`, whose class reads
+  `result.history` of the typedef `HistTransition` of `mr.Hist`; `mr.Idea`
+  names nothing of `mr.Hist`. On ad63a932: `answers-changed`. With only the
+  report change, the reason lists the three differences: `anonTs
+  mr/Draft.hx:506:525`, `mr/Hist.hx:91:111` (`history`) and
+  `mr/Hist.hx:114:134` (`label`), each "full request: not asked". Now it
+  previews, equal to cold.
+
+The plan check can only refuse. The edited module's own files depend on
+the plan of an import through its own `refreshSplit` and `cycle` answers,
+which are compared with the stored ones. The files of other modules are
+guarded by `foreign-facts-changed`: a typedef of the edited module that
+copies the fields of a typedef of another file (`{> Frame<Tone>, ...}`)
+writes facts at those fields, which that file prints. Two groups from the
+review of genes-ts #273 (row of Fable) check it, both under `-dce std`:
+
+- `anon-foreign-facts`: `mr.Card` has `private typedef Unused = {>
+  Frame<Tone>, extra: Int}`. Two literal edits preview. Then `Unused`
+  extends `Frame2<Tone>`, and then declares `{value: Tone, extra: Int}`
+  itself. Each keeps the flattened field list, so the signature stays, and
+  each is refused (`foreign-facts-changed`; `answers-changed` on ad63a932);
+- `anon-foreign-facts-stale`, the red row: `mr.Card` has `First = {>
+  Frame<Tone>, extra: Int}` and `Second = {> Frame2<Tone>, other: Int}`,
+  and no other use of `Frame`. When `First` extends `Frame2<Tone>`, a full
+  build prints `mr/Frame.ts` again. On ad63a932 the module request
+  previewed `mr.Card` alone (`--observe`: `STALE mr/Frame.ts
+  mr/Frame.ts.map`); now it is refused (`foreign-facts-changed`). The field
+  types that cold prints in `mr/Frame.ts` are the older defect
+  genes-f8vc.14.31 (a typedef that extends a generic typedef of another
+  module changes how that typedef prints); the row compares preview, full
+  request and cold only with each other.
+
+`anon-generic-importer` (review round 2 of #273): the edited `mr.Card`
+has `typedef First<X> = {> Frame<X>, extra: Int}`, which writes no fact,
+and `mr.User`, outside the module request, has `typedef Use = {>
+First<Tone>, more: Int}`, so it writes the fact at `Frame.value`. A literal
+edit of `mr.Card` is refused (`answers-changed`: `mr.Card` prints `First`,
+whose fact only `mr.User` writes). Then `First` extends `Frame2<X>`: the
+signature and the visible shape stay, and a full build types `mr.User`
+again, which writes at `Frame2.value`. On ad63a932 and on 5fd3552e the
+module request previewed (`STALE mr/Card.ts mr/Card.ts.map mr/Frame.ts
+mr/Frame.ts.map mr/User.ts.map`); now it is refused
+(`foreign-fields-changed`): the fields of other files that the module's
+typedefs hold, with or without a fact, must be the stored ones
+(`ModuleRecord.foreignFields`, read from the typed typedefs, so a request
+whose facts came from kept buckets reads the same list).
+
+An equal plan answer is a full build's answer when the same typedef
+captures write each field in the same order. The modules of the request
+are the stored ones. An importer outside the request is typed again; its
+types are the same because the visible public shape of the edited module
+is equal, but a capture writes at field positions, which the shape does
+not hold. It writes at fields of its own typedefs, of unchanged modules and
+of the edited module's typedefs that it extends: fields of the edited
+module's own file, which the module's own questions compare in source
+order, or fields of other files that its typedefs hold, which must be the
+stored ones (`foreign-fields-changed`). The edited module writes the same
+foreign facts (`foreign-facts-changed`). The order of the captures follows
+Haxe's declaration list, which a module request does not prove.
+
+An `answers-changed` reason now lists every difference (at most 40), each
+with the stored answer or "not asked".
+
+Copied fields have their own facts (genes-f8vc.14.31). The three stale
+shapes above have one root cause: a field that a typedef copies from a
+generic typedef (`{> Frame<Tone>, ...}`) kept the position of its
+declaration, and its facts took the key of that declaration. So cold
+printed `typedef Frame<T> = {value: "cold" | "warm"}`, and with two copies
+the bytes depended on the order of the modules. Now
+`SignatureCache.captureAnonFieldTypes` keys the facts of a copied field as
+`<position>@<typedef>` (`copyKey`), and the printer and the dependency plan
+of a typedef body, and a field access whose receiver has a typedef type,
+first take the copy's fact, then the declaration's
+(`readingTypedefBody`). A generic typedef then prints `value: T` in every
+build. The groups:
+
+- `anon-own-file-origin` (round 3 of the review of #273, row of Fable):
+  `mr.Card` has `S<X> = {value: X, a: Int}`, `S2<X>`, `First<X> = {> S<X>,
+  extra: Int}`, `Writer = {> S<Tone>, w: Int}` and a private `Second<X> = {>
+  Frame2<X>, other: Int}`; `mr.User` has `Use = {> First<Tone>, more:
+  Int}`. A literal edit previews. Then `First` extends `S2<X>`: on ad63a932
+  and on 906e4b35 the module request previewed (`STALE mr/Card.ts
+  mr/Card.ts.map mr/User.ts.map`), because `Writer`'s write at `S.value`
+  hid the missing write of `mr.User`. With the copy keys `mr/Card.ts` equals
+  cold, but cold still changes `mr/User.ts.map`: `mr.User` prints the
+  copied field `First.value` with its position, which is now the one of
+  `S2.value`. So the imported positions of a module (`importedPositions`,
+  `position-changed`) now also hold the position of each field that its
+  typedef bodies hold from its own files, by typedef and field path. A
+  literal edit after it previews;
+- `anon-copy-order-ab` and `anon-copy-order-ba`: `mr.ExtA` and `mr.ExtB`
+  extend `Frame<T>` with `Tone` (strings) and `Mode` (integers); `ba`
+  swaps the arguments. The second step records `mr/Frame.ts` of the full
+  request (equal to cold) and requires `value: T` and the same bytes in both
+  orders. On ad63a932 and on 906e4b35 the file printed `value: 1 | 2` in one
+  order and `value: "cold" | "warm"` in the other (`--observe` prints
+  `COPY-ORDER`).
+
+The row `anon-generic-importer` changes too: its literal edit of `mr.Card`
+was refused on 906e4b35 (`answers-changed`, because `mr.Card` printed
+`First` with the fact that only `mr.User` wrote); now it previews, equal to
+cold. The guard rows keep their bodies on their own lines, so that their
+edits move no field position of the module's own file.
+
+`anon-at-path` and `anon-at-path-dce-full` (review of genes-ts #276, row of
+Fable): `kit.Kit` lies on the class path `lib@v1`, as a file under
+`node_modules/@scope` or a pnpm `name@version` folder does. A fact key is
+`<file>:<min>:<max>` or `<file>:<min>:<max>@<typedef>`. On dcb0fd15 three
+readers split a key at its first `@`, so the literal edit of `kit.Kit` was
+refused (`foreign-facts-changed`, its own fact listed as foreign), while
+the same edit of `mr.Plain` under `src` previewed. Now
+`SignatureCache.copyMarkIndex` splits at the `@` after the last `:` (a
+typedef key holds neither), and both edits preview, equal to cold. On
+906e4b35, which has no copy keys, both previewed. The third step requires
+that `kit/Kit.ts` prints the values of `Mood`; the review predicted a loss
+there under `-dce full`, but dcb0fd15 printed them too.
+
+The two guards `foreign-facts-changed` and `foreign-fields-changed` stay.
+With the copy keys they are no longer needed by these rows: with both
+guards disabled (a scratch copy of the source), the edits of
+`anon-foreign-facts`, `anon-foreign-facts-stale` and
+`anon-generic-importer` are refused by `answers-changed` (the module's own
+questions now name its copies), and no preview is stale. The full gate has
+not run without them, so they are kept.
+
 The `roots-` groups (genes-f8vc.14.12) give the full requests roots beside
 `--main`; the module requests leave them out, as the development session
 does. Before the fix Genes knew only the `--main` root, so a module that
@@ -1116,6 +1269,85 @@ process could be writing into). A row for a module whose program part has
 only typedefs could not be built: Genes prints such a module only for a
 signature that names the typedef, and removing that name is refused before
 the `module-may-leave` check (`public-shape-changed`).
+
+The review of #272 round 3 (genes-f8vc.14.35) hardened the rule. A line
+listed once no longer counts for a module without a class or enum in the
+program. No row shows it: such a module (typedefs and a macro-only class)
+gets a file only through a reference to the typedef, and removing that
+reference is refused before the `module-may-leave` check, by
+`public-shape-changed` for a public signature, or by `walkTargetFailure`
+(`walk-target-removed`) for a private signature or a body.
+
+For `edges` (`module-may-leave`), the blocks of a file that is an entry of
+Haxe's list more than once count together only when every other entry is a
+`genes.ts.Imports` holder that the file's own module made (genes-f8vc.14.41).
+Such a file also holds a type that a macro defined (`Context.defineType`
+takes the file of the module being typed, or of the module that its
+`moduleDependency` names). `Imports.hx` records the module whose typing made
+each holder (`@:genes.importDefiner`), and Haxe gives the holder that
+module's file, so Genes compares the entry count with one more than the
+holders that name the module; positions play no part, and only a class of the
+package `genes.ts.imports` counts as a holder
+(`probe9-hand-written-definer-metadata` writes the same metadata on a project
+macro's type: it does not balance the extra entry, and the row is refused). A
+holder is shared by name: a second module that imports the same thing reuses
+it, its own file has one entry, and its block counts as before. Any other
+macro-defined type with that file adds an entry, and then no block counts for
+`edges`: a module with such a type in its file carries no edge from Haxe's
+list. Two merges tried in the review of #274 (by position, 979f8a64 and
+932c1823) each gave a stale preview, and a51bf6b6 counted no block of such a
+file. `macroModules` works in the opposite direction (`opaque-macro`
+refusals), so `HaxeDependencies.collect` always merges every block of a file
+into `macroModules` and keeps every listed dependency with a macro function
+regardless of caller or callee entry count. The rows:
+
+- `probe5-inline-and-import-holder` and
+  `probe5-inline-and-import-holder-a-package`: `<pack>.ViaBoth` calls the
+  inline `Codec.assume` and owns a holder of
+  `genes.ts.Imports.namedImport`. The literal edit of `mr.Button` previews
+  (it previewed for `mr.reach` only on da5b15e7, where the order of the list
+  decided, and was `module-may-leave` on def4b46f and a51bf6b6, which
+  counted no block of such a file). The literal edit of `ViaBoth` previews,
+  and removing the only inline call is refused. 16 Caffeine files use
+  `genes.ts.Imports`;
+- `probe7-explicit-module-dependency`: the project macro
+  `Gen.companion('on')`, called by `mr.reach.Definer`, defines the extern
+  class `mr.reach.OwnerCompanion` with
+  `Context.defineType(def, 'mr.reach.Owner')`, a position in `Owner.hx`
+  and a field of type `mr.reach.Hidden`, which nothing else names. When
+  `Definer` stops making the companion (`'on'` to `'of'`, no other typed
+  change), cold drops `mr/reach/Hidden.ts`: the row was `STALE` on
+  da5b15e7 and on 979f8a64 and is `module-may-leave` now. The first row is
+  a literal edit of `Definer` (a preview on every commit), not of
+  `mr.Button`: after an edit of `mr.Button`, Haxe reuses `Definer` from its
+  cache without running the macro, so the warm full request has no
+  companion and no `Hidden` while a cold build has both, a difference of
+  Haxe itself (genes-f8vc.14.39);
+- `probe8-displaced-holder-and-module-dependency` (Fable on 932c1823): the
+  same with the companion positioned in `Definer.hx`, `mr.reach.Other`
+  calling a project macro that returns a `namedImport` call positioned in
+  `Owner.hx` (a holder positioned there but made while Haxe typed `Other`),
+  and `mr.reach.Normal` calling `namedImport` the ordinary way. 932c1823,
+  which merged a file's blocks when every other module positioned there was
+  a holder, gave the companion's lines to `Owner`: the second row was
+  `STALE mr/reach/Hidden.ts` there and on da5b15e7, and is
+  `module-may-leave` now (also on def4b46f and a51bf6b6): the holder names
+  `Other` and has `Other`'s file, so `Owner.hx` has one entry (the
+  companion) more than `Owner` and its holders;
+- `probe8b-multi-entry-opaque-macro` (review of #274, round 4, on 98291deb):
+  a multi-entry caller (`mr.reach.ViaBoth` sorting after `genes.ts.imports.*`,
+  and `a.reach.ViaBoth` sorting before it) adds a qualified call without an
+  `import` line to a cached runtime+macro module (`mr.reach.MacroLib.makeText()`),
+  and a single-entry caller (`mr.reach.PlainCaller`) adds a qualified call to
+  a multi-entry cached runtime+macro module (`mr.reach.MultiMacroLib.makeText()`),
+  where `makeText()` reads `Compiler.getConfiguration().mainClass`. On
+  98291deb skipping repeated entries dropped `macroModules` too, so all three
+  rows published `STALE` previews; now `macroModules` merges every block of a
+  file regardless of caller or callee entry count, and all three rows are
+  refused with `opaque-macro`.
+
+`yarn test` checks the reader of Haxe's list, also its Windows form
+(`tests/haxedependencies/HaxeDependenciesProbe.hx`).
 
 The contract with a client: a module request may leave out only what Genes
 reads (`--main`, class-name arguments and `--macro include(...)` lines with
