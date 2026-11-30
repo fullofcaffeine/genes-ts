@@ -37,6 +37,7 @@ boundaries.
 | Generator installation, module graph, output-profile selection | `Generator.hx`, `Module.hx` |
 | Complete-tree staging, stale cleanup, rollback | `OutputTransaction.hx`, `Writer.hx`, `SourceMapGenerator.hx` |
 | Runtime/type/declaration/side-effect dependencies | `DependencyPlan.hx`, `DependencyPlanBuilder.hx`, `Dependencies.hx`, `BindingIdentity.hx` |
+| Declarations of one Haxe module, read during generation without a lookup by name | `TypedModuleInventory.hx` |
 | Pre-DCE reusable/public contract | `PublicSurface.hx`, `LibraryProfile.hx`, `TypeReferenceCollector.hx` |
 | Static callable generic scope shared by implementation and declarations | `CallableSignaturePlan.hx`, `Module.fieldsOf` |
 | Deterministic emitted names, local mutability, and required temporaries | `NamePlan.hx`, `LocalBindingPlan.hx`, `TempPlan.hx`, `EmittedMemberName.hx` |
@@ -93,7 +94,59 @@ maps fixture locations to compiler surfaces.
   nullish semantics, flow proof, or output ownership.
 - Validation that can fail should run before public output is committed.
 - Compilation-server correctness requires request-local typed facts or an
-  explicit reset/rebuild rule; never persist typed compiler objects casually.
+  explicit reset/rebuild rule. A typed compiler object is a `Type`, a typed
+  expression, a declaration or field record or reference, or a local
+  variable. An owner that holds one in process state must replace that state
+  at the start of every request, before the first consumer. Only one owner
+  may give a typed compiler object to a later request:
+  `genes.incremental.KeptBuckets`, and only when its keep rule holds. The
+  request must be eligible (`-D genes.dev_incremental`, Haxe 4.3.7, no
+  display request, no `@:rtti` class). The session key must be the same. The
+  declaration must carry one stamp that names it, equal to the stamp of the
+  bucket. The same-object test must pass. For a class the member list must
+  be the same. `genes.incremental.GenerationChangeSet` owns that rule. A
+  pass gives its values to `KeptBuckets.write` and reads them back only
+  through `KeptBuckets.kept`; it never keeps them in a map of its own, and
+  it never writes through a kept value. A new pass that keeps typed values
+  needs a compare mode, the gates of `yarn test:compiler-server:after-typing`
+  (warm equals cold with reuse on, kept buckets above 0, zero compare
+  failures) and a row in the state-owner ledger of `docs/ARCHITECTURE.md`.
+  Example: `genes.ts.SignatureCache` keeps the facts of each declaration as
+  one bucket and builds its maps again in every request.
+- Code that can run during generation must not look up a module or type by
+  name. `Context.getModule` and `Context.getType` make Haxe record a
+  dependency from an unrelated module, and the compilation server keeps it.
+  The next one-file edit then makes Haxe type many modules again. Use
+  `TypedModuleInventory.moduleTypes` or `TypedModuleInventory.typeByPath`,
+  or a typed value that you already hold. A macro that runs while Haxe types
+  a module may still look up by name: that dependency is a real one. The
+  retyped-module case of `yarn test:compiler-server` protects this rule.
+- A map with typed expressions as keys must be a `genes.TypedExprMap`, not
+  a `haxe.ds.ObjectMap`, when it can get more than about 500 keys. Example:
+  one entry for each expression of a module. The Haxe 4.3.7 macro interpreter
+  gives every `ObjectMap` key the same hash, so each `set`, `get`, or `exists`
+  compares the key with every stored key; 20,000 keys need about 200 million
+  comparisons. Below about 500 keys an `ObjectMap` is correct and faster,
+  because `TypedExprMap` reads one source position (about one microsecond) for
+  each operation.
+- `ref.get()` on a declaration reference is not a field read. Haxe copies the
+  complete declaration into a new macro value, which takes about 10
+  microseconds. In code that runs for every typed expression, read
+  `ref.toString()` first when that text can answer the question, as
+  `JsonTypeQuery.search` does. The text is the dotted path of the
+  declaration, and it does not always contain the package of its module: a
+  class or enum with `@:native` has its native path, a type parameter of a
+  method is `method.T`, and the typedef for a class used as a value is
+  `Class<path>`. Use the text only to skip `ref.get()` when it proves the
+  answer; read the declaration for the exact fact. Two cases are exact: the
+  text of a class, enum, typedef, or abstract reference is always its `pack`
+  and `name` joined with dots, so it can replace a comparison of these two
+  fields (`NullishContract.classify`, `JsxPlan.markerKind`); and the text of
+  a field reference is the field name. The text cannot replace a comparison
+  of `module`. `tests.referencetext.ReferenceTextProbe` (in `yarn test`)
+  pins both cases. A cache key built from `module` and `name` is not exact
+  either: Haxe renames a `@:native("Lib")` class to `Lib` before generation,
+  so two classes of one module can then share both.
 - `extraParams.hxml` enables recursive Haxe Loose null safety for the owned
   `genes.*` implementation before `Generator.use()` can load compiler types.
   Keep any `@:nullSafety(Off)` statement local, documented at the mismatch, and
@@ -101,7 +154,9 @@ maps fixture locations to compiler surfaces.
   `yarn test:null-safety`. This source-quality gate does not replace
   `NullishContract`, `TsBoundaryPlan`, or target runtime evidence.
 - A host-selected output destination is generic compiler configuration. Keep
-  it request-local through `-D genes.output=<path>` and let
+  it request-local through `-D genes.output=<path>` (or, for a warm-server
+  host, `-D genes.output_descriptor=<fixed file>`, so that the define value
+  and Haxe's server cache stay the same between requests) and let
   `OutputTransaction` own the selected tree; never add framework names,
   routes, environments, or application policy to output selection. Capture
   both the path and `genes.ts` profile before typing, reject later macro

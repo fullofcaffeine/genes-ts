@@ -7,6 +7,8 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync
 } from "node:fs";
 import { createServer, type Server } from "node:net";
@@ -399,6 +401,223 @@ async function compilePair(
 }
 
 /** Returns only this fixture module's stable indexed-plan descriptions. */
+/**
+ * Proves that generation does not make Haxe type unrelated modules again.
+ *
+ * Why: when a macro looks up a module by name, Haxe records that its current
+ * module depends on that module, and keeps the record in the server. Genes
+ * used to look up almost every emitted module by name during generation. The
+ * next edit of any file then made Haxe type many unrelated modules again, on
+ * every edit of a development session.
+ *
+ * What: after one complete generation, the test edits one module and
+ * compiles again, three times with three different modules. Two of them are
+ * modules that nothing imports; the third, `servercase.Extra`, is imported
+ * and emitted, so the generator reads its import identity too. Each time,
+ * Haxe must type again exactly the modules that it types again when
+ * generation is off (`--no-output`). For a module that nothing imports, that
+ * list must be the edited module alone. The typing-only run is the
+ * independent oracle: it shows what the source itself requires.
+ *
+ * How: `RetypedModulesProbe` reports the modules that Haxe typed again. The
+ * two runs use different values of the private fixture define, so each has
+ * its own typed-module cache in the one server and the typing-only run cannot
+ * inherit dependencies from a generation. Two modules are edited because Haxe
+ * hangs the unwanted dependencies on one module of its own choice; an edit of
+ * that module alone would not show them. Each edit moves the file time to a
+ * later whole second, because Haxe 4.3.7 compares file times at one-second
+ * precision. Before the first edit, each run repeats the request until Haxe
+ * types nothing again, so the lists contain only what an edit caused.
+ */
+async function assertGenerationAddsNoModuleDependencies(
+  server: OwnedHaxeCompilerServer,
+  profile: Profile,
+  profileId: string,
+  timeoutMs: number
+): Promise<void> {
+  const targets = [
+    { module: "servercase.UnimportedLeaf", text: "leaf", imported: false },
+    {
+      module: "servercase.UnimportedNeighbor",
+      text: "neighbor",
+      imported: false
+    },
+    { module: "servercase.Extra", text: "extra-a", imported: true }
+  ] as const;
+  const namedOnCommandLine = targets.filter((target) => !target.imported);
+  const sourcePath = (module: string): string =>
+    path.join(workspace("project-a"), "src", `${module.replaceAll(".", "/")}.hx`);
+  const touch = (file: string): void => {
+    const next = Math.max(
+      Math.floor(Date.now() / 1000),
+      Math.floor(statSync(file).mtimeMs / 1000)
+    ) + 2;
+    utimesSync(file, next, next);
+  };
+  const rewrite = (
+    target: typeof targets[number],
+    before: "v1" | "v2",
+    after: "v1" | "v2"
+  ): void => {
+    const file = sourcePath(target.module);
+    replaceInFile(
+      file,
+      `"${target.text}-${before}"`,
+      `"${target.text}-${after}"`
+    );
+    touch(file);
+  };
+  const retypedAfterEdits = async (
+    mode: "typing" | "generation"
+  ): Promise<ReadonlyArray<ReadonlyArray<string>>> => {
+    const scenario: Scenario = {
+      id: `a-retyped-${profileId}-${mode}`,
+      project: "project-a",
+      profile
+    };
+    const report = path.join(tempRoot, `${scenario.id}.retyped.txt`);
+    const args = [
+      ...buildArguments("warm", scenario),
+      "-D",
+      `genes_server_fixture_project=project-a-retyped-${profileId}-${mode}`,
+      "-cp",
+      path.join(fixtureRoot, "probes"),
+      "--macro",
+      `RetypedModulesProbe.install(${JSON.stringify(report)})`,
+      ...namedOnCommandLine.map((target) => target.module),
+      ...(mode === "typing" ? ["--no-output"] : [])
+    ];
+    const request = async (label: string): Promise<ReadonlyArray<string>> => {
+      rmSync(report, { force: true });
+      installRuntime("warm", scenario);
+      const result = await server.compile(
+        args,
+        `Warm ${scenario.id} ${label}`,
+        timeoutMs,
+        workspace(scenario.project)
+      );
+      assertSuccess(result, `Warm ${scenario.id} ${label}`, server.logs);
+      ok(existsSync(report), `${scenario.id} ${label} wrote no retype report`);
+      return readFileSync(report, "utf8").split("\n").filter(Boolean);
+    };
+    const first = await request("first request");
+    ok(
+      first.length > targets.length
+      && targets.every((target) => first.includes(target.module)),
+      `${scenario.id} did not type the whole project on its first request`
+    );
+    // Wait until a request with no edit types nothing again. A JSX profile
+    // needs this: when the program itself does not load the intrinsic
+    // element provider, the JSX checker loads it during the first
+    // generation, and Haxe then meets those library modules for the first
+    // time in the next request. That is one late load of library modules,
+    // not a module that an edit made stale.
+    let settled = false;
+    for (let attempt = 1; attempt <= 4 && !settled; attempt += 1) {
+      settled = (await request(`with no edit, ${attempt}`)).length === 0;
+    }
+    ok(settled, `${scenario.id} kept typing modules again with no edit`);
+    const retyped: Array<ReadonlyArray<string>> = [];
+    for (const target of targets) {
+      rewrite(target, "v1", "v2");
+      retyped.push(await request(`after an edit of ${target.module}`));
+      // Put the text back, so the next edit and the next mode start equal.
+      rewrite(target, "v2", "v1");
+      await request(`after ${target.module} was restored`);
+    }
+    return retyped;
+  };
+  try {
+    const typing = await retypedAfterEdits("typing");
+    targets.forEach((target, index) => {
+      const retyped = typing[index] ?? [];
+      if (target.imported) {
+        ok(
+          retyped.includes(target.module) && retyped.length > 1,
+          `Haxe alone did not type ${target.module} and its importer again`
+        );
+      } else {
+        deepStrictEqual(
+          retyped,
+          [target.module],
+          "Haxe alone typed more than the edited module again"
+        );
+      }
+    });
+    const generation = await retypedAfterEdits("generation");
+    deepStrictEqual(
+      generation,
+      typing,
+      `After a full ${profileId} generation, a one-file edit made Haxe type `
+      + "more modules again than it does without generation. Generation "
+      + "recorded module dependencies in Haxe; see "
+      + "src/genes/TypedModuleInventory.hx"
+    );
+  } finally {
+    restoreProject("project-a");
+  }
+}
+
+/**
+ * Proves that the module inventory lists each declaration once when
+ * `Generator.use()` runs twice in one request.
+ *
+ * Why: `genes.TypedModuleInventory` replaces `Context.getModule` during
+ * generation. Each `install()` registers one capture of the typed
+ * declarations. If the second `Generator.use()` installed it again, two
+ * captures would fill the same lists and every declaration would appear
+ * twice. Generated files would not show that, because callers stop at the
+ * first match, so this case compares the lists directly.
+ *
+ * How: one cold build with two `--macro genes.Generator.use()` and
+ * `ModuleInventoryProbe`, which writes the inventory's list for
+ * `servercase.Main` and Haxe's own list. Haxe's list is the oracle.
+ */
+async function assertRepeatedUseKeepsOneInventory(
+  compiler: ReturnType<typeof selectedHaxeCompiler>,
+  timeoutMs: number
+): Promise<void> {
+  const scenario: Scenario = {
+    id: "a-repeated-use-inventory",
+    project: "project-a",
+    profile: tsProfile,
+    repeatGeneratorUse: true
+  };
+  const report = path.join(tempRoot, `${scenario.id}.inventory.txt`);
+  rmSync(report, { force: true });
+  installRuntime("cold", scenario);
+  const result = await runBoundedProcess(
+    compiler.binary,
+    [
+      ...buildArguments("cold", scenario),
+      "-cp",
+      path.join(fixtureRoot, "probes"),
+      "--macro",
+      `ModuleInventoryProbe.install("servercase.Main", ${
+        JSON.stringify(report)
+      })`
+    ],
+    {
+      cwd: workspace(scenario.project),
+      timeoutMs,
+      label: `Cold ${scenario.id}`,
+      reportProgress: true
+    }
+  );
+  assertSuccess(result, `Cold ${scenario.id}`);
+  const [inventory, haxe] = readFileSync(report, "utf8").split("\n");
+  ok(
+    haxe !== undefined && haxe.split(",").includes("servercase.Main"),
+    `${scenario.id} did not report the declarations of servercase.Main`
+  );
+  strictEqual(
+    inventory,
+    haxe,
+    "After two Generator.use() calls the module inventory differs from "
+    + "Context.getModule"
+  );
+}
+
 function indexedInventory(result: ProcessResult): ReadonlyArray<string> {
   return [...resultText(result).matchAll(
     /\[GTS-INDEX-INVENTORY\] servercase\.Main:\d+:([^\r\n]+)/g
@@ -862,6 +1081,116 @@ async function assertSourcePropsServerIsolation(
 }
 
 /**
+ * Proves that an edit of an intrinsic provider reaches every module that
+ * uses one of its tags on a warm server (genes-gz0l).
+ *
+ * Why: `JsxContext` shares the contract of one intrinsic tag between the
+ * modules of a compilation. The lookup also makes the module that Haxe is
+ * typing depend on the provider's module (`Context.getType`). When only the
+ * first module made that call, the server kept the second module after an
+ * edit of the provider, and its callback kept the old payload type.
+ *
+ * What: `IntrinsicCompA` and `IntrinsicCompB` both use `x-box` of
+ * `IntrinsicProvider`. After one request, the test changes the payload of
+ * `onPing` from `PingA` to `PingB` and compiles again. Both trees must equal
+ * cold, and both modules must name `PingB` only. Before the genes-gz0l fix,
+ * `IntrinsicCompB.tsx` kept `PingA`.
+ */
+async function assertIntrinsicProviderEditServerIsolation(
+  compiler: ReturnType<typeof selectedHaxeCompiler>,
+  server: OwnedHaxeCompilerServer,
+  timeoutMs: number
+): Promise<void> {
+  const scenario: Scenario = {
+    id: "a-intrinsic-provider-edit",
+    project: "project-a",
+    profile: tsxProfile,
+    defines: [
+      "server_intrinsic_provider",
+      "genes.react.jsx_intrinsic_providers="
+        + "genes.react.IntrinsicElements,servercase.IntrinsicProvider"
+    ]
+  };
+  const component = (mode: Mode, name: string): string =>
+    path.join(scenarioRoot(mode, scenario), "servercase", `${name}.tsx`);
+  const provider = path.join(workspace("project-a"), "src", "servercase",
+    "IntrinsicProvider.hx");
+  const touch = (file: string): void => {
+    // Haxe 4.3.7 compares file times at one-second precision.
+    const next = Math.max(
+      Math.floor(Date.now() / 1000),
+      Math.floor(statSync(file).mtimeMs / 1000)
+    ) + 2;
+    utimesSync(file, next, next);
+  };
+  await compilePair(compiler, server, scenario, timeoutMs);
+  for (const mode of ["cold", "warm"] as const) {
+    for (const name of ["IntrinsicCompA", "IntrinsicCompB"]) {
+      assertContains(component(mode, name), "PingA");
+      assertNotContains(component(mode, name), "PingB");
+    }
+  }
+  replaceInFile(provider, "var onPing: PingA->Void",
+    "var onPing: PingB->Void");
+  touch(provider);
+  try {
+    // `compilePair` requires the warm tree to equal the cold tree.
+    await compilePair(compiler, server, scenario, timeoutMs);
+    for (const mode of ["cold", "warm"] as const) {
+      for (const name of ["IntrinsicCompA", "IntrinsicCompB"]) {
+        assertContains(component(mode, name), "PingB");
+        assertNotContains(component(mode, name), "PingA");
+      }
+    }
+  } finally {
+    replaceInFile(provider, "var onPing: PingB->Void",
+      "var onPing: PingA->Void");
+    touch(provider);
+  }
+}
+
+/**
+ * Proves that an `@:rtti` class gets the same bytes on a warm server as in a
+ * cold build.
+ *
+ * Why: Haxe prints the metadata of an `@:rtti` class into its `__rtti`
+ * string after the `onGenerate` callbacks. Genes used to add
+ * `:genes.generate(N)` there, where `N` is the request number of the macro
+ * interpreter: 1 in a cold process, a larger number on a warm server.
+ *
+ * How: the warm server answers the same request once first, so that its
+ * request number differs from the cold process; then the cold and warm trees
+ * must be equal, and `__rtti` must not hold the stamp. `ServerRttiChild`
+ * covers a subclass in another module, which inherits `__rtti` without its
+ * own `@:rtti`.
+ */
+async function assertRttiServerIsolation(
+  compiler: ReturnType<typeof selectedHaxeCompiler>,
+  server: OwnedHaxeCompilerServer,
+  timeoutMs: number
+): Promise<void> {
+  const scenario: Scenario = {
+    id: "a-rtti-server",
+    project: "project-a",
+    profile: tsProfile,
+    defines: ["server_rtti"]
+  };
+  rmSync(scenarioRoot("warm", scenario), { recursive: true, force: true });
+  seedConfiguredOutput("warm", scenario);
+  assertSuccess(await compileWarm(server, scenario, timeoutMs),
+    `Warm ${scenario.id} priming request`, server.logs);
+  await compilePair(compiler, server, scenario, timeoutMs);
+  for (const mode of ["cold", "warm"] as const) {
+    for (const name of ["ServerRtti", "ServerRttiChild"]) {
+      const file = path.join(scenarioRoot(mode, scenario), "servercase",
+        `${name}.ts`);
+      assertContains(file, `${name}.__rtti = `);
+      assertNotContains(file, ":genes.generate");
+    }
+  }
+}
+
+/**
  * Proves one warm request cannot reuse an earlier React State use inventory.
  *
  * The safe request uses only value/update and emits native bindings. The next
@@ -1002,6 +1331,26 @@ async function assertInvalidOutputOverride(
   const invalidOutput = path.join(tempRoot, "invalid-output", "index.js");
   const uppercaseOutput = path.join(tempRoot, "uppercase-output", "index.MJS");
   const lateOutput = path.join(tempRoot, "late-output", "index.ts");
+  // `-D genes.output_descriptor` names a file that holds the output path.
+  // A request with both output defines, or with a descriptor that does not
+  // exist, must fail before anything is written.
+  const descriptorOutput = path.join(tempRoot, "descriptor-output", "index.ts");
+  const descriptorFile = path.join(tempRoot, "descriptor", "genes-output.descriptor");
+  mkdirSync(path.dirname(descriptorFile), { recursive: true });
+  writeFileSync(
+    descriptorFile,
+    `genes.output-descriptor-v1\n${Buffer.from(descriptorOutput).toString("base64")}\n`
+  );
+  const missingDescriptor = path.join(tempRoot, "descriptor", "missing.descriptor");
+  const malformedDescriptor = path.join(tempRoot, "descriptor", "malformed.descriptor");
+  writeFileSync(malformedDescriptor, "genes.output-descriptor-v2\nnot base64\n");
+  // A valid descriptor whose `.js` path does not match `-D genes.ts`: the
+  // profile error must name the descriptor, not `-D genes.output`.
+  const mismatchedDescriptor = path.join(tempRoot, "descriptor", "mismatched.descriptor");
+  writeFileSync(
+    mismatchedDescriptor,
+    `genes.output-descriptor-v1\n${Buffer.from(invalidOutput).toString("base64")}\n`
+  );
   const failures = [
     {
       label: "valueless",
@@ -1039,6 +1388,45 @@ async function assertInvalidOutputOverride(
       },
       diagnostic: "GENES-OUTPUT-TARGET-002",
       selectedOutput: uppercaseOutput
+    },
+    {
+      label: "output and output descriptor",
+      scenario: {
+        ...baseline,
+        defines: [
+          `genes.output=${invalidOutput.replace(/\.js$/u, ".ts")}`,
+          `genes.output_descriptor=${descriptorFile}`
+        ]
+      },
+      diagnostic: "GENES-OUTPUT-TARGET-005",
+      selectedOutput: descriptorOutput
+    },
+    {
+      label: "missing output descriptor",
+      scenario: {
+        ...baseline,
+        defines: [`genes.output_descriptor=${missingDescriptor}`]
+      },
+      diagnostic: "GENES-OUTPUT-TARGET-005",
+      selectedOutput: null
+    },
+    {
+      label: "malformed output descriptor",
+      scenario: {
+        ...baseline,
+        defines: [`genes.output_descriptor=${malformedDescriptor}`]
+      },
+      diagnostic: "GENES-OUTPUT-TARGET-005",
+      selectedOutput: null
+    },
+    {
+      label: "output descriptor profile mismatch",
+      scenario: {
+        ...baseline,
+        defines: [`genes.output_descriptor=${mismatchedDescriptor}`]
+      },
+      diagnostic: "GENES-OUTPUT-TARGET-002] The path",
+      selectedOutput: invalidOutput
     },
     {
       label: "late macro mutation",
@@ -1349,6 +1737,20 @@ async function main(): Promise<void> {
       "Identical warm TypeScript request changed generated bytes"
     );
 
+    await assertRepeatedUseKeepsOneInventory(compiler, timeoutMs);
+    await assertGenerationAddsNoModuleDependencies(
+      server,
+      tsxProfile,
+      "tsx",
+      timeoutMs
+    );
+    await assertGenerationAddsNoModuleDependencies(
+      server,
+      classicJsxProfile,
+      "classic-jsx",
+      timeoutMs
+    );
+
     const overriddenProfiles = [
       { id: "ts", profile: tsProfile },
       { id: "tsx", profile: tsxProfile },
@@ -1432,6 +1834,9 @@ async function main(): Promise<void> {
     await compilePair(compiler, server, tsx, timeoutMs);
     ok(existsSync(moduleFile("cold", tsx)), "TSX request emitted no .tsx module");
     await assertSourcePropsServerIsolation(compiler, server, timeoutMs);
+    await assertIntrinsicProviderEditServerIsolation(compiler, server,
+      timeoutMs);
+    await assertRttiServerIsolation(compiler, server, timeoutMs);
     await assertReactStateProjectionServerIsolation(compiler, server,
       timeoutMs);
     await assertIndexedAccessServerIsolation(compiler, server, timeoutMs);

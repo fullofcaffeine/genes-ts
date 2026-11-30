@@ -339,14 +339,27 @@ yarn test:tooling-package
 - `session-integration-test` uses the selected Haxe 4.3.7 compiler for both
   TypeScript and classic JavaScript output. A real module-level Haxe macro
   writes declared JSON during typing. The host validates and publishes those
-  bytes with each generated tree. Warm edits reuse one owned Haxe server in
-  each profile. The authored program uses two distinct libraries outside the
+  bytes with each generated tree. A change of that JSON input restarts the
+  owned Haxe server, because the macro reads it without telling Haxe; a
+  source edit reuses the server. The authored program uses two distinct libraries outside the
   project folder, and an edit to one library triggers a real warm rebuild.
   Direct Haxe cases also reject a missing session declaration,
   an unknown ID, a duplicate write, and an oversized value at the macro call.
   The test still proves the private output override, the compiler's v2
   ownership manifest, source-map path safety, and HXML policy before public
   mutation.
+- `session-warm-server-test` drives the real session over the compiler-server
+  fixture `project-a` with the full Genes generator and checks that the
+  session keeps one warm Haxe cache. After every build the server's own
+  `server/contexts` answer must list the same cache signatures as after the
+  first build, and the Genes incremental report must keep records. Two saves
+  with the same whole-second file time must both be built (through
+  `server/invalidate`), the public tree must equal a cold build byte for byte,
+  and the server process must not grow. Structure steps follow: a new module,
+  a new `import.hx`, and a new module that shadows a top-level name must each
+  restart the server and equal cold; a content edit between them must not. The fixture compiler-server gates
+  drive Haxe with stable arguments, so only this test can see a define that
+  the session changes per build.
 
 The focused HXML inventory test checks every Haxe 4.3.7 option that receives
 special early handling. Its inline `--option=value` form must fail before a
@@ -613,10 +626,24 @@ yarn test:react-flight # React 19 value algebra, host extensions, native identit
 yarn test:dynamic-import-policy # cold/warm runtime-suffix equivalence
 yarn test:compiler-server # whole-compiler cold/warm lifecycle equivalence
 yarn test:compiler-server:rollback # raw/structured post-staging recovery
+yarn test:compiler-server:kept-types # proof: typed values kept between requests
+yarn test:compiler-server:after-typing # keep rule gate: plain/measure/reuse/compare equal cold
+yarn test:compiler-server:shadow # incremental generation: compare and reuse (replayed modules, stored walk) equal cold
+yarn test:compiler-server:module # G3 module requests: previews equal cold, refusals by code, cold changes only the previewed module, advanced records equal a full request's; --only=roots- for programs with class-name roots and include lines (genes-f8vc.14.12)
+yarn test:compiler-server:module --sweep # 100 structural -dce std edits of 20 generated UI modules
+yarn test:compiler-server:module --chain # 100 chains of 5 previews with no full request inside, records checked after each
 yarn test:null-safety # compiler scope, macro order, escape inventory, stable compile
 yarn benchmark:dependency-plan # report-only scaling experiment for large import graphs
 yarn benchmark:compile-stages # machine-readable cold/warm compiler attribution
 ```
+
+`yarn test:compiler-server:shadow` is a local gate: no hosted job runs it,
+because both modes take longer than one acceptance shard allows. A pull
+request that changes Stage 3 incremental generation runs it locally in both
+modes and records the result; a trimmed hosted shard for it is a follow-up.
+`--modes=measure` is not part of the gate: it reports how often the walk with
+stored edges (slice S2) would leave the recorded path, the go/no-go number
+for that slice on a real project.
 
 Direct builds are the correctness baseline. They prove that a clean compiler
 process can type, plan, emit, publish, type-check, and run the requested
@@ -1152,7 +1179,7 @@ POSIX ownership also assumes that a process-group identifier is not reused by
 an unrelated process group between continuous liveness checks. A stronger
 adversarial non-reuse guarantee needs a different Linux ownership primitive.
 
-One 40-minute deadline owns the complete local or next-LTS serial run. The
+One 40-minute default deadline owns the complete local serial run. The
 initial bound uses ten successful required-job samples. Its p50 was 1,726
 seconds, and its p95 was 1,803
 seconds. Forty minutes adds approximately 33 percent to that whole-job p95.
@@ -1161,12 +1188,25 @@ expires, the runner terminates only the active private process group. The error
 and retained state name the active subgate and its log. `SIGINT` and `SIGTERM`
 use the same owned-tree cleanup before the aggregate exits, so cancelling a
 local run does not leave a compiler server or browser fixture behind. Set
-`GENES_ACCEPTANCE_TIMEOUT_MS` only for a focused owner test or a reviewed local
-diagnostic; serial CI uses the documented default. Each stable hosted shard has
-a 15-minute owner deadline and a 20-minute job limit. This leaves five minutes
-for owned cleanup and evidence upload. These are safety backstops, not compiler
-performance budgets. The focused test-plan route and next-LTS serial lane keep
-their existing outer bounds. Thus, the owner gets the first opportunity to
+`GENES_ACCEPTANCE_TIMEOUT_MS` only for a focused owner test, a reviewed local
+diagnostic, or a reviewed hosted job budget.
+
+Hosted runners can be much slower than these samples. On 2026-11-26 the
+next-LTS serial lane ran out of its 40-minute default at the last gate,
+`examples`, and the focused-examples shard ran out of a 15-minute deadline at
+the same gate (`genes-59nc`). The code was fine in both runs. Thus, the hosted
+budgets now have real headroom:
+
+- Each stable hosted shard has a 30-minute owner deadline and a 40-minute job
+  limit. Locally, the focused-examples shard takes 13 to 21 minutes under host
+  load.
+- The next-LTS serial lane has a 75-minute owner deadline and a 90-minute job
+  limit.
+
+The gap between the owner deadline and the job limit pays for setup and owned
+cleanup, and in the shard lane also for evidence upload. These are safety backstops, not compiler
+performance budgets. The focused test-plan route keeps its existing outer
+bound. Thus, the owner gets the first opportunity to
 clean its tree and publish evidence.
 
 `test:acceptance` is the normal stable pull-request owner for the focused

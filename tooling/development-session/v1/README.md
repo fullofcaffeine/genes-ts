@@ -81,6 +81,19 @@ This includes empty descendant directories, because a Haxe macro can inspect
 folder structure. The session rejects a link before Haxe can read the tree.
 It does not use globs or guess which parts of a larger directory are relevant.
 
+A change to an extra input starts a new owned Haxe server with an empty
+cache, because a macro may read the file without telling Haxe. A host marks
+an input with `keepCache: true` when Haxe and its macros never read it, for
+example a stylesheet that reaches Haxe only as a `prepareRevision`
+companion. A change to that input keeps the server. "Read" includes reading
+the bytes, checking that the file exists, listing its folder, and starting a
+tool that does any of these. If a macro does read a `keepCache` input, later
+builds keep the macro's old result, and the published output can differ from
+a cold build until the session restarts; the session cannot detect this.
+`keepCache` never covers a `.hx` file (Haxe always searches its working
+directory as a class path), anything but a regular file (a directory or a
+link), or a path that a host invalidation names and that no longer exists.
+
 ## States a host presents
 
 - `opening`: recovery and input registration have not completed.
@@ -159,11 +172,164 @@ One JSON-lines event can therefore be consumed directly by automation:
 {"protocol":"genes.tooling.development-session-event","version":1,"sequence":8,"at":1785520800000,"event":{"kind":"generation-accepted","accepted":{"generation":2,"revision":3,"acceptedAt":1785520800000,"manifestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","compilerMode":"connected","files":{"created":[],"updated":["src-gen/index.tsx"],"deleted":[]},"entryChanged":true}}}
 ```
 
+A host must ignore an event whose `kind` it does not know. Version 1 can
+gain a kind that a host did not opt into; the session emits such a kind only
+when the host asks for the feature that produces it.
+
+A `compiler-lifecycle` event with `kind: "started"` reports a new owned Haxe
+server. The development session's server takes requests on its standard
+streams (`haxe --wait stdio`), so its endpoint is
+`{"transport":"stdio","argument":"stdio"}`. A server with the loopback
+transport of `OwnedHaxeWaitServer` reports `{"host","port","argument"}`. The
+schema accepts both shapes. This widens version 1 without a new version: the
+event kind and its meaning did not change. A host must not assume a port.
+
+A `compiler-lifecycle` event with `kind: "transport-failed"` reports that the
+pipe to the session's server broke without a stop request (`reason`), with
+the first 64 bytes that broke the frame (`firstBytes`; for example a macro's
+direct `Sys.stderr()` write). The session replaces the private paths that it
+knows (project, state, candidates, declared external roots) before it cuts
+the text to 64 bytes. `firstBytes` is no secret filter: other text that a
+macro prints stays, the same exposure as compiler error text. A planned stop
+(a new compatibility digest, a fresh cache, `close()`) is not reported.
+
+When the pipe breaks during a build, the session builds the same revision on
+a new server. After a second failure in a row it builds in a new Haxe process
+for each request (`compilerMode: "direct"`). A break while the server is
+idle starts no build; the next build replaces the server. A host that does
+not know this kind ignores it.
+
+A host that subscribes after `start()` (for example a browser server that
+opens after `firstAccepted`) has not seen the first `generation-accepted`
+event. It reads `inspect().accepted` after it subscribes, as for any late
+subscriber. A host that shows candidate files before the strict check needs
+this: without the accepted tree, it cannot tell which files of the first edit
+changed, so it does not show that edit first. Every startup tree reaches the
+host validator first, so the host can look up the accepted tree by its
+`manifestDigest`.
+
+A session with `generationReuse` (Genes replays the output of unchanged
+modules) emits `output-check` events. `check: "replay-audit"` reports a
+candidate whose Genes rolling replay audit found stale modules (`modules`
+names them, `revision` is the input revision): the session never validates or
+publishes that candidate and builds the same revision again at once.
+`check: "cold-build"` reports the result of a cold build of an accepted
+generation in a new Haxe process (`result` `equal`, `differs`, `cancelled` or
+`failed`; `paths` lists up to 50 project-relative files that differ). After
+a cold-build `differs`, the session builds the same revision again with a new
+Haxe server, so the next `generation-accepted` event can name the revision of
+the generation that the check found stale. A session without
+`generationReuse` never emits this kind. The vector
+`replay-audit-difference-is-never-published` is the executable contract of
+the replay-audit case.
+
+```json
+{"protocol":"genes.tooling.development-session-event","version":1,"sequence":12,"at":1785520900000,"event":{"kind":"output-check","outputCheck":{"check":"cold-build","revision":5,"generation":5,"result":"differs","paths":["src-gen/inc/ArgMeta.tsx"]}}}
+```
+
+### Module previews (`modulePreview`)
+
+A session with `modulePreview` (G3, genes-f8vc.14.3; it needs
+`generationReuse`) shows the edited module before the program request ends.
+It emits four event kinds that a session without the option never emits:
+
+- `preview-generated` (`revision`, `module`, `files`): a module request
+  published the files of one module, and Genes proved that the program
+  request prints the same bytes. Each file has its project-relative public
+  `path`, its `sha256` and its `sizeBytes`. The bytes stay in the session's
+  memory; an in-process host reads them with `readPreviewFile(path)`. The
+  public tree does not change.
+- `preview-refused` (`revision`, `module` or null, `source`, `code`): this
+  build shows no preview. `source: "genes"` gives a refusal code of
+  `genes.incremental.ModuleRequest` (for example `public-shape-changed`);
+  `source: "session"` gives one of `not-module-edit`, `several-modules`,
+  `module-path-unknown`, `previews-stopped`, `reuse-off`,
+  `server-unavailable`, `compile-failed` and `no-report` (see
+  `SessionPreviewRefusalCode`). The edit is pending, and the state stays
+  `building`, until the program request publishes it.
+- `preview-confirmed` (`revision`, `module`, `generation`, `paths`), after
+  the `generation-accepted` event of that generation: the accepted files
+  have the previewed bytes.
+- `preview-corrected` (`revision`, `module`, `generation`, `paths`,
+  `cause`), after the `generation-accepted` event: the accepted generation
+  has other bytes, or no file, at `paths`, so a host that showed the preview
+  must show the accepted files there. `cause: "differs"`: no source change
+  after the preview's revision lacks a proof (each later change was an
+  admitted preview of another module), so the preview was a Genes defect;
+  this also holds when the accepted generation changes a Genes file that no
+  settled preview named (`paths` then lists it). The session counts it,
+  keeps the evidence in its private state folder, and sends no further
+  module request for that module. `cause: "newer-revision"`: a later edit
+  changed the files (a change of the module's own file, or a change that
+  reached a build without a preview).
+
+A build caused by an input change gets at most one `preview-generated` or
+`preview-refused` event, after its `build-started` event. It gets none when
+a newer change arrives while its module request runs (a late preview: the
+files may show older text). The first build and a repair build (an output
+check) get none either. A preview that a newer preview of the same module
+replaced gets no confirmation. A save in the quiet time after a preview
+cancels that build's program request; the build then ends with no closing
+event (no `candidate-generated`, no `candidate-superseded`), and the next
+`build-started` follows.
+
+When the program request after a preview fails, the session emits `failed`
+as for any build, and the preview stays pending until the next accepted
+generation confirms or corrects it. A host that showed it shows the failure
+and keeps or hides the preview by its own rule.
+
+The snapshot of such a session has `modulePreview`: `differences` (previews
+that differed from the accepted result of their own revision) and
+`stoppedModules` (sorted). A session without the option has no such field.
+
+The session also starts no build for a save that leaves each changed `.hx`
+file with the bytes that the last accepted program request read, while
+generation reuse is active and the newest revision that needs a build is
+accepted. Like a `rebuild: false` change, that save emits `inputs-changed`
+and advances `newestRevision` only. After a failed build, such a save still
+builds.
+
+Why this is version 1 and not version 2: every addition is opt-in and
+additive. A host that does not set `modulePreview` sees exactly the events
+and snapshots of before. The rule above already lets version 1 gain a kind
+that only a requested feature produces, as `output-check` did. No existing
+field changes its meaning. A host that sets `modulePreview` asks for the new
+kinds, so it knows them. The JSON schema gains the four kinds and the
+optional snapshot field.
+
+The vectors `module-preview-confirmed-at-acceptance`,
+`module-preview-difference-stops-previews` and
+`equal-content-starts-no-build` are the executable contract.
+
+```json
+{"protocol":"genes.tooling.development-session-event","version":1,"sequence":9,"at":1785520900000,"event":{"kind":"preview-generated","revision":2,"module":"ui.Button","files":[{"path":"src-gen/ui/Button.ts","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sizeBytes":412}]}}
+```
+
 The diagnostic inside a validation failure is host-owned JSON. Before it enters
 an event, tooling removes private candidate, state, and project paths from
 every string and object key. It otherwise preserves the host's values. The
 host still decides which remaining application data is safe to send to a
 browser.
+
+### Request measures (`processCounters`)
+
+A session with `processCounters: true` (genes-f8vc.14.33) reads the counters
+of its owned Haxe server before and after each request that runs on it,
+and emits `request-measured` (`revision`, `request`: `program` or `module`,
+`module` or null, `process`). `process` has `instructions` (retired CPU
+instructions, or null), `cpuMs` (user plus system CPU time, or null) and
+`unavailable` (why `instructions` is null, else null). On macOS the counters
+come from `proc_pid_rusage`; on a Node without `node:ffi` (Node 24) and on
+Linux, `instructions` is null with the reason. A module
+request's event comes before its `preview-generated` or `preview-refused`
+event; a program request's event comes before its `candidate-generated`
+event. Retired instructions repeat within a few percent on a loaded host,
+where wall time does not, so a benchmark compares them. While generation
+reuse is active (`generationReuse`), the session also asks Genes for its
+request measure (`"requestMeasure": true` in the request descriptor), which
+the Genes reports then carry. Without generation reuse the session still
+emits `request-measured`, but Genes writes no report that could hold a
+measure, so the session does not ask for one.
 
 ## Private validation and last-good output
 
@@ -406,7 +572,10 @@ Machine-local folders stay private.
 
 Authored HXML selects no target. Under the reviewed Haxe 4.3.7 policy, the
 session rejects JavaScript and every alternate target selector, then appends
-one private `--js` target and one private `genes.output` target itself. If Genes
+one private `--js` target and one private Genes target itself. The Genes target
+is `-D genes.output_descriptor=<fixed path>`; the file at that path names the
+entry in the candidate of this build, so the define value, and with it the
+Haxe compiler-server cache, stays the same for every build. If Genes
 does not activate, ordinary Haxe output remains inside the disposable candidate
 stage and a missing Genes ownership manifest prevents publication.
 
@@ -451,8 +620,11 @@ a DevelopmentSession feature. The standalone HXML inventory rejects the form
 because its returned arguments are safe to pass directly to Haxe and it does
 not own a private build directory.
 
-The host may supply environment overrides with the Haxe invocation. For each
-revision, the session combines them with the current Node process environment,
+The host may supply environment overrides with the Haxe invocation. Whenever
+it resolves the plan (at startup, and when an HXML or library provenance file,
+the process environment, or an extra input with `reinventory` or
+`restartCompiler` changes), the session combines them with the current Node
+process environment,
 copies the complete result, includes it in the compiler-server identity, and
 passes those exact values to Haxe. An ambient `PATH`, `HAXELIB_PATH`, or
 `HAXE_STD_PATH` change therefore starts a compatible server instead of silently
@@ -644,7 +816,8 @@ framework names and does not assume a browser.
 - [`vectors.schema.json`](vectors.schema.json) defines the portable scenario
   corpus.
 - [`vectors.json`](vectors.json) records startup, admission, scheduling,
-  compiler, publication, read-barrier, and shutdown expectations.
+  compiler, publication, read-barrier, shutdown, and module-preview
+  expectations.
 
 The `inline-hxml-option-stays-private` scenario checks the complete special
 case: the compiler sees one checked private HXML input and its matching private

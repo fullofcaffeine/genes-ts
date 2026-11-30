@@ -296,6 +296,10 @@ class Main {
       + Extra.value()
       + ":"
       + moduleLabel.value;
+    #if server_rtti
+    transcript += ":" + ServerRtti.value();
+    transcript += ":" + new ServerRttiChild().label();
+    #end
     #if server_removed
     transcript += ":" + Removed.value();
     #end
@@ -311,6 +315,11 @@ class Main {
     // Retain the checked markup under full DCE without imposing a browser or
     // React runtime step on this compiler-server lifecycle fixture.
     profileElement();
+    #end
+    #if server_intrinsic_provider
+    // Two modules that use one custom intrinsic tag (genes-gz0l).
+    IntrinsicCompA.render();
+    IntrinsicCompB.render();
     #end
     #if server_indexed_plan
     transcript += ":" + indexedDecision([1], 2);

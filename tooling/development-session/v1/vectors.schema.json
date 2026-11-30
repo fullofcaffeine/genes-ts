@@ -32,14 +32,23 @@
         "watch-registered",
         "input-change",
         "input-burst-20",
+        "input-change-equal-content",
         "build-started",
         "compile-connected",
         "compile-connected-private-hxml",
         "compile-direct",
         "compile-failed",
+        "compile-connected-replay-audit-differs",
+        "compile-module-preview",
+        "compile-module-preview-differs",
         "private-hxml-removed-before-validation",
         "inventory-failed-fatal",
         "candidate-generated",
+        "output-check-replay-audit",
+        "preview-generated",
+        "preview-refused-previews-stopped",
+        "preview-confirmed",
+        "preview-corrected-differs",
         "validate-accepted",
         "validate-rejected",
         "reconcile-current",
@@ -66,6 +75,11 @@
         "generation-accepted",
         "failed",
         "compiler-lifecycle",
+        "output-check",
+        "preview-generated",
+        "preview-refused",
+        "preview-confirmed",
+        "preview-corrected",
         "closed"
       ]
     },
@@ -95,7 +109,8 @@
             "rebuild": { "type": "boolean" },
             "revalidate": { "type": "boolean" },
             "reinventory": { "type": "boolean" },
-            "restartCompiler": { "type": "boolean" }
+            "restartCompiler": { "type": "boolean" },
+            "keepCache": { "type": "boolean" }
           }
         }
       }

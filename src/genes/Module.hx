@@ -25,27 +25,69 @@ enum FieldKind {
   Property;
 }
 
-typedef Field = {
-  final kind: FieldKind;
-  final methodKind: Null<MethodKind>;
-  final meta: Null<MetaAccess>;
-  final name: String;
-  final type: Type;
-  final expr: TypedExpr;
-  final pos: Position;
-  final isStatic: Bool;
-  final ownership: PublicMemberOwnership;
+/**
+ * One field of a class member, as the plans and the emitters read it.
+ *
+ * Why a class: `expr` reads the typed body from Haxe only when a caller
+ * first asks for it. `ClassField.expr()` copies the whole typed body into
+ * the macro interpreter, and that copy was most of the inventory stage.
+ * In a warm development request (`-D genes.dev_incremental`,
+ * `generation: "reuse"`), Genes replays the stored output of each clean
+ * module and never prints it, so its own stages ask for none of its bodies
+ * (a dirty module can still ask; see `ShadowReport.replayedBodyReads`). Example:
+ * in a Caffeine edit of one component, Genes made the `Module` values of
+ * 705 clean modules, and the copies of their bodies took about 3 s of the
+ * 4 s inventory stage.
+ *
+ * What: build a field with an object literal (this is a `@:structInit`
+ * class). Give `readExpr` (for example `classField.expr`) to read the body
+ * on the first access of `expr`, or `exprValue` when the body is already a
+ * value. Each field reads its body at most once, so every caller of one
+ * request sees the same typed object, as before.
+ *
+ * Limit: the field belongs to one request, like every value that holds a
+ * typed expression. A body that Haxe never typed is `null`.
+ */
+@:structInit
+class Field {
+  public final kind: FieldKind;
+  public final methodKind: Null<MethodKind>;
+  public final meta: Null<MetaAccess>;
+  public final name: String;
+  public final type: Type;
+
+  /** The typed body; see the class comment for when it is read. */
+  public var expr(get, never): TypedExpr;
+
+  public final pos: Position;
+  public final isStatic: Bool;
+  public final ownership: PublicMemberOwnership;
   #if (haxe_ver >= 4.2)
-  final isAbstract: Bool;
+  public final isAbstract: Bool;
   #end
-  final isPublic: Bool;
-  final params: Array<TypeParameter>;
-  final callableSignature: CallableSignaturePlan;
-  final doc: Null<String>;
-  final setter: Bool;
-  final getter: Bool;
-  final tsType: Null<String>;
-  final overloads: Array<Field>;
+  public final isPublic: Bool;
+  public final params: Array<TypeParameter>;
+  public final callableSignature: CallableSignaturePlan;
+  public final doc: Null<String>;
+  public final setter: Bool;
+  public final getter: Bool;
+  public final tsType: Null<String>;
+  public final overloads: Array<Field>;
+
+  /** The body, once it is known. */
+  var exprValue: Null<TypedExpr> = null;
+
+  /** Reads the body from Haxe; `null` after the first read. */
+  var readExpr: Null<Void->Null<TypedExpr>> = null;
+
+  function get_expr(): TypedExpr {
+    final read = readExpr;
+    if (read != null) {
+      readExpr = null;
+      exprValue = read();
+    }
+    return exprValue;
+  }
 }
 
 enum Member {
@@ -83,7 +125,34 @@ typedef MemberProjection = {
 typedef ModuleContext = {
   modules: Map<String, Module>,
   concrete: Array<String>,
-  hasFeature: (feature: String) -> Bool
+  hasFeature: (feature: String) -> Bool,
+
+  /**
+   * HXX provider schemas that this generation has already validated.
+   *
+   * `Generator` supplies one catalog for each `generate` call. A context
+   * without it is valid: each module then validates every provider schema
+   * itself.
+   */
+  ?jsxProviderSchemas: genes.JsxTypeChecker.JsxProviderSchemaCatalog,
+
+  /**
+   * Annotated generic fields that this generation has already found.
+   *
+   * `Generator` supplies one catalog for each `generate` call. A context
+   * without it is valid: `ExplicitTypeArguments.forCall` then reads the
+   * field list of the owner class on every call.
+   */
+  ?explicitTypeArgumentDeclarations: genes.ExplicitTypeArguments.ExplicitTypeArgumentDeclarations,
+
+  /**
+   * Completed JSON-helper answers for abstracts and typedefs, for this
+   * generation.
+   *
+   * `Generator` supplies one for each `generate` call. A context without it
+   * is valid: each module then searches every declaration itself.
+   */
+  ?jsonTypeDefinitions: genes.JsonTypeSupport.JsonTypeDefinitionAnswers
 }
 
 typedef ModuleExport = {
@@ -124,6 +193,15 @@ class Module {
 
   final context: ModuleContext;
   final cycleCache = new Map<String, Bool>();
+
+  /** See `reactRefreshComponents`; `null` is also a valid answer. */
+  var reactRefreshComponentsCache: Null<Array<String>> = null;
+
+  var reactRefreshComponentsKnown = false;
+
+  /** See `replayRuntimeRequests`; `null` reads the dependency plan. */
+  var storedRuntimeRequests: Null<Array<String>> = null;
+
   final namePlans = new Map<String, NamePlan>();
   var lexicalBindingUsePlanCache: Null<LexicalBindingUsePlan>;
   var usesJsonTypesCache: Null<Bool>;
@@ -152,13 +230,22 @@ class Module {
    * prelude because another module activated its feature. Dependency planning
    * must observe the same request-local fact before import aliases are frozen.
    */
-  public inline function hasFeature(feature: String): Bool {
-    return context.hasFeature(feature);
+  public function hasFeature(feature: String): Bool {
+    final answer = context.hasFeature(feature);
+    // The incremental generator records the question for this module, so
+    // that a replay can check it (`IncrementalShadow`); otherwise a no-op.
+    genes.incremental.IncrementalShadow.recordFeature(module, feature, answer);
+    return answer;
   }
 
   function get_dependencyPlan(): DependencyPlan {
+    // The plan of a module can be built late, while another module prints
+    // (for example when it asks for the React Fast Refresh split of this
+    // one). The facts that the plan reads belong to this module, not to the
+    // printing one (`IncrementalShadow.planOf`, genes-f8vc.14.27).
     if (dependencyPlan == null)
-      dependencyPlan = DependencyPlanBuilder.build(this);
+      dependencyPlan = genes.incremental.IncrementalShadow.planOf(module,
+        () -> DependencyPlanBuilder.build(this));
     return dependencyPlan;
   }
 
@@ -170,10 +257,13 @@ class Module {
    * this yes/no fact the largest measured production compile cost. `addTypes`
    * clears the value whenever declaration reachability grows the inventory, so
    * no compiler-server or earlier module state can authorize this generation.
+   * Only the completed answers for single abstracts and typedefs are shared
+   * with the other modules of this generation (`JsonTypeDefinitionAnswers`).
    */
   function get_usesJsonTypes(): Bool {
     if (usesJsonTypesCache == null)
-      usesJsonTypesCache = JsonTypeSupport.moduleUsesJsonTypes(this);
+      usesJsonTypesCache = JsonTypeSupport.moduleUsesJsonTypes(this,
+        context.jsonTypeDefinitions);
     return usesJsonTypesCache;
   }
 
@@ -224,6 +314,28 @@ class Module {
       }
     }
     return null;
+  }
+
+  /**
+   * Returns the HXX provider schemas shared by this module's generation.
+   *
+   * The result is `null` when the module was built outside `Generator`
+   * without a catalog. `JsxPlan` passes it to each `JsxTypeChecker` it
+   * creates, so the catalog lives exactly as long as the module context.
+   */
+  public function jsxProviderSchemas(): Null<genes.JsxTypeChecker.JsxProviderSchemaCatalog> {
+    return context.jsxProviderSchemas;
+  }
+
+  /**
+   * Returns the annotated generic fields shared by this module's generation.
+   *
+   * The result is `null` when the module was built outside `Generator`
+   * without a catalog. The TypeScript emitter passes it to
+   * `ExplicitTypeArguments.forCall`.
+   */
+  public function explicitTypeArgumentDeclarations(): Null<genes.ExplicitTypeArguments.ExplicitTypeArgumentDeclarations> {
+    return context.explicitTypeArgumentDeclarations;
   }
 
   function get_jsxPlan(): JsxPlan {
@@ -357,11 +469,15 @@ class Module {
    */
   public function resolveModuleFunction(ownerRef: Ref<ClassType>,
       fieldRef: Ref<ClassField>): Null<ModuleFunctionEntry> {
-    final owner = ownerRef.get();
     final field = fieldRef.get();
     if (!field.meta.has(':genes.moduleFunction'))
       return null;
+    // Read the owner only for a marked field: almost no static field has the
+    // marker, and `ref.get()` copies the complete class.
+    final owner = ownerRef.get();
     final target = context.modules.get(owner.module);
+    genes.incremental.IncrementalShadow.recordModuleExists(module,
+      owner.module, target != null);
     if (target == null || owner.isExtern || owner.isInterface) {
       return ModuleFunctionRequestPlan.fromTypedField(ownerRef, fieldRef);
     }
@@ -524,16 +640,107 @@ class Module {
       reactStateInitializationPlanCache = null;
       namePlans.clear();
       cycleCache.clear();
+      storedRuntimeRequests = null;
     }
     return changed;
+  }
+
+  /**
+   * Adds one declaration that the reachability walk reached, unless the
+   * module already has a member with one of the two names (`typeName` is
+   * read only when no member has the plain `name`, as `addTypes` does).
+   * Returns true when the member list changed, like `addTypes`.
+   *
+   * Why: the walk with stored edges of Stage 3, slice S2 knows a reached
+   * declaration only by its names (`WalkStep`). Most steps reach a
+   * declaration that is a member already; then no typed value is needed.
+   * `resolve` gives the typed value only when the declaration is new, and
+   * `addTypes` makes the decision, so the live walk and the walk with stored
+   * edges share one member decision (for example the concrete-class check
+   * of a typedef).
+   */
+  public function addDeclaration(name: String, typeName: Void->String,
+      resolve: Void->Type): Bool {
+    if (getMember(name) != null || getMember(typeName()) != null)
+      return false;
+    return addTypes([resolve()]);
+  }
+
+  /**
+   * Makes `isCyclic` read `requests` as the internal runtime requests of
+   * this module instead of building its dependency plan.
+   *
+   * Why: in a request of Stage 3, slice S2 that replays this module's stored
+   * output, the module's plan is not built. Other modules still ask whether
+   * an import cycle passes through it; `requests` are the stored internal
+   * runtime requests of its last print, which equal a new plan's requests
+   * while the checks of `IncrementalShadow.planReplay` hold. Only
+   * `Generator` calls it, in a pass with stored edges, for a clean module.
+   */
+  public function replayRuntimeRequests(requests: Array<String>): Void {
+    storedRuntimeRequests = requests;
+  }
+
+  /**
+   * Returns the module paths that this module imports at run time, in
+   * request order, without external specifiers: the paths that `isCyclic`
+   * follows. Stored ones replace the plan after `replayRuntimeRequests`.
+   */
+  public function internalRuntimeRequests(): Array<String> {
+    final stored = storedRuntimeRequests;
+    if (stored != null)
+      return stored;
+    return [
+      for (requestPlan in runtimeProjection.runtimeRequests)
+        if (!requestPlan.request.external) requestPlan.request.path
+    ];
+  }
+
+  /**
+   * Returns the component names of this module when Genes splits it for
+   * React Fast Refresh, or `null` when it stays one file
+   * (`ReactRefreshModulePlan.componentNames`).
+   *
+   * Why: the generator asks once for the module itself, and every importer
+   * asks again to know where each binding lives. The answer reads only facts
+   * of this module, so it is computed once for each request.
+   */
+  public function reactRefreshComponents(): Null<Array<String>> {
+    if (!reactRefreshComponentsKnown) {
+      reactRefreshComponentsCache = ReactRefreshModulePlan.componentNames(this);
+      reactRefreshComponentsKnown = true;
+    }
+    return reactRefreshComponentsCache;
+  }
+
+  /**
+   * Returns the component names of the module `target` when Genes splits it
+   * for React Fast Refresh, or `null` when it is one file, not in this
+   * request, or the define is off.
+   *
+   * Why: with the split, the file `X.tsx` exports only components, and the
+   * other declarations of `X` are exported by `X.fields.tsx`. So the output
+   * of this module (an importer of `X`) depends on a fact of another module.
+   * The incremental generator records the question for this module
+   * (`IncrementalShadow.recordReactRefreshSplit`), so that it does not replay
+   * a stored import of `X` after `X` became split or one file again.
+   */
+  public function reactRefreshSplitOf(target: String): Null<Array<String>> {
+    if (!ReactRefreshModulePlan.enabled())
+      return null;
+    final other = context.modules.get(target);
+    final names = other == null ? null : other.reactRefreshComponents();
+    genes.incremental.IncrementalShadow.recordReactRefreshSplit(module,
+      target, ReactRefreshModulePlan.answerText(names));
+    return names;
   }
 
   public function toPath(from: String) {
     return genes.util.PathUtil.relative(path, from.replace('.', '/'));
   }
 
-  public function isCyclic(test: String)
-    return switch cycleCache.get(test) {
+  public function isCyclic(test: String): Bool {
+    final answer = switch cycleCache.get(test) {
       case null:
         final endTimer = timer('isCyclic');
         final seen = new Set();
@@ -544,6 +751,12 @@ class Module {
         res;
       case v: v;
     }
+    // The answer depends on the imports of other modules. The incremental
+    // generator records it for this module so that a replay can check it
+    // (`IncrementalShadow.recordCycle`); without it this does nothing.
+    genes.incremental.IncrementalShadow.recordCycle(module, test, answer);
+    return answer;
+  }
 
   function testCycles(test: String, seen: Set<String>) {
     seen.add(test);
@@ -551,11 +764,7 @@ class Module {
       case null:
         return false;
       case v:
-        for (requestPlan in v.runtimeProjection.runtimeRequests) {
-          final request = requestPlan.request;
-          if (request.external)
-            continue;
-          final dependency = request.path;
+        for (dependency in v.internalRuntimeRequests()) {
           if (seen.exists(dependency)) {
             if (dependency == module)
               return true;
@@ -688,11 +897,27 @@ class Module {
    * declarations to members present in emitted JS, while interfaces deliberately
    * remain complete because they erase at runtime. DependencyPlan independently
    * retains every type named by those surfaces without broadening classic JS.
+   *
+   * A record reads the typed body of its Haxe field only when a caller
+   * first reads `Field.expr`. A record made from a surface member or an
+   * overload signature reads it through `PublicMember.expr`, which also
+   * reads on first use (genes-gz0l). One body is still read at once: the
+   * constructor body, because its type and position give the record's
+   * `type` and `pos`.
    */
   public static function fieldsOf(cl: ClassType,
       ?publicSurface: PublicSurface, ?surfaceParams: Array<Type>,
       includeCompilerGenerated = false, ?retainedFields: Array<Field>) {
     final fields: Array<Field> = [];
+    // Reads the typed body of one field when a caller first asks for it
+    // (see `Field`), and counts the read for the generation report.
+    function readBody(field: ClassField): Void->Null<TypedExpr> {
+      return () -> {
+        genes.incremental.IncrementalShadow.recordBodyRead(cl.module);
+        genes.incremental.RequestMeasure.bodyRead(field);
+        return field.expr();
+      };
+    }
     final classDisableNativeAccessors = haxe.macro.Context.defined('genes.disable_native_accessors')
       || cl.meta.has(':genes.disableNativeAccessors');
     inline function extractTsType(meta: MetaAccess): Null<String> {
@@ -729,7 +954,7 @@ class Module {
           methodKind: null,
           type: member.type,
           meta: member.meta,
-          expr: member.expr,
+          readExpr: () -> member.expr,
           pos: member.pos,
           name: 'new',
           isStatic: false,
@@ -767,7 +992,7 @@ class Module {
         meta: member.meta,
         name: member.name,
         type: member.type,
-        expr: member.expr,
+        readExpr: () -> member.expr,
         pos: member.pos,
         isStatic: member.isStatic,
         ownership: member.ownership,
@@ -827,13 +1052,15 @@ class Module {
     switch cl.constructor {
       case null:
       case ctor:
+        if (genes.incremental.RequestMeasure.active)
+          genes.incremental.RequestMeasure.bodyRead(ctor.get());
         final e = ctor.get().expr();
         fields.push({
           kind: Constructor,
           methodKind: null,
           type: e.t,
           meta: null,
-          expr: e,
+          exprValue: e,
           pos: e.pos,
           name: 'new',
           isStatic: false,
@@ -871,7 +1098,7 @@ class Module {
         meta: field.meta,
         name: field.name,
         type: field.type,
-        expr: field.expr(),
+        readExpr: readBody(field),
         pos: field.pos,
         isStatic: false,
         ownership: Instance,
@@ -925,7 +1152,7 @@ class Module {
         meta: field.meta,
         name: field.name,
         type: field.type,
-        expr: field.expr(),
+        readExpr: readBody(field),
         pos: field.pos,
         isStatic: true,
         ownership: PublicSurface.ownershipFor(cl, field, true),
@@ -959,14 +1186,29 @@ class Module {
       case ImportedAlias(_, fallbackName, _, _, _, _): fallbackName;
       case ImportedStaticField(_, fallbackName, _): fallbackName;
     }
+    final recorded = genes.incremental.IncrementalShadow.recording();
+    final owner = module;
     final context: genes.Context = {
       expr: api.generateStatement,
       value: api.generateValue,
-      hasFeature: api.hasFeature,
-      addFeature: api.addFeature,
+      // With an active incremental generator, the feature questions and
+      // additions of emission are recorded for this module, so that a later
+      // request can replay its stored output (`IncrementalShadow`).
+      hasFeature: recorded ? feature -> {
+        final answer = api.hasFeature(feature);
+        genes.incremental.IncrementalShadow.recordFeature(owner, feature,
+          answer);
+        answer;
+      } : api.hasFeature,
+      addFeature: recorded ? feature -> {
+        genes.incremental.IncrementalShadow.recordAddition(owner, feature);
+        api.addFeature(feature);
+      } : api.addFeature,
       typeAccessor: typeAccessor
     }
     api.setTypeAccessor(type -> context.typeAccessor(type));
+    // Opt-in report of modules that still reach Haxe's own printer.
+    HaxePrinterUse.watch(context, module);
     return context;
   }
 }

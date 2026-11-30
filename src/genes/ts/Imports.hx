@@ -27,6 +27,21 @@ using haxe.macro.TypeTools;
  */
 class Imports {
   /**
+   * The metadata on each holder class that names the module whose typing
+   * made it (`ensureExternImportType`). `genes.incremental.HaxeDependencies`
+   * and `genes.incremental.ModuleRequest` read it.
+   */
+  public static inline final HOLDER_DEFINER_META = ':genes.importDefiner';
+
+  /**
+   * The dotted package of every holder class that `ensureExternImportType`
+   * (called by `importImpl`) defines.
+   * `genes.incremental.HaxeDependencies` counts only classes in this package
+   * as holders, so both sides read this one constant.
+   */
+  public static inline final HOLDER_PACKAGE = 'genes.ts.imports';
+
+  /**
    * Import a module's default export.
    *
    * Example:
@@ -431,7 +446,42 @@ class Imports {
     return parts;
   }
 
+  /**
+   * Returns the hidden extern holder class for one import of the module that
+   * Haxe is typing, and defines it on first use.
+   *
+   * A holder is an extern class in `HOLDER_PACKAGE` whose metadata
+   * (`@:jsRequire`, `@:genes.importAlias`) makes Genes print the import.
+   * Everything about a holder comes from two facts only: the import and the
+   * module whose typing makes it (the definer). Its name is a digest of
+   * both. Its position, which the import line of the source map names, is
+   * the start of the definer's file (line 1, column 0 in the source map), not
+   * the call site.
+   *
+   * Why the name includes the definer (genes-f8vc.14.43): when two modules
+   * share one holder, Haxe makes it while it types whichever module comes
+   * first, and a warm compilation server does not always type the modules
+   * in the order of a cold build. So every module makes its own holder, and
+   * no edit of one module can change the holder of another.
+   *
+   * Why the position is fixed (genes-f8vc.14.43, review round 2): one
+   * module can call `Imports` for the same import in two functions. Haxe
+   * types a function body when something first uses it, so which call Haxe
+   * types first depends on the rest of the program. A call-site position
+   * would then change with an edit of another module (`Main` calls `one()`
+   * instead of `two()`), and a warm server would keep the old one
+   * (`probe9f-holder-position-full` and the other `probe9f` rows).
+   *
+   * Two holders with the same import in one module share one import line
+   * (`Dependencies.pushAndGet` keeps the first in plan order), for example
+   * a module's own holder and one that an inline call of another module
+   * brings in. That line names the start of the first holder's definer
+   * file.
+   */
   private static function ensureExternImportType(spec: ImportTypeSpec): TypePath {
+    // The module that Haxe is typing, which makes this holder. Haxe gives
+    // the holder that module's file (`define_type` in `macroContext.ml`).
+    final definer = Context.getLocalModule();
     final key = (switch spec.kind {
       case Default: 'default';
       case Named: 'named';
@@ -446,10 +496,12 @@ class Imports {
       + '|'
       + (spec.native != null ? spec.native : '')
       + '|'
-      + (spec.importAttributeType != null ? spec.importAttributeType : '');
+      + (spec.importAttributeType != null ? spec.importAttributeType : '')
+      + '|'
+      + definer;
 
     final hash = Md5.encode(key).substr(0, 12);
-    final pack = ['genes', 'ts', 'imports'];
+    final pack = HOLDER_PACKAGE.split('.');
     final name = 'Import_${hash}';
     final fullName = pack.join('.') + '.' + name;
 
@@ -459,6 +511,7 @@ class Imports {
     } catch (_:Dynamic) {
       // Define it below.
     }
+    final pos = holderPosition(spec.pos);
 
     final meta: Metadata = [];
     // Drive Genes' import generation.
@@ -467,33 +520,43 @@ class Imports {
         meta.push({
           name: ':jsRequire',
           params: [macro $v{spec.module}, macro $v{'default'}],
-          pos: spec.pos
+          pos: pos
         });
       case Namespace:
         meta.push({
           name: ':jsRequire',
           params: [macro $v{spec.module}],
-          pos: spec.pos
+          pos: pos
         });
       case Named:
         meta.push({
           name: ':jsRequire',
           params: [macro $v{spec.module}, macro $v{spec.exportName}],
-          pos: spec.pos
+          pos: pos
         });
     }
 
     meta.push({
       name: ':genes.importAlias',
       params: [macro $v{spec.importAlias}],
-      pos: spec.pos
+      pos: pos
+    });
+
+    // Record the module that makes this holder, so
+    // `genes.incremental.HaxeDependencies` can count the holder's entry of
+    // Haxe's dependency list with that module (genes-f8vc.14.41). Example:
+    // `@:genes.importDefiner("app.ui.Card")`.
+    meta.push({
+      name: HOLDER_DEFINER_META,
+      params: [macro $v{definer}],
+      pos: pos
     });
 
     if (spec.native != null) {
       meta.push({
         name: ':native',
         params: [macro $v{spec.native}],
-        pos: spec.pos
+        pos: pos
       });
     }
 
@@ -501,14 +564,14 @@ class Imports {
       meta.push({
         name: ':genes.importAttributeType',
         params: [macro $v{spec.importAttributeType}],
-        pos: spec.pos
+        pos: pos
       });
     }
 
     final def: TypeDefinition = {
       pack: pack,
       name: name,
-      pos: spec.pos,
+      pos: pos,
       meta: meta,
       isExtern: true,
       kind: TDClass(null, [], false, false, false),
@@ -517,6 +580,35 @@ class Imports {
 
     Context.defineType(def);
     return {pack: pack, name: name, params: []};
+  }
+
+  /**
+   * Returns the position of a new holder: the start of the file of the class
+   * that Haxe is typing. Example: a call in `src/app/ui/Card.hx` gives
+   * `src/app/ui/Card.hx` at offset 0.
+   *
+   * That file is usually the definer's file, but not always. In a
+   * `@:genericBuild` macro the local class is the generic class, which can
+   * be in another file. For a class that a macro defined, the file is the
+   * one that the macro gave. In a build macro of an enum or a typedef there
+   * is no local class, and the file of `callPos` is used. In each case the
+   * position still does not depend on the order in which Haxe types the
+   * calls, except when two such macros make the same import in one definer
+   * from different files.
+   *
+   * Why not the call site: see `ensureExternImportType`. Why the local class
+   * and not `callPos`: a macro that returns an `Imports` call can give the
+   * call a position in the macro's own file, so two calls of one module
+   * could name two files. The local class belongs to the definer, and its
+   * position does not depend on which call Haxe types first. Without a
+   * local class (an init macro, whose definer is empty), the file of
+   * `callPos` is used.
+   */
+  static function holderPosition(callPos: Position): Position {
+    final local = Context.getLocalClass();
+    final file = Context.getPosInfos(local == null ? callPos : local.get().pos)
+      .file;
+    return Context.makePosition({file: file, min: 0, max: 0});
   }
   #end
 }

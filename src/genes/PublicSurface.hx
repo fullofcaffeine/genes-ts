@@ -1,6 +1,7 @@
 package genes;
 
 #if macro
+import genes.AfterTypingPasses.AfterTypingClass;
 import haxe.ds.ReadOnlyArray;
 import haxe.macro.Context;
 import haxe.macro.Expr.Position;
@@ -110,7 +111,30 @@ class PublicMember {
   public final type: Type;
   public final kind: FieldKind;
   public final meta: MetaAccess;
-  public final expr: Null<TypedExpr>;
+
+  /**
+   * The typed body of the member, or `null` when it has none.
+   *
+   * Genes reads it from Haxe the first time a caller asks, not when the
+   * surface is captured, and then keeps it. Example: a warm Caffeine request
+   * captures the surfaces of about 1,300 classes and reads none of their
+   * bodies; before genes-gz0l these copies took about 2 s of every request.
+   *
+   * Consumers: classic declarations (`DefinitionEmitter`) read it for the
+   * `@:ts.type` of a method argument, which is metadata on the argument
+   * variable of the body. The TypeScript profile reads no body of a
+   * captured surface: its consumers (`DependencyPlanBuilder`,
+   * `TsModuleEmitter.emitTsInterface`, `LibraryProfile`) read only types,
+   * metadata and names.
+   *
+   * Why the late read keeps warm output equal to cold output: the body is
+   * the one that Haxe holds when the caller asks, in a cold and in a warm
+   * request alike. The earlier eager read was not: it saw the body before
+   * Haxe's filters in a cold build, and the already filtered body of a class
+   * that a warm server kept.
+   */
+  public var expr(get, never): Null<TypedExpr>;
+
   public final pos: Position;
   public final doc: Null<String>;
   public final isStatic: Bool;
@@ -125,6 +149,12 @@ class PublicMember {
   final parameterValues: Array<TypeParameter>;
   final overloadValues: Array<PublicMember>;
 
+  /** The body, once it is read. */
+  var exprValue: Null<TypedExpr> = null;
+
+  /** Reads the body from Haxe; `null` after the first read. */
+  var readExpr: Null<Void->Null<TypedExpr>>;
+
   public var parameters(get, never): ReadOnlyArray<TypeParameter>;
   public var overloads(get, never): ReadOnlyArray<PublicMember>;
 
@@ -136,8 +166,21 @@ class PublicMember {
     return overloadValues;
   }
 
+  function get_expr(): Null<TypedExpr> {
+    final read = readExpr;
+    if (read != null) {
+      readExpr = null;
+      exprValue = read();
+    }
+    return exprValue;
+  }
+
+  /**
+   * Makes one member. `readExpr` returns the typed body; it runs at most
+   * once, on the first access of `expr`.
+   */
   public function new(name: String, type: Type, kind: FieldKind,
-      meta: MetaAccess, expr: Null<TypedExpr>, pos: Position,
+      meta: MetaAccess, readExpr: Void->Null<TypedExpr>, pos: Position,
       doc: Null<String>, isStatic: Bool, isConstructor: Bool, isFinal: Bool,
       isCompilerGenerated: Bool, ownership: PublicMemberOwnership,
       #if (haxe_ver >= 4.2) isAbstract: Bool, #end
@@ -146,7 +189,7 @@ class PublicMember {
     this.type = type;
     this.kind = kind;
     this.meta = meta;
-    this.expr = expr;
+    this.readExpr = readExpr;
     this.pos = pos;
     this.doc = doc;
     this.isStatic = isStatic;
@@ -161,33 +204,36 @@ class PublicMember {
     this.overloadValues = overloads.copy();
   }
 
+  /**
+   * Copies the declared facts of one field.
+   *
+   * The typed body is not copied here: `expr` reads it from `field` on first
+   * use (see `expr`). Overload signatures share the name of their field, so
+   * each one reads its own body in the same way.
+   */
   public static function capture(field: ClassField, isStatic: Bool,
       isConstructor = false, captureOverloads = true,
       ?ownership: PublicMemberOwnership): PublicMember {
-    final resolvedOwnership = ownership == null
-      ? (isStatic ? Static : Instance)
-      : ownership;
-    final capturedOverloads = captureOverloads
-      ? [
-          for (signature in field.overloads.get())
-            capture(signature, isStatic, isConstructor, false,
-              resolvedOwnership)
-        ]
-      : [];
+    final resolvedOwnership = ownership == null ? (isStatic ? Static : Instance) : ownership;
+    final capturedOverloads = captureOverloads ? [
+      for (signature in field.overloads.get())
+        capture(signature, isStatic, isConstructor, false, resolvedOwnership)
+    ] : [];
     return new PublicMember(field.name, field.type, field.kind, field.meta,
-      field.expr(), field.pos, field.doc, isStatic, isConstructor,
+      field.expr, field.pos, field.doc, isStatic, isConstructor,
       field.isFinal, field.meta.has(':compilerGenerated'), resolvedOwnership,
-      #if (haxe_ver >= 4.2) field.isAbstract, #end
-      field.params, capturedOverloads);
+      #if (haxe_ver >= 4.2) field.isAbstract, #end field.params,
+      capturedOverloads);
   }
 
   public function substitute(ownerParameters: Array<TypeParameter>,
       concreteTypes: Array<Type>): PublicMember {
+    // The copy shares this member's body: it reads it through `expr`, so
+    // the body is read at most once for all copies.
     return new PublicMember(name,
       type.applyTypeParameters(ownerParameters, concreteTypes), kind, meta,
-      expr, pos, doc, isStatic, isConstructor, isFinal,
-      isCompilerGenerated, ownership,
-      #if (haxe_ver >= 4.2) isAbstract, #end
+      () -> expr, pos, doc, isStatic, isConstructor, isFinal,
+      isCompilerGenerated, ownership, #if (haxe_ver >= 4.2) isAbstract, #end
       parameterValues, [
         for (signature in overloadValues)
           signature.substitute(ownerParameters, concreteTypes)
@@ -221,7 +267,8 @@ class PublicMember {
  * Compiler-generated support members remain classified facts so each emission
  * profile can include or suppress them without maintaining another collector.
  *
- * How: `install` registers one deterministic `onAfterTyping` pass. Captured
+ * How: `install` adds one deterministic capture to the `onAfterTyping` walk
+ * that `AfterTypingPasses` shares between the pre-DCE passes. Captured
  * arrays stay private and every concrete instantiation returns new values with
  * owner parameters substituted through `TypeTools.applyTypeParameters`.
  * TypeScript mode separately retains interface implementations for runtime.
@@ -282,9 +329,10 @@ class PublicSurface {
   }
 
   function new(kind: PublicSurfaceKind, base: BaseType,
-      instanceMembers: Array<PublicMember>, staticMembers: Array<PublicMember>,
-      constructor: Null<PublicMember>, superClass: Null<PublicTypeUse>,
-      interfaces: Array<PublicTypeUse>, aliasType: Null<Type>) {
+      instanceMembers: Array<PublicMember>,
+      staticMembers: Array<PublicMember>, constructor: Null<PublicMember>,
+      superClass: Null<PublicTypeUse>, interfaces: Array<PublicTypeUse>,
+      aliasType: Null<Type>) {
     this.kind = kind;
     this.module = base.module;
     this.name = base.name;
@@ -301,30 +349,39 @@ class PublicSurface {
 
   static inline function fullName(base: BaseType): String {
     final declaredPath = base.pack.concat([base.name]).join('.');
-    return (declaredPath == base.module)
-      ? declaredPath
-      : (base.module + '.' + base.name);
+    return (declaredPath == base.module) ? declaredPath : (base.module
+      + '.'
+      + base.name);
   }
 
-  static function captureClass(cl: ClassType): PublicSurface {
-    final constructor = switch cl.constructor {
-      case null:
-        null;
-      case ctor if (ctor.get().isPublic):
-        PublicMember.capture(ctor.get(), false, true, true, Instance);
-      case _:
-        null;
+  /**
+   * Captures the declared public members of one class.
+   *
+   * `afterTyping` is non-null only for the `onAfterTyping` capture. The field
+   * lists and bodies then come from the view that the other after-typing
+   * passes share. A later capture reads the class as it is at that time.
+   */
+  static function captureClass(cl: ClassType,
+      ?afterTyping: AfterTypingClass): PublicSurface {
+    final constructorField = afterTyping != null ? afterTyping.constructor() : switch cl.constructor {
+      case null: null;
+      case ctor: ctor.get();
     };
+    final constructor = constructorField != null
+      && constructorField.isPublic ? PublicMember.capture(constructorField,
+        false, true, true, Instance) : null;
+    final fields = afterTyping != null ? afterTyping.fields() : cl.fields.get();
+    final statics = afterTyping != null ? afterTyping.statics() : cl.statics.get();
     return new PublicSurface(cl.isInterface ? Interface : Class, cl, [
-      for (field in cl.fields.get())
+      for (field in fields)
         if (field.isPublic && !CompilerInternal.isField(field.meta))
-          PublicMember.capture(field, false, false, true,
-            ownershipFor(cl, field, false))
+          PublicMember.capture(field, false, false, true, ownershipFor(cl,
+            field, false))
     ], [
-      for (field in cl.statics.get())
+      for (field in statics)
         if (field.isPublic && !CompilerInternal.isField(field.meta))
-          PublicMember.capture(field, true, false, true,
-            ownershipFor(cl, field, true))
+          PublicMember.capture(field, true, false, true, ownershipFor(cl,
+            field, true))
     ], constructor, switch cl.superClass {
       case null: null;
       case parent: new PublicTypeUse(parent.t, parent.params);
@@ -392,19 +449,20 @@ class PublicSurface {
     };
   }
 
-  static function captureTypes(types: Array<ModuleType>): Void {
+  /** Captures one class for the `onAfterTyping` walk. */
+  static function captureAfterTyping(current: AfterTypingClass): Void {
+    surfaces.set(current.ownerKey, captureClass(current.type, current));
+  }
+
+  /** Captures the typedefs of the `onAfterTyping` declaration list. */
+  static function captureTypedefs(types: Array<ModuleType>): Void {
     for (type in types) {
-      final surface = switch type {
-        case TClassDecl(ref): captureClass(ref.get());
-        case TTypeDecl(ref): captureTypedef(ref.get());
-        default: null;
-      };
-      if (surface != null)
-        surfaces.set(fullName(switch type {
-          case TClassDecl(ref): ref.get();
-          case TTypeDecl(ref): ref.get();
-          default: throw 'unreachable';
-        }), surface);
+      switch type {
+        case TTypeDecl(ref):
+          final def = ref.get();
+          surfaces.set(fullName(def), captureTypedef(def));
+        default:
+      }
     }
   }
 
@@ -515,8 +573,11 @@ class PublicSurface {
   /** Installs pre-DCE capture for one compiler invocation. */
   public static function install(): Void {
     surfaces = new Map();
-    Context.onAfterTyping(types -> {
-      captureTypes(types);
+    // The class walk is shared with the other after-typing passes. The
+    // second function runs after every class has a surface.
+    AfterTypingPasses.add('publicSurface', captureAfterTyping, declarations -> {
+      final types = declarations.types;
+      captureTypedefs(types);
       LibraryProfile.retain(types);
       if (Context.defined('genes.ts')) {
         for (type in types) {
@@ -554,7 +615,8 @@ class PublicSurface {
   function validateConcreteTypes(concreteTypes: Array<Type>): Void {
     if (parameterValues.length != concreteTypes.length) {
       CompilerDiagnostic.fail('PublicSurface generic arity mismatch for $module.$name: '
-        + 'expected ${parameterValues.length}, received ${concreteTypes.length}',
+        +
+        'expected ${parameterValues.length}, received ${concreteTypes.length}',
         pos);
     }
   }
@@ -580,17 +642,17 @@ class PublicSurface {
   /** Returns the public constructor with owner generics substituted. */
   public function constructorFor(concreteTypes: Array<Type>): Null<PublicMember> {
     validateConcreteTypes(concreteTypes);
-    return constructorValue == null
-      ? null
-      : constructorValue.substitute(parameterValues, concreteTypes);
+    return
+      constructorValue == null ? null : constructorValue.substitute(parameterValues,
+        concreteTypes);
   }
 
   /** Returns the applied superclass with owner generics substituted. */
   public function superClassFor(concreteTypes: Array<Type>): Null<PublicTypeUse> {
     validateConcreteTypes(concreteTypes);
-    return superClassValue == null
-      ? null
-      : superClassValue.substitute(parameterValues, concreteTypes);
+    return
+      superClassValue == null ? null : superClassValue.substitute(parameterValues,
+        concreteTypes);
   }
 
   /** Returns applied interfaces with owner generics substituted. */
@@ -606,8 +668,9 @@ class PublicSurface {
   public function aliasTypeFor(concreteTypes: Array<Type>): Type {
     validateConcreteTypes(concreteTypes);
     if (aliasTypeValue == null) {
-      return CompilerDiagnostic.fail(
-        'PublicSurface $module.$name is not a typedef', pos);
+      return
+        CompilerDiagnostic.fail('PublicSurface $module.$name is not a typedef',
+          pos);
     }
     return aliasTypeValue.applyTypeParameters(parameterValues, concreteTypes);
   }

@@ -41,6 +41,63 @@ private typedef JsxIntrinsicContract = {
   var pos: Position;
 }
 
+/** One provider typedef and the schema already validated for it. */
+private typedef JsxDeclaredSchema = {
+  final module: String;
+  final name: String;
+  final optionalValuesAllowUndefined: Bool;
+  final schema: JsxPropSchema;
+}
+
+/**
+ * Keeps validated provider property schemas for one output generation.
+ *
+ * Why: every module that contains HXX creates its own `JsxTypeChecker`, and
+ * each checker loads every intrinsic provider. The default provider declares
+ * 20 distinct property typedefs. An application with 88 HXX modules built and
+ * safety-checked those same 20 typedefs 88 times, which was 9% of a measured
+ * web compile.
+ *
+ * What: this catalog remembers the schema of a provider typedef, so the next
+ * checker in the same generation can take it instead of building it again.
+ * It holds no tag name, no attribute prefix, and no provider policy. Each
+ * checker still reads those from the provider class, so a provider edit that
+ * a later plan build can see is still seen.
+ *
+ * How: `Generator` creates one catalog for one `generate` call and gives it
+ * to its modules through `ModuleContext`. Nothing is static, so a warm
+ * compiler server starts every request with an empty catalog. A caller that
+ * builds a `Module` without a catalog gets a checker that shares nothing
+ * across modules. `JsxTypeChecker.intrinsicSchema` states which typedefs may
+ * enter the catalog and why their schema cannot become stale.
+ */
+class JsxProviderSchemaCatalog {
+  final declared: Array<JsxDeclaredSchema> = [];
+
+  public function new() {}
+
+  @:allow(genes.JsxTypeChecker)
+  function find(owner: DefType,
+      optionalValuesAllowUndefined: Bool): Null<JsxPropSchema> {
+    for (known in declared)
+      if (known.module == owner.module && known.name == owner.name
+        && known.optionalValuesAllowUndefined == optionalValuesAllowUndefined)
+        return known.schema;
+    return null;
+  }
+
+  @:allow(genes.JsxTypeChecker)
+  function remember(owner: DefType, optionalValuesAllowUndefined: Bool,
+      schema: JsxPropSchema): Void {
+    declared.push({
+      module: owner.module,
+      name: owner.name,
+      optionalValuesAllowUndefined: optionalValuesAllowUndefined,
+      schema: schema
+    });
+  }
+}
+
 private typedef JsxComponentContract = {
   var schema: JsxPropSchema;
   var bindings: Map<String, Type>;
@@ -53,7 +110,15 @@ private typedef JsxStringMetadata = {
 }
 
 private typedef JsxUnsafeVisit = {
-  var owner: Ref<DefType>;
+  /** The typedef on the search path. */
+  var reference: Ref<DefType>;
+
+  /**
+   * The declaration of `reference`, read on the first comparison that needs
+   * its module and name (see `JsxTypeChecker.visitedTypedef`).
+   */
+  var declaration: Null<DefType>;
+
   var arguments: Array<String>;
 }
 
@@ -142,8 +207,29 @@ class JsxTypeChecker {
 
   final intrinsics: Map<String, JsxIntrinsicContract> = [];
 
-  public function new() {
+  /**
+   * Schemas that earlier checkers of this generation already validated, or
+   * `null` when the caller did not supply a catalog.
+   */
+  final generationSchemas: Null<JsxProviderSchemaCatalog>;
+
+  /**
+   * Loads and validates every intrinsic provider for one plan build.
+   *
+   * `generationSchemas` is optional. With it, a provider typedef that an
+   * earlier checker of the same generation validated is not built again; see
+   * `intrinsicSchema`. Without it, this checker builds every schema itself,
+   * which is the behavior before the catalog existed.
+   */
+  public function new(?generationSchemas: JsxProviderSchemaCatalog) {
+    this.generationSchemas = generationSchemas;
+    #if genes.compile_stage_profile
+    final endProvidersTimer = genes.util.Timer.timer('genes.jsx.providers');
+    #end
     loadIntrinsicProviders();
+    #if genes.compile_stage_profile
+    endProvidersTimer();
+    #end
   }
 
   public function validate(intent: JsxIntent): JsxValidationResult {
@@ -522,7 +608,7 @@ class JsxTypeChecker {
         parameters[index];
       case [{params: [{expr: EConst(CString(path, _))}]}]
         if (StringTools.trim(path).length > 0):
-        Context.getType(path);
+        TypedModuleInventory.typeByPath(path);
       default:
         fail('GTS-HXX-SCHEMA-006',
           '@:genes.jsxComponentProps expects one generic-parameter index ' +
@@ -918,7 +1004,7 @@ class JsxTypeChecker {
   }
 
   function loadIntrinsicProvider(path: String): Void {
-    final type = resolveAliases(Context.getType(path));
+    final type = resolveAliases(TypedModuleInventory.typeByPath(path));
     final classType = switch type {
       case TInst(classRef, _): classRef.get();
       default:
@@ -973,6 +1059,7 @@ class JsxTypeChecker {
         localPrefixes.push(contract);
       }
     }
+    final declaredSchemas: Array<JsxDeclaredSchema> = [];
     for (entry in pending) {
       if (intrinsics.exists(entry.name))
         fail('GTS-HXX-SCHEMA-004',
@@ -981,12 +1068,117 @@ class JsxTypeChecker {
           entry.pos);
       intrinsics.set(entry.name, {
         name: entry.name,
-        schema: propSchema(entry.type, entry.pos,
-          'intrinsic `${entry.name}` properties', optionalValuesAllowUndefined),
+        schema: intrinsicSchema(entry.name, entry.type, entry.pos,
+          optionalValuesAllowUndefined, declaredSchemas),
         prefixes: localPrefixes,
         pos: entry.pos
       });
     }
+  }
+
+  /**
+   * Returns one tag's property schema, built once per declared typedef.
+   *
+   * Why: a provider normally gives many tags the same property typedef. The
+   * default provider declares 129 tags with 20 distinct types; 90 tags are
+   * plain `HtmlProps`. Building and safety-checking that same typedef once
+   * for every tag was the largest measured cost of a module that contains
+   * HXX, and every such module pays it again.
+   *
+   * What: tags whose static field has the same typedef with no type
+   * arguments share one validated `JsxPropSchema`. Every other declared
+   * type, such as an inline structure, a class, or a typedef with type
+   * arguments, takes the unshared path. The share has two lifetimes:
+   *
+   * - `declared` lives for one `loadIntrinsicProvider` call and serves the
+   *   tags of that provider.
+   * - `generationSchemas` lives for one output generation and serves later
+   *   checkers, which belong to other modules or to a rebuilt plan.
+   *
+   * How, within one load: that loop reads compiler types and never unifies,
+   * so a second build of the same typedef inside it could only repeat the
+   * first result or the first diagnostic. The first tag that names a typedef
+   * still validates all of it, so an unused weak declaration is rejected as
+   * before. The typedef's Haxe module and declared name are its identity
+   * here; Haxe permits one such declaration per compilation and keeps a
+   * typedef's name under `@:native`, unlike a class.
+   *
+   * How, across checkers: between two plan builds, HXX validation can unify
+   * types, and a rebuilt plan must see the provider as it is then. Three
+   * rules keep a schema from the catalog equal to a new build:
+   *
+   * 1. Only the schema crosses. The provider class, its tag names, its
+   *    prefixes, and its `@:genes.jsxOptionalValuesAllowUndefined` policy
+   *    are read again by every checker. A renamed or removed tag is
+   *    therefore seen by the next plan build.
+   * 2. Only a closed schema crosses. A schema is closed when no field type
+   *    contains an unresolved inference variable, which is the one part of
+   *    a Haxe type that later unification can change. `isClosedSchema`
+   *    makes that check with the strict safety walk. A typedef that fails
+   *    it is built and safety-checked again by every checker, so a type
+   *    that turns weak between two builds is still rejected.
+   * 3. The policy that rewrites optional field types is part of the
+   *    identity, because two providers may name one typedef under different
+   *    policies.
+   *
+   * Limit: the catalog assumes that the fields and field metadata of a
+   * typedef do not change inside one `generate` call. Haxe has finished
+   * typing by then, and Genes adds only `:keep` and `:genes.generate`
+   * during generation, which a schema does not read.
+   *
+   * A schema is not mutated after `propSchema` returns, and the catalog
+   * dies with the generation, so nothing reaches a later compiler request.
+   */
+  function intrinsicSchema(name: String, type: Type, pos: Position,
+      optionalValuesAllowUndefined: Bool,
+      declared: Array<JsxDeclaredSchema>): JsxPropSchema {
+    final label = 'intrinsic `$name` properties';
+    final owner = switch type {
+      case TType(typeRef, []): typeRef.get();
+      default: null;
+    };
+    if (owner == null)
+      return propSchema(type, pos, label, optionalValuesAllowUndefined);
+    for (known in declared)
+      if (known.module == owner.module && known.name == owner.name)
+        return known.schema;
+    final catalog = generationSchemas;
+    var schema = catalog == null ? null : catalog.find(owner,
+      optionalValuesAllowUndefined);
+    if (schema == null) {
+      schema = propSchema(type, pos, label, optionalValuesAllowUndefined);
+      if (catalog != null && isClosedSchema(schema))
+        catalog.remember(owner, optionalValuesAllowUndefined, schema);
+    }
+    declared.push({
+      module: owner.module,
+      name: owner.name,
+      optionalValuesAllowUndefined: optionalValuesAllowUndefined,
+      schema: schema
+    });
+    return schema;
+  }
+
+  /**
+   * Reports whether later type inference can no longer change a schema.
+   *
+   * Why: `propSchema` accepts a field whose type still holds an unresolved
+   * inference variable, because HXX validation binds it at the first use.
+   * That binding happens after the schema was built. A schema with such a
+   * field is a snapshot that a later build could contradict, so it must not
+   * be given to another checker.
+   *
+   * How: `isUnsafe` in its strict form differs from the schema form in one
+   * way only: it also reports an unresolved inference variable. The schema
+   * form has already accepted every field, so a strict report here means
+   * exactly "this field can still change". Both stored types are checked
+   * because an optional field keeps its declared and its present type.
+   */
+  static function isClosedSchema(schema: JsxPropSchema): Bool {
+    for (field in schema.fields)
+      if (isUnsafe(field.type) || isUnsafe(field.presentType))
+        return false;
+    return true;
   }
 
   static function childExpression(child: JsxChildIntent): TypedExpr {
@@ -1837,9 +2029,18 @@ class JsxTypeChecker {
    * Recursive typedefs are legal closed contracts. While a typedef is already
    * being inspected, seeing that same typedef with the same type arguments
    * means the walk has returned to a shape it is currently checking; it does
-   * not mean the type is unresolved. The active stack uses Haxe's typed typedef
-   * reference plus readable argument spellings only as a recursion guard. It
-   * never decides assignability or generated names.
+   * not mean the type is unresolved. The active stack uses the module and
+   * name of each typedef plus readable argument spellings only as a recursion
+   * guard. It never decides assignability or generated names.
+   *
+   * Cost: this runs for every nested type of every checked HXX value, so it
+   * avoids `ref.get()`, which copies a complete declaration, where the answer
+   * does not need it. A typedef is read at most once, and only when an entry
+   * of the search path has the same argument spellings; before, it was read
+   * twice for each entry. A class type without type arguments is safe whether or
+   * not it is a type parameter, so it is not read. An abstract is unsafe by
+   * its path alone (`Any`, `genes.ts.Unknown`), which its reference text
+   * gives exactly.
    */
   static function isUnsafe(type: Type, depth = 0,
       visiting: Null<Array<JsxUnsafeVisit>> = null,
@@ -1854,15 +2055,21 @@ class JsxTypeChecker {
           for (parameter in parameters)
             TypeTools.toString(parameter)
         ];
+        final current: JsxUnsafeVisit = {
+          reference: typeRef,
+          declaration: null,
+          arguments: arguments
+        };
         var recursive = false;
         for (visit in active)
-          if (sameTypedefOwner(visit.owner, typeRef)
-            && sameStrings(visit.arguments, arguments)) {
+          if (sameStrings(visit.arguments, arguments)
+            && sameTypedefOwner(visitedTypedef(visit),
+              visitedTypedef(current))) {
             recursive = true;
             break;
           }
         if (recursive) false; else {
-          active.push({owner: typeRef, arguments: arguments});
+          active.push(current);
           final unsafe = isUnsafe(Context.follow(type), nextDepth, active,
             allowInferenceVariables);
           active.pop();
@@ -1873,13 +2080,17 @@ class JsxTypeChecker {
       case TMono(reference):
         isUnsafeMonomorph(reference, nextDepth, active,
           allowInferenceVariables);
+      case TInst(_, []):
+        // Safe in both cases below: a type parameter is checked, and any
+        // other class type has no child type without type arguments.
+        false;
       case TInst(classRef, _) if (classRef.get().kind.match(KTypeParameter(_))):
         // A named type parameter is a checked symbolic contract, not an
         // unresolved monomorph. Assignability binds or validates it later.
         false;
       case TDynamic(_): true;
       case TAbstract(abstractRef, _):
-        if (isUnsafeAbstract(abstractRef.get())) true; else
+        if (isUnsafeAbstract(abstractRef.toString())) true; else
           hasUnsafeChild(type, nextDepth, active, allowInferenceVariables);
       default:
         hasUnsafeChild(type, nextDepth, active, allowInferenceVariables);
@@ -1893,11 +2104,17 @@ class JsxTypeChecker {
     return isUnsafe(type, 0, null, true);
   }
 
-  static function isUnsafeAbstract(type: AbstractType): Bool {
-    final coreAny = type.pack.length == 0 && type.name == 'Any';
-    final genesUnknown = type.pack.join('.') == 'genes.ts'
-      && type.name == 'Unknown';
-    return coreAny || genesUnknown;
+  /**
+   * Returns whether an abstract is the core `Any` or `genes.ts.Unknown`.
+   *
+   * `path` is the text of the abstract reference: its `pack` and `name`
+   * joined with dots. That text is exact for an abstract
+   * (`tests.referencetext.ReferenceTextProbe`), and neither part contains a
+   * dot, so `Any` means an empty package and `genes.ts.Unknown` means the
+   * package `genes.ts`.
+   */
+  static function isUnsafeAbstract(path: String): Bool {
+    return path == 'Any' || path == 'genes.ts.Unknown';
   }
 
   static function hasUnsafeChild(type: Type, depth: Int,
@@ -1926,12 +2143,21 @@ class JsxTypeChecker {
     return true;
   }
 
-  static function sameTypedefOwner(left: Ref<DefType>,
-      right: Ref<DefType>): Bool {
-    final leftType = left.get();
-    final rightType = right.get();
-    return leftType.module == rightType.module
-      && leftType.name == rightType.name;
+  /**
+   * Returns the declaration of a typedef on the search path of `isUnsafe`,
+   * and keeps it in the entry, so each typedef is copied at most once.
+   */
+  static function visitedTypedef(visit: JsxUnsafeVisit): DefType {
+    final known = visit.declaration;
+    if (known != null)
+      return known;
+    final declaration = visit.reference.get();
+    visit.declaration = declaration;
+    return declaration;
+  }
+
+  static function sameTypedefOwner(left: DefType, right: DefType): Bool {
+    return left.module == right.module && left.name == right.name;
   }
 
   static function typeParameterKey(type: ClassType): String {

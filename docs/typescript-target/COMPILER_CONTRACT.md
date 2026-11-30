@@ -300,6 +300,13 @@ Enable the target:
   destination without adding a second `-js` target. Use `.ts`/`.tsx` with
   `genes.ts`, or `.js`/`.jsx`/`.mjs` in classic mode; suffixes are lowercase
   and case-sensitive.
+- `-D genes.output_descriptor=<file>` — the same selection, read from a file.
+  The file has two lines: `genes.output-descriptor-v1` and the base64 UTF-8
+  output path. A compiler-server host writes a new path into the same file
+  for each request, so the define value stays the same and Haxe 4.3.7 keeps
+  one server cache (it selects the cache by all define values). Do not set
+  it together with `genes.output`; that, or a file that cannot be read,
+  fails with `GENES-OUTPUT-TARGET-005`.
 
 Import mode:
 - `-D genes.ts.no_extension` — emit extensionless import specifiers (bundler-first). Default is `.js` specifiers.
@@ -322,6 +329,21 @@ JSX/TSX:
 - `-D genes.react.jsx_runtime_module=<module>` — select the React-compatible
   namespace used by `.ts`, dynamic TSX tags, and classic JS JSX lowering
   (default `react`). `none` makes those capabilities fail before output.
+
+- `-D genes.react_refresh_modules` — split each React module that has a
+  `@:genes.reactComponent` function and another runtime declaration into
+  `X.tsx` (the components, and `export type` of each exported typedef,
+  class, interface and enum)
+  and `X.fields.tsx` (everything else). `X.tsx` has no other runtime export,
+  so React Fast Refresh (for example Vite with `@vitejs/plugin-react`) can
+  hot-update an edit of a component and an edit of a non-component
+  declaration, and keep React state. Generated importers take components from
+  `X` and every other value from `X.fields`, after an import of `X`;
+  `Genes.dynamicImport` loads both files. Hand-written code that imports a
+  non-component value from `X` must do the same. TypeScript profile only;
+  classic output fails with `GENES-REACT-REFRESH-001`. See
+  `genes.ReactRefreshModulePlan` and `tests/react-refresh-modules/README.md`
+  for the rules and limits.
 
 Async/await sugar:
 - `@:async` + `await(...)` are available via `genes.js.Async` (see `ASYNC_AWAIT.md`).

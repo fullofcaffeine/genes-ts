@@ -153,6 +153,10 @@ try {
   assert.match(verified.sha256, /^[0-9a-f]{64}$/);
   assert(verified.paths.includes("src/genes/Generator.hx"));
   assert(
+    verified.paths.includes("LICENSE"),
+    "the packaged compiler must contain the root LICENSE file"
+  );
+  assert(
     verified.paths.includes("src/haxe/io/Bytes.js.hx"),
     "the packaged compiler must contain its reviewed JavaScript stdlib overlay"
   );
@@ -172,6 +176,7 @@ try {
 
   const entries = unzipSync(new Uint8Array(readFileSync(firstPath)));
   for (const requiredPath of [
+    "LICENSE",
     "src/haxe/io/Bytes.js.hx",
     "src/UnicodeString.js.hx",
     "config/stdlib-overrides.json",
@@ -183,6 +188,11 @@ try {
       `the generated ZIP is missing ${requiredPath}`
     );
   }
+  assert.deepEqual(
+    Buffer.from(entries["LICENSE"]),
+    readFileSync(path.join(repoRoot, "LICENSE")),
+    "the packaged LICENSE must match the repository root LICENSE bytes"
+  );
   const haxelib = JSON.parse(
     Buffer.from(entries["haxelib.json"]).toString("utf8")
   ) as { version: string; releasenote: string };
@@ -265,6 +275,11 @@ try {
   const installedPackage = path.join(
     consumerRoot,
     ".haxelib/genes-ts/9,8,7"
+  );
+  assert.deepEqual(
+    readFileSync(path.join(installedPackage, "LICENSE")),
+    Buffer.from(entries["LICENSE"]),
+    "the isolated Haxelib repository must contain the exact packaged LICENSE"
   );
   assert.deepEqual(
     readFileSync(path.join(installedPackage, "src/haxe/io/Bytes.js.hx")),
