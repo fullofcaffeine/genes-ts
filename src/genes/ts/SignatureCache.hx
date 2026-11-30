@@ -873,6 +873,108 @@ class SignatureCache {
     final init = current.type.init;
     if (keepBodyHolders && init != null)
       eachLocal(init, (variable, _) -> captureBodyHolders(variable));
+    if (keepBodyHolders)
+      captureClassImportAliases(current);
+  }
+
+  /**
+   * Captures typedef references belonging to `current.type.module` before
+   * dead-code elimination removes inline helpers (genes-cil5). Stored inside
+   * the class's `KeptBuckets` bucket so kept classes pay zero capture cost on
+   * warm requests.
+   */
+  static function captureClassImportAliases(current: AfterTypingClass): Void {
+    final cls = current.type;
+    final module = cls.module;
+    final emitted = new Map<String, Bool>();
+    function record(key: String, ref: Ref<DefType>): Void {
+      if (!emitted.exists(key)) {
+        emitted.set(key, true);
+        put(ModuleImportAlias(module, key, ref));
+      }
+    }
+    function visitType(type: Null<Type>): Void {
+      genes.TypedModuleInventory.collectTypeImportAliases(module, type, record);
+    }
+    function visitExpr(expr: Null<TypedExpr>): Void {
+      if (expr == null)
+        return;
+      visitType(expr.t);
+      switch expr.expr {
+        case TVar(v, _):
+          visitType(v.t);
+        case TFunction(fn):
+          visitType(fn.t);
+          for (arg in fn.args)
+            visitType(arg.v.t);
+        case TFor(v, _, _):
+          visitType(v.t);
+        case TTry(_, catches):
+          for (catchClause in catches)
+            visitType(catchClause.v.t);
+        default:
+      }
+      haxe.macro.TypedExprTools.iter(expr, visitExpr);
+    }
+    final parent = cls.superClass;
+    if (parent != null)
+      for (param in parent.params)
+        visitType(param);
+    for (item in cls.interfaces)
+      for (param in item.params)
+        visitType(param);
+    final ctor = current.constructor();
+    if (ctor != null) {
+      visitType(ctor.type);
+      if (ctor.kind.match(FMethod(MethInline)))
+        visitExpr(current.body(ctor, false));
+    }
+    for (f in current.fields()) {
+      visitType(f.type);
+      if (f.kind.match(FMethod(MethInline)))
+        visitExpr(current.body(f, false));
+    }
+    for (f in current.statics()) {
+      visitType(f.type);
+      if (f.kind.match(FMethod(MethInline)))
+        visitExpr(current.body(f, true));
+    }
+    if (cls.init != null)
+      visitExpr(cls.init);
+  }
+
+  /**
+   * Returns pre-DCE typedef references owned by `module` captured from its
+   * classes under `-D genes.dev_incremental` (genes-cil5), or `null` when
+   * none were recorded.
+   */
+  public static function moduleImportAliases(module: String): Null<Map<String,
+    Ref<DefType>>> {
+    final result = facts.moduleImportAliases.get(module);
+    final check = comparison;
+    if (check != null) {
+      function sortedEntriesText(map: Null<Map<String,
+        Ref<DefType>>>): Null<String> {
+        if (map == null)
+          return null;
+        final keys = [for (k in map.keys()) k];
+        if (keys.length == 0)
+          return null;
+        keys.sort((left, right) -> left < right ? -1 : left > right ? 1 : 0);
+        return [
+          for (key in keys) {
+            final ref = map.get(key);
+            final target = ref != null ? haxe.macro.TypeTools.toString(ref.get()
+              .type) : 'none';
+            '$key=$target';
+          }
+        ].join(',');
+      }
+      check.texts('moduleImportAliases', module,
+        sortedEntriesText(check.kept.moduleImportAliases.get(module)),
+        sortedEntriesText(result));
+    }
+    return result;
   }
 
   static function captureEnumAbstract(reference: Ref<AbstractType>): Void {

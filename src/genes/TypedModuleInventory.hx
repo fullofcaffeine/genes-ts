@@ -298,24 +298,12 @@ class TypedModuleInventory {
    *
    * How: the first query for a module reads the declared types of each of
    * its declarations (fields, statics, constructor, super class and
-   * interface arguments, enum constructors, typedef and abstract types), and
-   * keeps each typedef that belongs to `module` but is not in its
-   * declaration list. Lazy types are not forced. The fields are read as
-   * dead-code elimination left them.
-   *
-   * An alias that only a body of its own module names is not this miss: in
-   * the review of genes-ts #261 such a walk stayed on the recorded path.
-   *
-   * Limit (genes-cil5): an alias that reaches another module while no
-   * declaration of its own module that survives dead-code elimination names
-   * it is not found. Example: `inc.AliasInline` imports `inc.AliasShape as
-   * InlinePt` and only its `static inline function make(): InlinePt` names
-   * it; after `inc.AliasUser` inlines `make()`, dead-code elimination
-   * removes `make` but keeps the class for another field, and the inferred
-   * return type of a function of `inc.AliasUser` still names `InlinePt`.
-   * The answer is then `null`, so the stored walk leaves the recorded path
-   * in every request while that use stays (the tree still equals cold, but
-   * no module is replayed).
+   * interface arguments, enum constructors, typedef and abstract types),
+   * merges any pre-DCE class references recorded by
+   * `genes.ts.SignatureCache.moduleImportAliases` (so aliases named only by
+   * DCE-removed inline helpers survive, genes-cil5), and keeps each typedef
+   * that belongs to `module` but is not in its declaration list. Lazy types
+   * are not forced.
    */
   public static function importAlias(module: String,
       key: String): Null<Ref<DefType>> {
@@ -333,28 +321,25 @@ class TypedModuleInventory {
   }
 
   /**
-   * Finds the import aliases of one module, as `importAlias` describes.
-   * `indexed` holds the module's declarations from the inventory.
+   * Walks one `Type` up to `ALIAS_SEARCH_DEPTH` and invokes `onFound(key, ref)`
+   * for each `TType(ref, _)` owned by `module`. Shared by `findImportAliases`
+   * (post-DCE) and `genes.ts.SignatureCache` (pre-DCE, genes-cil5).
+   *
+   * Two modules that import a type under the same alias name (`import X as A`)
+   * produce distinct `DefType` values with the same `ref.toString()` and
+   * different `def.module`, so this walk checks `def.module == module` directly
+   * rather than deduplicating by `ref.toString()`.
    */
-  static function findImportAliases(module: String,
-      indexed: Array<Type>): Map<String, Ref<DefType>> {
-    final found = new Map<String, Ref<DefType>>();
-    final declared = new Map<String, Bool>();
-    for (candidate in indexed) {
-      final declaration = moduleTypeOf(candidate);
-      if (declaration != null)
-        declared.set(DependencyPlan.moduleTypeKey(declaration), true);
-    }
-    function visit(type: Null<Type>, depth: Int): Void {
-      if (type == null || depth > ALIAS_SEARCH_DEPTH)
+  public static function collectTypeImportAliases(module: String,
+      type: Null<Type>, onFound: (String, Ref<DefType>) -> Void): Void {
+    function visit(current: Null<Type>, depth: Int): Void {
+      if (current == null || depth > ALIAS_SEARCH_DEPTH)
         return;
-      switch type {
+      switch current {
         case TType(ref, params):
-          if (ref.get().module == module) {
-            final key = DependencyPlan.moduleTypeKey(TTypeDecl(ref));
-            if (!declared.exists(key) && !found.exists(key))
-              found.set(key, ref);
-          }
+          final def = ref.get();
+          if (def.module == module)
+            onFound(DependencyPlan.moduleTypeKeyOf(TTypeDecl(ref), def), ref);
           for (param in params)
             visit(param, depth + 1);
         case TInst(_, params) | TEnum(_, params) | TAbstract(_, params):
@@ -380,6 +365,33 @@ class TypedModuleInventory {
         case TLazy(_):
       }
     }
+    visit(type, 0);
+  }
+
+  /**
+   * Finds the import aliases of one module, as `importAlias` describes.
+   * `indexed` holds the module's declarations from the inventory.
+   */
+  static function findImportAliases(module: String,
+      indexed: Array<Type>): Map<String, Ref<DefType>> {
+    final found = new Map<String, Ref<DefType>>();
+    final declared = new Map<String, Bool>();
+    for (candidate in indexed) {
+      final declaration = moduleTypeOf(candidate);
+      if (declaration != null)
+        declared.set(DependencyPlan.moduleTypeKey(declaration), true);
+    }
+    #if macro
+    final preDce = genes.ts.SignatureCache.moduleImportAliases(module);
+    if (preDce != null)
+      for (key => ref in preDce)
+        if (!declared.exists(key) && !found.exists(key))
+          found.set(key, ref);
+    #end
+    function record(key: String, ref: Ref<DefType>): Void {
+      if (!declared.exists(key) && !found.exists(key))
+        found.set(key, ref);
+    }
     for (candidate in indexed)
       switch candidate {
         case TInst(ref, _):
@@ -387,24 +399,24 @@ class TypedModuleInventory {
           final parent = cls.superClass;
           if (parent != null)
             for (param in parent.params)
-              visit(param, 0);
+              collectTypeImportAliases(module, param, record);
           for (item in cls.interfaces)
             for (param in item.params)
-              visit(param, 0);
+              collectTypeImportAliases(module, param, record);
           final constructor = cls.constructor;
           if (constructor != null)
-            visit(constructor.get().type, 0);
+            collectTypeImportAliases(module, constructor.get().type, record);
           for (field in cls.fields.get())
-            visit(field.type, 0);
+            collectTypeImportAliases(module, field.type, record);
           for (field in cls.statics.get())
-            visit(field.type, 0);
+            collectTypeImportAliases(module, field.type, record);
         case TEnum(ref, _):
           for (construct in ref.get().constructs)
-            visit(construct.type, 0);
+            collectTypeImportAliases(module, construct.type, record);
         case TType(ref, _):
-          visit(ref.get().type, 0);
+          collectTypeImportAliases(module, ref.get().type, record);
         case TAbstract(ref, _):
-          visit(ref.get().type, 0);
+          collectTypeImportAliases(module, ref.get().type, record);
         default:
       }
     return found;
