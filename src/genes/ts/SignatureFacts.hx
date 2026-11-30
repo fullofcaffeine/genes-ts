@@ -76,6 +76,14 @@ enum SignatureFact {
    * (genes-f8vc.9.27).
    */
   LocalDeclaredType(owner: String, id: Int, type: Type);
+
+  /**
+   * A typedef reference whose `module` equals `module`, captured before
+   * dead-code elimination while inline helpers still exist (genes-cil5).
+   * `TypedModuleInventory.findImportAliases` filters out declared typedefs of
+   * `module`, leaving only Haxe's synthetic import-alias typedefs.
+   */
+  ModuleImportAlias(module: String, key: String, alias: Ref<DefType>);
 }
 
 /** One kept body holder of `SignatureFacts`: the class that holds it, and the value. */
@@ -114,6 +122,8 @@ class SignatureFacts {
   public final localTypeParameters: Map<Int,
     BodyHolder<Array<TypeParameter>>> = new Map();
   public final localDeclaredTypes: Map<Int, BodyHolder<Type>> = new Map();
+  public final moduleImportAliases: Map<String, Map<String,
+    Ref<DefType>>> = new Map();
 
   public function new() {}
 
@@ -144,6 +154,14 @@ class SignatureFacts {
         localTypeParameters.set(id, {owner: owner, value: params});
       case LocalDeclaredType(owner, id, type):
         localDeclaredTypes.set(id, {owner: owner, value: type});
+      case ModuleImportAlias(module, key, alias):
+        var map = moduleImportAliases.get(module);
+        if (map == null) {
+          map = new Map();
+          moduleImportAliases.set(module, map);
+        }
+        if (!map.exists(key))
+          map.set(key, alias);
     }
   }
 }

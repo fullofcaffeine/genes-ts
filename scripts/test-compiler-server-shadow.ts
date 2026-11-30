@@ -2127,37 +2127,59 @@ const edits: ReadonlyArray<Edit> = [
     walk: "on-path"
   },
   {
-    // The known miss (genes-cil5): only the inline helper
-    // `inc.AliasInline.make` names the alias `InlinePt`. Haxe inlines the
-    // call and dead-code elimination removes `make` but keeps the class for
-    // `label`, so no surviving declaration of `inc.AliasInline` names the
-    // alias, while the inferred return type of `inc.AliasUser.made` still
-    // does.
+    // genes-cil5: only the inline helpers `inc.AliasInline.make` (signature)
+    // and `inc.AliasInline.bodyOnly` (body only) name `InlinePt` and
+    // `InlineBodyPt`. Haxe inlines the calls and dead-code elimination removes
+    // both helpers while keeping the class for `label`. `SignatureCache`
+    // captures pre-DCE import aliases inside its `KeptBuckets` bucket so the
+    // stored walk stays on-path and replays clean modules.
     id: "ALIAS an inlined helper is the only declaration that names an alias",
     apply: () => {
       edit("inc/AliasUser.hx", "class AliasUser {",
-        "class AliasUser {\n  static function made()\n    return AliasInline.make();\n");
+        "class AliasUser {\n  static function made()\n    return AliasInline.make();\n  static function fromBody(): Int\n    return AliasInline.bodyOnly();\n");
       edit("inc/AliasUser.hx", "/*ALIAS_INLINE_USE*/",
-        "if (made().id < 0)\n      return AliasInline.label(); /*ALIAS_INLINE_USE*/");
+        "if (made().id + fromBody() < 0)\n      return AliasInline.label(); /*ALIAS_INLINE_USE*/");
     }
   },
   {
-    // Safe but slow: the stored walk cannot find `InlinePt` (the report's
-    // `walk.left` names `typedef:inc.AliasInline.InlinePt`), so it leaves the
-    // recorded path in every request while the use stays, and nothing is
-    // replayed. The gate still checks that the tree equals the cold build.
-    id: "ALIAS no edit while only an inlined helper names the alias (known miss, genes-cil5)",
+    id: "ALIAS no edit while only an inlined helper names the alias (genes-cil5)",
     apply: () => {},
-    walk: "left"
+    results: ["incremental"],
+    settled: true,
+    walk: "on-path"
+  },
+  {
+    id: "ALIAS inline helper alias retargeted to twin shape (genes-cil5)",
+    apply: () => edit("inc/AliasInline.hx", "import inc.AliasShape as InlinePt;",
+      "import inc.AliasShapeTwin as InlinePt;")
+  },
+  {
+    id: "ALIAS no edit after inline helper alias retargeted (genes-cil5)",
+    apply: () => {},
+    results: ["incremental"],
+    settled: true,
+    walk: "on-path"
+  },
+  {
+    id: "ALIAS inline helper alias restored (genes-cil5)",
+    apply: () => edit("inc/AliasInline.hx", "import inc.AliasShapeTwin as InlinePt;",
+      "import inc.AliasShape as InlinePt;")
+  },
+  {
+    id: "ALIAS no edit after inline helper alias restored (genes-cil5)",
+    apply: () => {},
+    results: ["incremental"],
+    settled: true,
+    walk: "on-path"
   },
   {
     id: "ALIAS the inlined helper use is removed",
     apply: () => {
       edit("inc/AliasUser.hx",
-        "class AliasUser {\n  static function made()\n    return AliasInline.make();\n",
+        "class AliasUser {\n  static function made()\n    return AliasInline.make();\n  static function fromBody(): Int\n    return AliasInline.bodyOnly();\n",
         "class AliasUser {");
       edit("inc/AliasUser.hx",
-        "if (made().id < 0)\n      return AliasInline.label(); /*ALIAS_INLINE_USE*/",
+        "if (made().id + fromBody() < 0)\n      return AliasInline.label(); /*ALIAS_INLINE_USE*/",
         "/*ALIAS_INLINE_USE*/");
     }
   },

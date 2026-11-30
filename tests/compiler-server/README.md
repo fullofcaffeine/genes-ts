@@ -486,13 +486,15 @@ difference of their results is a mismatch. The edits whose ids start with
   shape) and back, do the same for the alias that `inc/aliashx/import.hx`
   gives `inc.aliashx.AliasHxModel`, and make `inc.AliasUser` stop naming
   `AliasedShape` and name it again; after each change a request with no
-  edit must replay and stay on the recorded path. The last rows show the
-  known miss (genes-cil5): only the inline helper `inc.AliasInline.make`
-  names its alias `InlinePt`, dead-code elimination removes `make` but keeps
-  the class, and the inferred return type of `inc.AliasUser.made` still
-  names `InlinePt`, so no surviving declaration of `inc.AliasInline` shows
-  the alias. While that use stays, every request leaves the recorded path
-  (`walk: left`, nothing replayed, the tree equal to cold);
+  edit must replay and stay on the recorded path. The last rows cover
+  DCE-removed inline helpers (genes-cil5): only `inc.AliasInline.make`
+  (return type) and `inc.AliasInline.bodyOnly` (body local) name their
+  aliases `InlinePt` and `InlineBodyPt`, dead-code elimination removes both
+  helpers while keeping the class for `label`, and the inferred return type
+  of `inc.AliasUser.made` still names `InlinePt`. `SignatureCache` captures
+  these module-owned typedef references before DCE inside its `KeptBuckets`
+  bucket, so warm no-edit requests stay `on-path` and replay clean modules,
+  including after retargeting `InlinePt` to `inc.AliasShapeTwin` and back;
 - declarations of an unchanged module in another order (genes-zt9w, the
   `ORDER` rows): Haxe 4.3.7 builds its generator list by module path, but
   adds the parent class, the interfaces and the types that a static
