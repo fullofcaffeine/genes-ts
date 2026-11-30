@@ -494,7 +494,10 @@ difference of their results is a mismatch. The edits whose ids start with
   of `inc.AliasUser.made` still names `InlinePt`. `SignatureCache` captures
   these module-owned typedef references before DCE inside its `KeptBuckets`
   bucket, so warm no-edit requests stay `on-path` and replay clean modules,
-  including after retargeting `InlinePt` to `inc.AliasShapeTwin` and back;
+  including after retargeting `InlinePt` to `inc.AliasShapeTwin` and back,
+  and when `inc.AliasInlinePeer` imports `inc.AliasShape` under the same
+  alias name (`InlinePt`) and is visited before `inc.AliasInline`'s own
+  `InlinePt`;
 - declarations of an unchanged module in another order (genes-zt9w, the
   `ORDER` rows): Haxe 4.3.7 builds its generator list by module path, but
   adds the parent class, the interfaces and the types that a static

@@ -886,7 +886,6 @@ class SignatureCache {
   static function captureClassImportAliases(current: AfterTypingClass): Void {
     final cls = current.type;
     final module = cls.module;
-    final seenRefs = new Map<String, Bool>();
     final emitted = new Map<String, Bool>();
     function record(key: String, ref: Ref<DefType>): Void {
       if (!emitted.exists(key)) {
@@ -895,8 +894,7 @@ class SignatureCache {
       }
     }
     function visitType(type: Null<Type>): Void {
-      genes.TypedModuleInventory.collectTypeImportAliases(module, type,
-        seenRefs, record);
+      genes.TypedModuleInventory.collectTypeImportAliases(module, type, record);
     }
     function visitExpr(expr: Null<TypedExpr>): Void {
       if (expr == null)
@@ -955,7 +953,7 @@ class SignatureCache {
     final result = facts.moduleImportAliases.get(module);
     final check = comparison;
     if (check != null) {
-      function sortedKeysText(map: Null<Map<String,
+      function sortedEntriesText(map: Null<Map<String,
         Ref<DefType>>>): Null<String> {
         if (map == null)
           return null;
@@ -963,11 +961,18 @@ class SignatureCache {
         if (keys.length == 0)
           return null;
         keys.sort((left, right) -> left < right ? -1 : left > right ? 1 : 0);
-        return keys.join(',');
+        return [
+          for (key in keys) {
+            final ref = map.get(key);
+            final target = ref != null ? haxe.macro.TypeTools.toString(ref.get()
+              .type) : 'none';
+            '$key=$target';
+          }
+        ].join(',');
       }
       check.texts('moduleImportAliases', module,
-        sortedKeysText(check.kept.moduleImportAliases.get(module)),
-        sortedKeysText(result));
+        sortedEntriesText(check.kept.moduleImportAliases.get(module)),
+        sortedEntriesText(result));
     }
     return result;
   }

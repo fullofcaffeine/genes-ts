@@ -2138,7 +2138,7 @@ const edits: ReadonlyArray<Edit> = [
       edit("inc/AliasUser.hx", "class AliasUser {",
         "class AliasUser {\n  static function made()\n    return AliasInline.make();\n  static function fromBody(): Int\n    return AliasInline.bodyOnly();\n");
       edit("inc/AliasUser.hx", "/*ALIAS_INLINE_USE*/",
-        "if (made().id + fromBody() < 0)\n      return AliasInline.label(); /*ALIAS_INLINE_USE*/");
+        "if (made().id + fromBody() + AliasInline.peerShape().id < 0)\n      return AliasInline.label(); /*ALIAS_INLINE_USE*/");
     }
   },
   {
@@ -2179,7 +2179,7 @@ const edits: ReadonlyArray<Edit> = [
         "class AliasUser {\n  static function made()\n    return AliasInline.make();\n  static function fromBody(): Int\n    return AliasInline.bodyOnly();\n",
         "class AliasUser {");
       edit("inc/AliasUser.hx",
-        "if (made().id + fromBody() < 0)\n      return AliasInline.label(); /*ALIAS_INLINE_USE*/",
+        "if (made().id + fromBody() + AliasInline.peerShape().id < 0)\n      return AliasInline.label(); /*ALIAS_INLINE_USE*/",
         "/*ALIAS_INLINE_USE*/");
     }
   },

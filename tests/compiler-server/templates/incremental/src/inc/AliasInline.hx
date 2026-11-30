@@ -13,6 +13,13 @@ import inc.AliasShape as InlineBodyPt;
  * recorded walk path and replay clean modules.
  */
 class AliasInline {
+  // Declared before `make()` so pre-DCE and post-DCE alias walks visit
+  // `inc.AliasInlinePeer`'s `InlinePt` (same `ref.toString()`) before
+  // `inc.AliasInline`'s own `InlinePt`.
+  public static function peerShape() {
+    return AliasInlinePeer.peer();
+  }
+
   public static inline function make(): InlinePt {
     return {id: 3};
   }

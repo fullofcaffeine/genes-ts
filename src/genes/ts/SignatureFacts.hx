@@ -160,8 +160,7 @@ class SignatureFacts {
           map = new Map();
           moduleImportAliases.set(module, map);
         }
-        if (!map.exists(key))
-          map.set(key, alias);
+        map.set(key, alias);
     }
   }
 }

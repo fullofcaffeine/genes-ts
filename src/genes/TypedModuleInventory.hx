@@ -324,21 +324,22 @@ class TypedModuleInventory {
    * Walks one `Type` up to `ALIAS_SEARCH_DEPTH` and invokes `onFound(key, ref)`
    * for each `TType(ref, _)` owned by `module`. Shared by `findImportAliases`
    * (post-DCE) and `genes.ts.SignatureCache` (pre-DCE, genes-cil5).
+   *
+   * Two modules that import a type under the same alias name (`import X as A`)
+   * produce distinct `DefType` values with the same `ref.toString()` and
+   * different `def.module`, so this walk checks `def.module == module` directly
+   * rather than deduplicating by `ref.toString()`.
    */
   public static function collectTypeImportAliases(module: String,
-      type: Null<Type>, seenRefs: Map<String, Bool>,
-      onFound: (String, Ref<DefType>) -> Void): Void {
+      type: Null<Type>, onFound: (String, Ref<DefType>) -> Void): Void {
     function visit(current: Null<Type>, depth: Int): Void {
       if (current == null || depth > ALIAS_SEARCH_DEPTH)
         return;
       switch current {
         case TType(ref, params):
-          final refKey = ref.toString();
-          if (!seenRefs.exists(refKey)) {
-            seenRefs.set(refKey, true);
-            if (ref.get().module == module)
-              onFound(DependencyPlan.moduleTypeKey(TTypeDecl(ref)), ref);
-          }
+          final def = ref.get();
+          if (def.module == module)
+            onFound(DependencyPlan.moduleTypeKeyOf(TTypeDecl(ref), def), ref);
           for (param in params)
             visit(param, depth + 1);
         case TInst(_, params) | TEnum(_, params) | TAbstract(_, params):
@@ -387,7 +388,6 @@ class TypedModuleInventory {
         if (!declared.exists(key) && !found.exists(key))
           found.set(key, ref);
     #end
-    final seenRefs = new Map<String, Bool>();
     function record(key: String, ref: Ref<DefType>): Void {
       if (!declared.exists(key) && !found.exists(key))
         found.set(key, ref);
@@ -399,25 +399,24 @@ class TypedModuleInventory {
           final parent = cls.superClass;
           if (parent != null)
             for (param in parent.params)
-              collectTypeImportAliases(module, param, seenRefs, record);
+              collectTypeImportAliases(module, param, record);
           for (item in cls.interfaces)
             for (param in item.params)
-              collectTypeImportAliases(module, param, seenRefs, record);
+              collectTypeImportAliases(module, param, record);
           final constructor = cls.constructor;
           if (constructor != null)
-            collectTypeImportAliases(module, constructor.get().type, seenRefs,
-              record);
+            collectTypeImportAliases(module, constructor.get().type, record);
           for (field in cls.fields.get())
-            collectTypeImportAliases(module, field.type, seenRefs, record);
+            collectTypeImportAliases(module, field.type, record);
           for (field in cls.statics.get())
-            collectTypeImportAliases(module, field.type, seenRefs, record);
+            collectTypeImportAliases(module, field.type, record);
         case TEnum(ref, _):
           for (construct in ref.get().constructs)
-            collectTypeImportAliases(module, construct.type, seenRefs, record);
+            collectTypeImportAliases(module, construct.type, record);
         case TType(ref, _):
-          collectTypeImportAliases(module, ref.get().type, seenRefs, record);
+          collectTypeImportAliases(module, ref.get().type, record);
         case TAbstract(ref, _):
-          collectTypeImportAliases(module, ref.get().type, seenRefs, record);
+          collectTypeImportAliases(module, ref.get().type, record);
         default:
       }
     return found;
