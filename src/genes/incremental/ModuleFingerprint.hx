@@ -38,7 +38,7 @@ typedef ClassParts = {
  *   dead-code elimination changes the access kind of a property when it
  *   removes an accessor), whether it is public, its metadata, and the
  *   metadata of each overload signature;
- * - an enum: the constructor names in order, each with its metadata;
+ * - an enum: `extern`, the constructor names in order, each with its metadata;
  * - a typedef or abstract: the key;
  * - the metadata of the declaration;
  * - the field metadata of each anonymous structure that the declaration
@@ -309,9 +309,22 @@ class ModuleFingerprint {
     };
   }
 
-  /** Adds the text of one enum, as `of` describes it. */
+  /**
+   * Adds the text of one enum, as `of` describes it.
+   *
+   * `enm.isExtern` is recorded only after dead-code elimination (`!readingBeforeDce`,
+   * in `of` and `unlisted`): an after-typing macro registered to run after
+   * Genes's passes can call `exclude()` after `GenerationChangeSet.compareMetadata`
+   * already ran, and Haxe keeps `isExtern = true` in its server cache on the next
+   * request. No after-typing pass derives kept values from `enm.isExtern`, so
+   * excluding it from `addDeclaration` avoids a spurious session-key bump on the
+   * following no-edit request while Rule 6 catches every early or late `exclude()`
+   * before the walk (genes-rhz0).
+   */
   static function addEnum(buffer: StringBuf, enm: EnumType): Void {
     buffer.add('enum ${TypeUtil.baseTypeFullName(enm)}');
+    if (!readingBeforeDce && enm.isExtern)
+      buffer.add(' extern');
     addMeta(buffer, enm.meta);
     buffer.add(constraintText(enm.params));
     for (name in enm.names) {

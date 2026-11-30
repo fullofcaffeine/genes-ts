@@ -20,18 +20,21 @@ import haxe.macro.Type;
  * the last declaration of its module (genes-zt9w).
  */
 class ExcludeMacro {
-  /** Excludes `ExclEarly` before the after-typing passes of Genes. */
+  /** Excludes `ExclEarly`, `ExclTailEnum`, and `ExclAlone` before the after-typing passes of Genes. */
   public static function installBefore(): Void {
     Context.onAfterTyping(types -> {
       apply(types, 'excludeEarly', 'inc.ExclOwner', 'ExclEarly');
       apply(types, 'excludeTail', 'inc.ExclTail', 'ExclTailEnum');
+      apply(types, 'excludeAloneEarly', 'inc.ExclAlone', 'ExclAlone');
     });
   }
 
-  /** Excludes `ExclLate` after the after-typing passes of Genes. */
+  /** Excludes `ExclLate` and `ExclAloneLate` after the after-typing passes of Genes. */
   public static function installAfter(): Void {
-    Context.onAfterTyping(types -> apply(types, 'excludeLate',
-      'inc.ExclOwner', 'ExclLate'));
+    Context.onAfterTyping(types -> {
+      apply(types, 'excludeLate', 'inc.ExclOwner', 'ExclLate');
+      apply(types, 'excludeAloneLate', 'inc.ExclAloneLate', 'ExclAloneLate');
+    });
   }
 
   static function apply(types: Array<ModuleType>, flag: String,

@@ -446,11 +446,33 @@ class CleanRuleProbe {
     expectDifferent('step inputs: metadata added', before, text());
     enm.meta.remove(':probe.mark');
     expectText('step inputs: metadata removed again', before, text());
+    final enmType = switch declaration {
+      case TEnumDecl(ref): haxe.macro.Type.TEnum(ref, []);
+      default: Context.fatalError('clean-rule-probe: no enum', pos);
+    }
+    final fingerprintBefore = genes.incremental.ModuleFingerprint.of([enmType],
+      [], []);
+    final unlistedBefore = genes.incremental.ModuleFingerprint.unlisted([enmType],
+      _ -> false);
+    final declBeforeBuf = new StringBuf();
+    genes.incremental.ModuleFingerprint.addDeclaration(declBeforeBuf,
+      declaration);
     enm.exclude();
     expectDifferent('step inputs: exclude() makes the enum extern', before,
       text());
     expectBool('step inputs: an extern enum takes no step', false,
       genes.WalkTarget.takesStep(genes.WalkTarget.inputsOf(declaration)));
+    expectDifferent('fingerprint: exclude() on a lone enum changes of()',
+      fingerprintBefore,
+      genes.incremental.ModuleFingerprint.of([enmType], [], []));
+    expectDifferent('fingerprint: exclude() on a lone enum changes unlisted()',
+      unlistedBefore,
+      genes.incremental.ModuleFingerprint.unlisted([enmType], _ -> false));
+    final declAfterBuf = new StringBuf();
+    genes.incremental.ModuleFingerprint.addDeclaration(declAfterBuf,
+      declaration);
+    expectText('fingerprint: addDeclaration() ignores enm.isExtern before DCE',
+      declBeforeBuf.toString(), declAfterBuf.toString());
   }
 
   /**
