@@ -20,13 +20,10 @@ class ExclTail {
 /**
  * The last declaration of its module, and the module has no abstract and
  * no extern declaration (genes-zt9w). `inc.ExcludeMacro` makes it extern
- * with `exclude()` in a later request. `ModuleFingerprint.of` puts an
- * extern enum after the declarations that can be printed; here it is
- * already last, so the text stays the same, and an enum's text has no
- * extern flag. So no fingerprint sees the change, and
- * `IncrementalShadow.checkStoredTarget`, which compares the extern flag of
- * each stored step's target, is the first check that leaves the recorded
- * path.
+ * with `exclude()` in a later request. Since genes-rhz0, post-DCE
+ * `ModuleFingerprint.addEnum` records `enm.isExtern`, so Rule 6 catches the
+ * change before any walk; `IncrementalShadow.checkStoredTarget` keeps
+ * checking the target's extern flag as defense-in-depth.
  */
 enum ExclTailEnum {
   TailOne;

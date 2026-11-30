@@ -322,7 +322,8 @@ const program = {
   modules: [
     "inc.Leaf", "inc.Leaf2", "inc.Clock", "inc.Embedded", "inc.Legacy",
     "inc.OrderA", "inc.OrderZ", "inc.OrderPair", "inc.OrderTwin",
-    "inc.ExclHintTail", "inc.ExclTail"
+    "inc.ExclHintTail", "inc.ExclTail",
+    "inc.ExclHintAlone", "inc.ExclAlone", "inc.ExclAloneLate"
   ] as string[]
 };
 
@@ -1763,10 +1764,10 @@ const edits: ReadonlyArray<Edit> = [
     // the recorded path here. With the extern flag out of those facts,
     // compare reported drift and reuse published a stale tree.
     //
-    // Since genes-zt9w, `ModuleFingerprint.of` puts an extern enum after
-    // the declarations that can be printed, so the enum moves in the text
-    // of inc.ExclOwner, and rule 6 falls back first, before any walk. The
-    // `ExclTail` rows below keep `checkStoredTarget` the first catch.
+    // Since genes-rhz0, `ModuleFingerprint.addEnum` records `enm.isExtern` in
+    // post-DCE fingerprints (`of` and `unlisted`), so Rule 6 falls back before
+    // any walk for both early and late excludes without bumping `metadataEpoch`
+    // on the following no-edit request.
     id: "after-typing macro makes an enum extern before the Genes passes",
     apply: () => edit("inc/Leaf2.hx", "class Leaf2 {",
       "class Leaf2 {\n  public static var excludeEarly = 1;\n"),
@@ -1782,8 +1783,8 @@ const edits: ReadonlyArray<Edit> = [
   },
   {
     // The same with the enum inc.ExclOwner.ExclLate, excluded after the
-    // after-typing passes of Genes, so they never see the change. Rule 6
-    // falls back first here too (genes-zt9w).
+    // after-typing passes of Genes, so `compareMetadata` never sees the change
+    // and Rule 6 (`ModuleFingerprint.of`) falls back before any walk.
     id: "after-typing macro makes an enum extern after the Genes passes",
     apply: () => edit("inc/Leaf2.hx", "class Leaf2 {",
       "class Leaf2 {\n  public static var excludeLate = 1;\n"),
@@ -1798,26 +1799,56 @@ const edits: ReadonlyArray<Edit> = [
     walk: "on-path"
   },
   {
-    // genes-zt9w: the same as the first exclude row, with the enum
-    // inc.ExclTail.ExclTailEnum. It is the last declaration of its module,
-    // and the module has no abstract and no extern declaration, so the
-    // fingerprint text of inc.ExclTail stays the same when the enum moves to
-    // the sorted group of declarations that are never printed (and an
-    // enum's text has no extern flag). inc.ExclHintTail names the enum only
-    // in a typedef field, and the walk visits it first (its path sorts
-    // first), so its stored step would add the enum back before the visit
-    // of inc.ExclTail, whose member list then matches the record. So
-    // `checkStoredTarget` is the first check that leaves the recorded path.
-    // The live walk then drops the enum from the member list of
-    // inc.ExclTail, and the request generates in full.
+    // genes-zt9w & genes-rhz0: `inc.ExclTail.ExclTailEnum` is the last
+    // declaration of its module. With `enm.isExtern` included in post-DCE
+    // `ModuleFingerprint.addEnum`, Rule 6 now sees the change before any walk,
+    // while `checkStoredTarget` remains as defense-in-depth (verified by
+    // `CleanRuleProbe.checkStepInputs`).
     id: "after-typing macro makes the last enum of a module extern",
     apply: () => edit("inc/Leaf2.hx", "class Leaf2 {",
       "class Leaf2 {\n  public static var excludeTail = 1;\n"),
     results: ["full"],
-    walk: "left"
+    reason: "the fingerprint of a module that was not typed again changed: inc.ExclTail",
+    walk: "none"
   },
   {
     id: "no edit after the last enum of a module was made extern",
+    apply: () => {},
+    results: ["incremental"],
+    walk: "on-path"
+  },
+  {
+    // genes-rhz0: an enum alone in its own module (`inc.ExclAlone`), made
+    // extern by `inc.ExcludeMacro` before Genes's after-typing passes. With
+    // `enm.isExtern` absent from `ModuleFingerprint.addEnum`, no fingerprint
+    // saw the change, and compare called `inc.ExclHintAlone` clean even though
+    // its `import type { ExclAlone }` disappeared (2 mismatches in compare).
+    id: "after-typing macro makes a lone-module enum extern before the Genes passes",
+    apply: () => edit("inc/Leaf2.hx", "class Leaf2 {",
+      "class Leaf2 {\n  public static var excludeAloneEarly = 1;\n"),
+    results: ["full"],
+    reason: "the fingerprint of a module that was not typed again changed: inc.ExclAlone",
+    walk: "none"
+  },
+  {
+    id: "no edit after a lone-module enum was made extern before the Genes passes",
+    apply: () => {},
+    results: ["incremental"],
+    walk: "on-path"
+  },
+  {
+    // genes-rhz0: same shape with `inc.ExclAloneLate`, excluded after Genes's
+    // after-typing passes so only the post-DCE fingerprint (`ModuleFingerprint.of`
+    // / `unlisted`) can catch the change before the walk.
+    id: "after-typing macro makes a lone-module enum extern after the Genes passes",
+    apply: () => edit("inc/Leaf2.hx", "class Leaf2 {",
+      "class Leaf2 {\n  public static var excludeAloneLate = 1;\n"),
+    results: ["full"],
+    reason: "the fingerprint of a module that was not typed again changed: inc.ExclAloneLate",
+    walk: "none"
+  },
+  {
+    id: "no edit after a lone-module enum was made extern after the Genes passes",
     apply: () => {},
     results: ["incremental"],
     walk: "on-path"
@@ -2339,7 +2370,8 @@ function resetState(mode: GenerationMode): void {
   program.modules = [
     "inc.Leaf", "inc.Leaf2", "inc.Clock", "inc.Embedded", "inc.Legacy",
     "inc.OrderA", "inc.OrderZ", "inc.OrderPair", "inc.OrderTwin",
-    "inc.ExclHintTail", "inc.ExclTail"
+    "inc.ExclHintTail", "inc.ExclTail",
+    "inc.ExclHintAlone", "inc.ExclAlone", "inc.ExclAloneLate"
   ];
   request.afterTyping = "reuse";
   request.generation = mode;
