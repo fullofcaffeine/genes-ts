@@ -102,4 +102,26 @@ Run the focused task with:
 yarn test:enum-payload-narrowing
 ```
 
+## Static selections and throwing branches
+
+`StaticSelection` checks enum matches, exhaustive enum-abstract switches, and
+ternary expressions with throwing branches used as static field initializers.
+A valid branch produces a string and a rejected branch throws. Previously,
+`ExprEmitter.emitValue` failed on `TThrow` in value position (first via
+infinite recursion, then via `GENES-VALUE-STATEMENT-001`).
+
+The shared emitter now emits `TThrow` leaves as direct statements inside value
+wrappers while retaining `GENES-VALUE-STATEMENT-001` for non-value statements
+(`TVar`, `TFor`, `TWhile`, `TReturn`, `TBreak`, `TContinue`). TypeScript lowers
+value-position statements with a lexical arrow IIFE (`(() => { ... })()`),
+emitting direct `return` and `throw` leaves and an exhaustive `default` throw
+guard while keeping `TempPlan.loweredValue` enforcement active. Classic
+JavaScript retains its result wrapper with direct `throw` leaves.
+
+The expected runtime transcript includes
+`selected1:rejected2:fast-mode:guarded:2`, proving branch selection and single
+evaluation. A second build with `-D static_selection_failure` selects the
+throwing branch and proves every runtime (TypeScript-compiled, classic JS, and
+standard JS) exits non-zero with the original rejection before `main` runs.
+
 Prepared by the GameCarry agent.

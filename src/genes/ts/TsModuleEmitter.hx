@@ -3329,6 +3329,76 @@ class TsModuleEmitter extends JsModuleEmitter {
     }
   }
 
+  /**
+   * Lowers statement-shaped value expressions in TypeScript with a lexical
+   * arrow IIFE instead of Classic JS's `(function($this) { var $r0 ... })(this)`.
+   *
+   * Why: Classic JS introduces an untyped `$this` parameter and an untyped
+   * result variable, both of which fail strict TypeScript. A lexical arrow
+   * preserves `this` without a parameter and lets TypeScript infer the result
+   * type directly from returned value leaves while keeping `throw` leaves as
+   * statements. Still queries `TempPlan.loweredValue` so `GTS-TEMP-PLAN-003`
+   * remains enforced in both profiles.
+   */
+  override function asValue(expression: TypedExpr,
+      assigner: (assign: TypedExpr->Void)->Void) {
+    requireTempPlan().loweredValue(expression);
+    final prevInLoop = inLoop;
+    final prevReturnType = currentReturnType;
+    final prevReturnIsVoidLike = currentReturnIsVoidLike;
+    final expected = currentExpectedValueType;
+    inLoop = false;
+    currentReturnType = null;
+    currentReturnIsVoidLike = false;
+    currentExpectedValueType = null;
+    write('(() => {');
+    increaseIndent();
+    writeNewline();
+    function emitReturnLeaf(value: TypedExpr, wrapBlock: Bool): Void {
+      if (genes.es.ExprEmitter.isThrowingValueLeaf(value)) {
+        emitExpr(value);
+        return;
+      }
+      switch value.expr {
+        case TBlock([]):
+          write('return null');
+        case TBlock([single]):
+          emitReturnLeaf(single, wrapBlock);
+        case TBlock(el):
+          if (wrapBlock) {
+            write('{');
+            increaseIndent();
+            writeNewline();
+          }
+          for (element in el.slice(0, el.length - 1)) {
+            emitExpr(element);
+            write(';');
+            writeNewline();
+          }
+          emitReturnLeaf(el[el.length - 1], true);
+          if (wrapBlock) {
+            decreaseIndent();
+            writeNewline();
+            write('}');
+          }
+        case TSwitch(cond, cases, def):
+          emitSwitch(cond, cases, def,
+            branch -> emitReturnLeaf(branch, false), false);
+        default:
+          write('return ');
+          emitValueWithExpectedType(expected, value);
+      }
+    }
+    assigner(value -> emitReturnLeaf(value, true));
+    decreaseIndent();
+    writeNewline();
+    write('})()');
+    inLoop = prevInLoop;
+    currentReturnType = prevReturnType;
+    currentReturnIsVoidLike = prevReturnIsVoidLike;
+    currentExpectedValueType = expected;
+  }
+
   override public function emitValue(e: TypedExpr) {
     if (lexicalBindingUsePlan != null && activeBindingExpression != e) {
       final previous = activeBindingExpression;
@@ -4292,7 +4362,8 @@ class TsModuleEmitter extends JsModuleEmitter {
         // include `undefined`, breaking assignability for callbacks (e.g. `Next.ofSafe`).
         // If any branch returns, add a default that throws to keep TS happy
         // without changing the successful-path semantics.
-        if (cases.exists(c -> hasReturnExpr(c.expr))) {
+        if (!leafStartsWithNewline || cases.exists(c ->
+          hasReturnExpr(c.expr))) {
           startClause();
           emitPos(cond.pos);
           write('default: {');

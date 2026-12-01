@@ -1743,6 +1743,18 @@ class ExprEmitter extends Emitter {
         throw 'Unknown js.Syntax method "$method"';
     }
 
+  /** True when `e` only terminates by throwing and therefore has no value to assign or return. */
+  public static function isThrowingValueLeaf(e: TypedExpr): Bool {
+    return switch e.expr {
+      case TThrow(_):
+        true;
+      case TMeta(_, inner) | TParenthesis(inner) | TBlock([inner]):
+        isThrowingValueLeaf(inner);
+      default:
+        false;
+    }
+  }
+
   function asValue(expression: TypedExpr,
       assigner: (assign: TypedExpr->Void)->Void) {
     final result = requireTempPlan().loweredValue(expression).result;
@@ -1751,6 +1763,10 @@ class ExprEmitter extends Emitter {
     this.valueIifeDepth++;
     this.inLoop = false;
     function assign(e: TypedExpr) {
+      if (isThrowingValueLeaf(e)) {
+        emitExpr(e);
+        return;
+      }
       write('${result.name} = ');
       emitValue(e);
     }
@@ -1846,7 +1862,11 @@ class ExprEmitter extends Emitter {
         spr(ctx, " , ");
         spr(ctx, (ctx.type_accessor(t)));
         spr(ctx, ")"); */
-      case TVar(_), TFor(_, _, _), TWhile(_, _, _), TThrow(_):
+      case TThrow(_):
+        // A throw has no result to assign. Emit its statement once inside a
+        // value wrapper; feeding it back into `emitValue` would recurse forever.
+        asValue(e, _ -> emitExpr(e));
+      case TVar(_), TFor(_, _, _), TWhile(_, _, _):
         failStatementAsValue(e);
       case TBlock([]): // Todo: hm?
         write('null');
