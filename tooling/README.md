@@ -593,6 +593,206 @@ folder. If it finds one, it stops before changing files and asks the host to
 restart that original output first. After the original update is recovered or
 rolled back, the other output can start normally.
 
+### Generation reuse and its output checks
+
+By default every session build makes Genes print every module again. A warm
+build of a large app then spends most of its time in Genes, not in Haxe.
+`generationReuse` makes Genes replay the stored output of each module that
+its clean rules call unchanged (Stage 3 generation reuse):
+
+```ts
+createGenesDevelopmentSession({
+  // ...the options of the first session above...
+  generationReuse: {},   // audit 2 modules; cold build every 20 after 5 s idle
+  // generationReuse: { auditModules: 0, coldCheckEvery: 50, coldCheckIdleMs: 10_000 },
+});
+```
+
+The clean rules are tested, but reviews have found holes in them, and a hole
+publishes stale TypeScript for a module that did change. So reuse comes with
+two checks, both on by default and both comparing bytes. Each result is an
+`output-check` event.
+
+- **Rolling replay audit** (`auditModules`, default 2, at most 1,000,000; 0
+  turns it off). After Genes has written a private candidate, and before the
+  Haxe request returns, it prints that many replayed modules again into
+  memory, the ones that waited longest since their last audit, and compares
+  them with the replayed output. Its time is part of the time before
+  publication (a few milliseconds per build on the compiler-server fixture;
+  `tests/compiler-server/README.md`). A difference makes Genes warn
+  `GENES-INCREMENTAL-AUDIT-001` and drop its generation cache. The session
+  then never validates or publishes that candidate: it emits `{ check:
+  "replay-audit", revision, result: "differs", modules }` (the Haxe modules
+  whose new print differs) and builds the same revision again at once, now in
+  full. If a module of that event was also in the previous one, with no clean
+  audit of it in between, the event has `code: "AUDIT_REPEATED"` and the
+  session turns reuse off for the rest of its life, so a defect that stays
+  cannot make every build run twice.
+- **Cold build** (`coldCheckEvery`, default 20; 0 turns it off;
+  `coldCheckIdleMs`, default 5,000). After every Nth accepted warm
+  generation, once no build has run and no edit has arrived for
+  `coldCheckIdleMs`, the session builds the accepted revision in a new Haxe
+  process with no cache, in a private folder, and compares that Genes tree
+  with the published one. It reconciles the watched inputs before it starts
+  and again before the result counts, so an edit that the watcher has not
+  reported yet cancels the check instead of looking like a difference. It
+  emits `{ check: "cold-build", revision, generation, result, paths }` with
+  `result` `equal`, `differs` (up to 50 project-relative `paths`),
+  `cancelled` (an edit or a newer generation; the check stays due) or
+  `failed` (`code` `PREPARED_FILES_CHANGED`, `COLD_BUILD_UNSUPPORTED` or
+  `COLD_CHECK_ERROR`). A cold Haxe failure while the warm build passed is a
+  difference too (`code: "COLD_BUILD_FAILED"`, with the Haxe output in
+  `message`, private paths removed, at most 2,000 characters). A difference
+  starts a new Haxe server, builds the revision again, and checks that
+  generation at once; if the difference survives, the event has `code:
+  "COLD_DIFFERS_AFTER_REPAIR"` and the session repairs no cold difference
+  again. The cold build never publishes anything.
+
+Why both: the audit prints a module with the facts of the same request, so
+it cannot see a stale fact that the request itself took from the cache: a
+member list, module set or runtime request list of the walk with stored
+edges, a fact of the passes after typing, or the Haxe cache. Example: when a
+stored walk adds an enum that an after-typing `exclude()` made extern, the
+module that owns the enum prints it in the audit too. Only the cold build
+sees that class of defect; with `coldCheckEvery: 0` it is not checked. The
+cold build costs one full build, so it runs rarely and only while the
+session is idle.
+
+Limits: the cold build calls `prepareRevision` again for the accepted
+revision and reports `failed` with `PREPARED_FILES_CHANGED` when the prepared
+files differ; it compares only the Genes tree, not prepared or admitted extra
+files. A build that the session could not run on its server (a `direct`
+build) is cold already and starts the count again. Without
+`generationReuse`, nothing on this page changes and no `output-check` event
+is emitted. A host must ignore an event kind that it does not know.
+
+### Module-first previews
+
+A program request types and prints the whole program, so on a large app a
+save reaches the browser only after many seconds. `modulePreview` (G3,
+genes-f8vc.14.3) shows the edited module first:
+
+```ts
+createGenesDevelopmentSession({
+  // ...the options of the first session above...
+  generationReuse: {},       // required: module requests compare with its records
+  modulePreview: {},         // quiet time before the program request: debounceMs
+  // modulePreview: { quietMs: 500 },
+});
+```
+
+For one save of `src/ui/Button.hx` the session does this:
+
+1. After the start delay (`startDelayMs`, 10 ms), it sends a **module
+   request** to the warm server. That request has the program's arguments
+   without its roots (`--main`, each class name, each
+   `--macro include(...)`), the module `ui.Button` as the only root, an
+   output folder of its own at the depth of a candidate folder, and the
+   fixed request descriptor with `"kind": "module"`. Haxe types only the
+   edited module and loads the rest from its cache. Genes prints only that
+   module, and publishes its files only when it can prove that the program
+   request prints the same bytes.
+2. If Genes publishes them, the session reads them into memory and emits
+   `preview-generated` (`revision`, `module`, `files` with path, SHA-256 and
+   size). A host reads the bytes with `session.readPreviewFile(path)` and
+   shows them. The public tree does not change. If Genes or the session
+   refuses, the event is `preview-refused` (`source` `genes` or `session`,
+   and a `code`), and the program request starts at once.
+3. After a preview, the session waits until no save came for `quietMs`
+   (default `debounceMs`), then sends the **program request**. A save in
+   that time cancels it, and the next build starts with its own module
+   request after the start delay.
+4. When the program candidate exists, the session compares each preview
+   file with the candidate's file. After the candidate is accepted it emits
+   `preview-confirmed` (same bytes) or `preview-corrected` (`paths` whose
+   accepted bytes differ; the host shows the accepted files there).
+   `cause: "differs"` means Genes previewed wrong bytes for the same
+   revision: the session counts it (`inspect().modulePreview`), keeps both
+   files in `<stateDirectory>/preview-evidence/`, and shows no more
+   previews of that module. `cause: "newer-revision"` means a later edit
+   changed the files.
+
+The program request stays the only writer of the public tree, with every
+check it has. A preview never reaches the published tree; it stays in
+memory until an accepted generation confirms or corrects it.
+
+When the program request after a preview fails (for example a type error in
+a module that imports the edited one, which the module request did not
+type), the session emits `failed` as for any build. The preview stays
+pending: no confirmation and no correction come until the next accepted
+generation, and `readPreviewFile` keeps returning its bytes. A host that
+showed the preview shows the failure (the session is `degraded`) and keeps
+or hides the preview by its own rule; the next accepted generation settles
+it.
+
+`cause: "differs"` means: no source change after the preview lacks a proof.
+Each later change was an admitted preview of another module, so the
+accepted generation must hold the previewed bytes, and it may change no
+other Genes file than the files of the previews that it settles. A change
+of the module's own file, or a change that reached a build without a
+preview (a refusal, a change that is no module edit, a cancelled build),
+makes a later difference `newer-revision`.
+
+A save while the module request runs makes that request late: the session
+shows no preview for it and starts the build of the newer save. A save in
+the quiet time cancels the program request of the earlier build, which then
+ends with no closing event (no `candidate-generated`, no
+`candidate-superseded`); the next `build-started` follows.
+
+The session refuses a preview itself (`source: "session"`) for a build with
+a change that is not a content edit of one `.hx` module (`not-module-edit`:
+a created or removed file, HXML, an extra input), with two edited modules
+(`several-modules`), for a file that names no module (`module-path-unknown`),
+after a difference (`previews-stopped`), when reuse is off
+(`reuse-off`), without a warm server that holds the records of the last
+program request (`server-unavailable`; for example after a broken pipe, or
+in builds without a server), when
+Haxe reports an error for the module request (`compile-failed`; the program
+request then reports the program's error), and without a readable Genes
+report (`no-report`). Every other code comes from Genes
+(`genes.incremental.ModuleRequest`), for example `public-shape-changed`. An
+edit after a refusal is pending: the session stays `building` until the
+program request publishes it.
+
+With `modulePreview`, a save that leaves every changed `.hx` file with the
+bytes that the last accepted program request read starts **no build**. Like
+a `rebuild: false` change, it advances `newestRevision` only. The watcher
+compares sizes and times, so an editor save without a change, a formatter
+that writes the same text, or a `touch` would otherwise cost two requests.
+The rule holds only while generation reuse is active (every program request
+then keeps module records, and a later module request checks each changed
+file by its digest, not its time) and while the newest revision that needs
+a build is accepted: after a failed build, a save still builds, as a retry.
+
+`summarizePreviewTimings(events)` measures the path from recorded events:
+for each build, the time from the `inputs-changed` event to the preview and
+to the accepted generation, the share of previews, and the number of
+differences. `src/session-module-preview-warm-test.ts` runs it on a fixture
+of UI-like modules with the real Haxe server.
+
+Limits:
+
+- Genes refuses an edit that changes the module's public shape
+  (`public-shape-changed`). Showing it at once with its importers marked
+  as pending needs a Genes change.
+- Under `-dce std`, Genes refuses every edit (`module-may-leave`) when a
+  module with an output file is in the program only because of a class-name
+  root or an `include(...)`: Genes knows only the `--main` root of the
+  stored program request. This needs a Genes change too.
+- One module per build, and only on the warm server: a new server has no
+  records, and a build without a server gets no preview.
+- With `prepareRevision`, the module request prepares the revision once
+  more, in its own folder. Genes then refuses when the prepared files load
+  as other modules (`other-modules-typed`).
+- Two edits in a row before the program request ends give a refusal for the
+  second edit until an accepted preview advances Genes' own records
+  (genes-f8vc.14.8).
+- A save with the same bytes starts no build, but it still gives the file a
+  new time. Haxe 4.3.7 has no content check in its default module check
+  policy, so the next request that loads that module types it again, and a
+  module request of a module that imports it is refused
+  (`other-modules-typed`) until the next program request (genes-f8vc.14.13).
+
 ### Rules a host should not have to rediscover
 
 - `publicOutputFile` and `stateDirectory` are project-contained, non-overlapping
@@ -648,22 +848,125 @@ rolled back, the other output can start normally.
   Entry and occurrence order are retained. A linked entry, class path, or
   library proof fails before compilation.
 - Authored HXML is deliberately targetless. The session appends exactly one
-  private ordinary Haxe `--js` target and one private
-  `-D genes.output=<entry>` target. This matters when Genes is missing or
-  fails to activate: ordinary Haxe may still generate JavaScript, but those
-  bytes remain disposable and cannot touch public output before admission.
+  private ordinary Haxe `--js` target and one private Genes target. The Genes
+  target is a descriptor file at a fixed path,
+  `-D genes.output_descriptor=<stateDirectory>/haxe-request/genes-output.descriptor`,
+  which names the entry in the private candidate of this build. This matters
+  when Genes is missing or fails to activate: ordinary Haxe may still
+  generate JavaScript, but those bytes remain disposable and cannot touch
+  public output before admission.
+- Every define that the session adds has the same value in each build.
+  Haxe 4.3.7 selects its compiler-server cache by all define values, so a
+  define that named the new candidate folder made Haxe type the whole program
+  again for every build. The incremental descriptor
+  (`-D genes.dev_incremental`, mode `measure`, or `reuse` with
+  `generationReuse`; see above) and the compiler-data
+  descriptor are also fixed files in `haxe-request/` that the session
+  rewrites before each request. With the incremental descriptor the session
+  also gives `-D dump-path=<stateDirectory>/haxe-request/haxe-dependencies`,
+  the folder where Haxe writes the module dependency lists that Genes reads
+  (`genes.incremental.HaxeDependencies`); on the command line the define
+  reaches Haxe's macro context too, so no list goes to `dump/` of the working
+  folder. Cold builds have neither define. Only a content edit of an existing `.hx` file on a
+  class path keeps the warm cache; a `.hx` file in another declared input is
+  an ordinary input. When the edit's whole-second file time may equal the one
+  Haxe recorded (it is not after the end of the last request, not after the
+  second recorded for that file, or it is ahead of the clock), the session
+  sends `server/invalidate` for it first, because Haxe compares file times in
+  whole seconds. The watcher's file fingerprint holds the change time, so a
+  save that keeps the modification time is seen as an edit too. Because the
+  session sends `server/invalidate` before the request starts, it also
+  covers an init macro given before `genes.Generator.use()` that types a
+  project module by name: such a macro runs before Genes can make Haxe read
+  a changed file again (genes-v54c; the warm-server session test has one).
+  The session does not ask for module records (`"moduleRecords": true`) or
+  send module requests yet. Under `-dce std` a module request can also
+  publish a structural edit (genes-f8vc.14.7); every refusal, with its old
+  or new code (for example `module-may-leave`, `position-changed`,
+  `dce-use-added` or `dce-uses-unknown`), publishes nothing; `-dce std` is
+  Haxe's default when a build names no `-dce`, and the client then runs the
+  program request, which stays the authority. A program with class-name
+  roots or `--macro include(...)` lines beside `--main` gets previews too
+  (genes-f8vc.14.12): the program request records those roots, and a
+  client that sends module requests leaves them out of each module request;
+  a new file in an included folder refuses it (`include-changed`). The
+  contract: a module request may leave out only what Genes reads from the
+  program request (`--main`, class-name arguments and
+  `--macro include(...)` lines with literal arguments, in either form
+  `--macro include(...)` or `--macro=include(...)`); every other macro that
+  adds modules must stay in the module request. A preview can still be
+  published when the edit makes another module fail to compile (a new
+  private method that takes a `using` call of a module without private
+  access, genes-zbva); no stale file results, and the next program request
+  reports the error. A client that sends module
+  requests must send a request again
+  once after `GENES-MODULE-REQUEST-003` or the refusal
+  `init-macro-before-genes`, and report a second refusal instead of
+  looping (see `genes.incremental.ModuleRequest`). Such a client may share
+  its server with an editor: an editor request with other defines (for
+  example `--display ...@diagnostics` without the descriptor define) makes
+  Haxe type the macro classes of Genes again, and Genes then reads what it
+  knows about Haxe's cache from `<descriptor>.typed-sources.json`, which it
+  writes beside the descriptor only for module records and module
+  requests, so the next full request is still checked (genes-lnrv). After
+  a request that fails with a type error, the next request makes Haxe
+  parse again each file that Genes made it parse in the failed one, so a
+  file saved back with the modification time of the failed save does not
+  repeat the old error (genes-u8fq). Rule: one Haxe process per descriptor
+  path. A cold `haxe` run must not pass the
+  session's `-D genes.dev_incremental` define: its facts carry another
+  process token, so the server then makes Haxe parse every file again once
+  and can refuse that request once.
+  Two assumptions remain: no macro reads the source text of a
+  class-path `.hx` file, and a file that the session never saw change was not
+  dated ahead of the clock when Haxe read it. A created or
+  removed `.hx` file can change a name lookup in an unchanged module (Haxe
+  remembers failed lookups such as a missing `import.hx` without a
+  dependency), and a macro may read any other watched file without telling
+  Haxe. Such a change restarts the owned server, so that request types the
+  whole program from an empty cache, as a cold build does. A host that knows
+  Haxe and its macros never read an extra input declares it with
+  `impact.keepCache: true`; a change to it then keeps the server and its
+  cache. A stylesheet that reaches Haxe only as a `prepareRevision`
+  companion is the usual case: the digest of the prepared files is part of
+  the request, so a new companion already selects a separate Haxe cache.
+  `keepCache` never covers a `.hx` file: Haxe 4.3.7 always searches its
+  working directory as a class path, even without `-cp .`, so a `.hx` file in
+  any declared input can be a module. It covers only regular files: never a
+  directory or a link, and never a path that a host invalidation names and
+  that no longer exists, because a module may have been created or removed
+  below it. It cannot be combined
+  with `restartCompiler`. "Read" includes reading the bytes, checking that
+  the file exists, listing its folder, and starting a tool that does any of
+  these. If a macro does read an input declared with `keepCache`, the next
+  builds keep the macro's old result, and the published output can differ
+  from a cold build until the session restarts; the session cannot detect
+  this, so leave `keepCache` off when you are not sure. An invalidation
+  that fails or waits more than two minutes also replaces the server instead
+  of failing the build. It resolves the invocation plan at startup and again
+  only when a plan input changes: an HXML or library provenance file (their
+  bytes are compared before each build and just before Haxe starts), the
+  process environment, or an extra input with `reinventory` or
+  `restartCompiler`. A host must therefore declare every other input of
+  `resolveInvocation`, such as the compiler binary, as such an extra input.
   The versioned Haxe 4.3.7 policy classifies every compiler option spelling and
   rejects every authored target selector,
   `--no-output`, display/prompt modes, compiler dump/message-log file outputs,
   caller-provided `--connect`, server-listen, `genes.output`,
+  `genes.output_descriptor`, `genes.dev_incremental`,
   `genes.tooling.prepared`, `genes.tooling.compiler-data`, `--next`, and
   `--each` flags because two lifecycle owners or several output compilations
   would be ambiguous. When
   `prepareRevision` is used, the session owns
   `-D genes.tooling.prepared=<exact digest>` so a warm compiler cannot reuse an
-  older generated input. When `compilerData` is used, the session owns the
-  request-local private request file. These private defines may not appear in
-  the HXML graph. It also rejects `--cmd`, `--run`,
+  older generated input. This has a cost: Haxe keeps one set of caches per
+  set of define values, so each new digest types the whole program again and
+  adds about three caches to the owned server, which stay until the server
+  stops. A digest seen before reuses its caches. On the small
+  compiler-server fixture, six digests gave 20 caches and a server of 450 to
+  870 MB (two runs). genes-f8vc.23 tracks a bound. When `compilerData` is
+  used, the session owns the request-local private request file. These
+  private defines may not appear in the HXML graph. It also rejects `--cmd`, `--run`,
   `--interp`, and `-x`: these options can run a shell command or the compiled
   program inside Haxe, before the host has checked and accepted the candidate.
   It rejects `--xml`, `-xml`, and `--json` too because they write extra files outside
@@ -716,8 +1019,70 @@ rolled back, the other output can start normally.
   DevelopmentSession v1 rejects authored `-C`/`--cwd` and resource options
   until their Haxe lookup semantics have a separate reviewed policy.
   A discovered `-lib` with no resolver makes startup fail before compilation.
-- `resolveInvocation` is copied whenever the session seals or rechecks the
-  effective plan for a revision. Its ordered HXML entries, working directory,
+- The session starts its owned Haxe server with `haxe --wait stdio` and keeps
+  one pipe to it open (`HaxeSessionCompiler`, `HaxeStdioChannel`). Each
+  request is one frame on the server's standard input: a 4-byte
+  little-endian length, then one argument per line, with the same `--cwd`
+  and arguments that a `haxe --connect` client sends. Each answer is one
+  frame on the server's standard error. A request that compiles nothing
+  takes well under 1 ms. Before this, each build started a Node helper and a
+  `haxe --connect` client process, and Haxe 4.3.7's TCP server sleeps 50 ms
+  when request bytes are late, so each build and each `server/invalidate`
+  waited 0.05 to 0.2 s more. The output is unchanged: Haxe gets the same
+  arguments, defines and files, and a stdio server runs its tasks as the
+  TCP server did, right after each answer.
+  - One request runs at a time. When a byte arrives outside a frame (for
+    example, a macro writes to `Sys.stderr()` directly), when a frame stays
+    incomplete, or when the server closes the pipe, the session stops that
+    server and builds again on a new one, which gives the cold result. After
+    two such failures in a row it builds in a new Haxe process for each
+    request (`compilerMode: "direct"`). The session reports each such
+    failure as a `compiler-lifecycle` event of kind `transport-failed`, with
+    the reason and the first 64 bytes that broke the frame (`firstBytes`).
+    The compiler passes up to 1 KiB raw; the session first replaces the
+    paths that it knows as private (project, state, candidates, declared
+    external roots, as in its diagnostics) and cuts to 64 bytes only then,
+    so a private path is never left half-replaced. `firstBytes` is no
+    secret filter: other text that a macro prints stays, the same exposure
+    as compiler error text. A planned stop (a new compatibility digest, a
+    fresh cache, `close()`) is never reported. A break while the server is
+    idle starts no build; the next build replaces the server.
+  - Which output is safe: `trace`, `Sys.print`, `Sys.println` and the output
+    of `Sys.command` reach the answer frame, as with `haxe --connect`. Only a
+    direct write to `Sys.stderr()` from a macro, or one of Haxe's rare
+    direct prints, lands outside a frame; each costs one cold rebuild.
+  - Haxe 4.3.7 runs a full collection or compaction after every tenth
+    request of any kind; on a large cache it takes seconds. When the server
+    has been idle for 250 ms and fewer than four requests remain before the
+    next tenth request, the session sends `-version` requests, which compile
+    nothing, up to it, so that collection runs while nobody waits and never
+    between the requests of the next build. Further from the boundary it
+    sends nothing. So Haxe collects a little more often than without idle
+    requests: after every 7th build when each build sends one request
+    (without: every 10th), and after every 4th when each sends two
+    (without: every 5th). An edit that arrives during the collection still
+    waits for it. `compilerServerIdleCollection: { delayMs }` changes the idle time;
+    `false` turns this off.
+  - The server's lease (`<stateDirectory>/haxe-server.json`) has the schema
+    `genes.tooling.haxe-wait-server-lease.stdio.v1` and no address, and the
+    `started` compiler event has the endpoint
+    `{"transport":"stdio","argument":"stdio"}`. No other process can send the
+    server a request. A test or a host check asks the session instead:
+    `session.queryCompilerServer("server/contexts")` returns the server's
+    JSON-RPC answer.
+  - A save after an idle period starts its build 10 ms after the file event
+    (`startDelayMs`). Saves that arrive while a build runs start one
+    follow-up build after the quiet time (`debounceMs`, 100 ms). An editor
+    or a tool that saves several files more than 10 ms apart (for example a
+    rename that touches many modules) can start the first build on a
+    partial tree. That build may fail or show mixed code for a moment; the
+    events of the later files start the follow-up build, which sees the
+    whole tree. A host that saves many files in a row can set a larger
+    `startDelayMs`.
+- `resolveInvocation` is called when the session starts and again only when a
+  plan input changes (an HXML or library provenance file, the process
+  environment, or an extra input with `reinventory` or `restartCompiler`); an
+  ordinary source edit reuses the sealed plan. Each result is copied. Its ordered HXML entries, working directory,
   and environment are the only authority for HXML interpretation and Haxe
   execution; `hxml` configuration cannot supply competing values. Optional
   `env` values override the current Node process environment. The session then
@@ -756,8 +1121,23 @@ rolled back, the other output can start normally.
 
   The tree form intentionally has no glob language. Declare a narrower root
   when only one subtree belongs to the build.
+
+  By default a change to an extra input restarts the owned Haxe server,
+  because a macro may read the file. Add `keepCache: true` when Haxe and its
+  macros never read it, for example a stylesheet that `prepareRevision` turns
+  into a Haxe companion. A `.hx` file or a directory in the input still
+  restarts the server:
+
+  ```ts
+  extraInputs: [{
+    path: "styles/card.module.css",
+    impact: { rebuild: true, keepCache: true },
+  }]
+  ```
 - `resolveInvocation().executable` is an absolute native Haxe compiler binary
-  that supports `--server-listen` and `--connect`, not a shell command string.
+  that supports `--wait stdio` (the session's owned server) and ordinary
+  direct runs (cold builds and the `direct` fallback), not a shell command
+  string.
   On POSIX, tooling starts a trusted Node handoff with no inherited environment,
   transfers the bounded Haxe environment over a private input pipe, and
   replaces that same child with Haxe through raw `execve`. A private control
@@ -1337,6 +1717,11 @@ const loop = new SerializedDirtyLoop({
 });
 ```
 
+`startDelayMs` sets the delay of the first run after an idle period (default
+`debounceMs`). `followUpDelayMs(cause)` can choose the quiet time of a
+follow-up run by its pending cause; the development session uses it so that
+a follow-up that starts with a module request waits only the start delay.
+
 The loop does not define source-versus-identity changes, changed-path sets,
 compiler commands, last-good output, services, or diagnostic wording. Those
 are host policy.
@@ -1345,7 +1730,12 @@ are host policy.
 
 `OwnedHaxeWaitServer` manages one project-local Haxe `--wait` process through
 caller-provided start, probe, connected-compile, and direct-compile operations.
-It reserves isolated loopback capacity, authenticates an exact project and
+With the default `transport: "loopback"` it reserves isolated loopback
+capacity for `haxe --wait 127.0.0.1:PORT`. With `transport: "stdio"` it
+reserves no port, passes the fixed `HAXE_WAIT_STDIO_ENDPOINT` to the
+callbacks, and writes a lease without an address, for a server that the
+host reaches through its standard streams (as the development session
+does). In both cases it authenticates an exact project and
 compatibility lease, reuses only its compatible owned process, falls back to
 direct compilation when the cache is unavailable, and bounds shutdown through
 `SIGTERM` followed by `SIGKILL`.

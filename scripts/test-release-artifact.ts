@@ -153,6 +153,10 @@ try {
   assert.match(verified.sha256, /^[0-9a-f]{64}$/);
   assert(verified.paths.includes("src/genes/Generator.hx"));
   assert(
+    verified.paths.includes("LICENSE"),
+    "the packaged compiler must contain the root LICENSE file"
+  );
+  assert(
     verified.paths.includes("src/haxe/io/Bytes.js.hx"),
     "the packaged compiler must contain its reviewed JavaScript stdlib overlay"
   );
@@ -172,7 +176,9 @@ try {
 
   const entries = unzipSync(new Uint8Array(readFileSync(firstPath)));
   for (const requiredPath of [
+    "LICENSE",
     "src/haxe/io/Bytes.js.hx",
+    "src/UnicodeString.js.hx",
     "config/stdlib-overrides.json",
     "docs/STDLIB_OVERRIDES.md",
     "tests/stdlib-overrides/README.md",
@@ -182,6 +188,11 @@ try {
       `the generated ZIP is missing ${requiredPath}`
     );
   }
+  assert.deepEqual(
+    Buffer.from(entries["LICENSE"]),
+    readFileSync(path.join(repoRoot, "LICENSE")),
+    "the packaged LICENSE must match the repository root LICENSE bytes"
+  );
   const haxelib = JSON.parse(
     Buffer.from(entries["haxelib.json"]).toString("utf8")
   ) as { version: string; releasenote: string };
@@ -241,6 +252,8 @@ try {
       "",
       "final class Main {",
       "  public static function main():Void {",
+      '    if (!UnicodeString.validate(Bytes.ofHex("f09f9880"), haxe.io.Encoding.UTF8)) throw "valid UTF-8 rejected";',
+      '    if (UnicodeString.validate(Bytes.ofHex("eda080"), haxe.io.Encoding.UTF8)) throw "surrogate UTF-8 accepted";',
       '    NodeConsole.log(Bytes.ofHex("000f107f80ff").toHex());',
       "  }",
       "}",
@@ -262,6 +275,11 @@ try {
   const installedPackage = path.join(
     consumerRoot,
     ".haxelib/genes-ts/9,8,7"
+  );
+  assert.deepEqual(
+    readFileSync(path.join(installedPackage, "LICENSE")),
+    Buffer.from(entries["LICENSE"]),
+    "the isolated Haxelib repository must contain the exact packaged LICENSE"
   );
   assert.deepEqual(
     readFileSync(path.join(installedPackage, "src/haxe/io/Bytes.js.hx")),
@@ -300,6 +318,14 @@ try {
     /Parsed .*stdlib-consumer\/\.haxelib\/genes-ts\/9,8,7\/src\/haxe\/io\/Bytes\.js\.hx/,
     "a clean -lib genes-ts consumer must select Bytes.js.hx from the isolated installed package"
   );
+  assert.match(
+    packagedCompileOutput.split(path.sep).join("/"),
+    /Parsed .*stdlib-consumer\/\.haxelib\/genes-ts\/9,8,7\/src\/UnicodeString\.js\.hx/,
+    "the clean consumer must resolve UnicodeString from the installed package"
+  );
+  const packagedUnicode = readFileSync(path.join(generatedRoot, "UnicodeString.ts"), "utf8");
+  assert(!packagedUnicode.includes("data.bytes") && !packagedUnicode.includes("static charAt"),
+    "the package preserves typed UTF-8 reads and default std DCE");
   const packagedBytes = readFileSync(
     path.join(generatedRoot, "haxe/io/Bytes.ts"),
     "utf8"

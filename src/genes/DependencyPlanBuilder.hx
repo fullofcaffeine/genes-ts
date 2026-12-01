@@ -133,7 +133,13 @@ class DependencyPlanBuilder {
     // Validate compiler-owned string templates before output projection opens
     // any implementation writer. The plan itself adds no dependency edge.
     module.templateLiteralPlan;
+    #if genes.compile_stage_profile
+    final endJsxPlanTimer = timer('genes.plan.reachability.jsxPlan');
+    #end
     final jsxPlan = module.jsxPlan;
+    #if genes.compile_stage_profile
+    endJsxPlanTimer();
+    #end
     final jsxCapability = JsxCapabilityPolicy.current();
     jsxCapability.validate(jsxPlan);
     if (jsxCapability.requiresRuntimeNamespace(jsxPlan)) {
@@ -231,6 +237,7 @@ class DependencyPlanBuilder {
               'runtime.expression-js-require', field.pos);
         default:
       }
+      genes.incremental.RequestMeasure.plannerNode();
       expression.iter(addJsRequireFromExpr);
     }
 
@@ -324,6 +331,7 @@ class DependencyPlanBuilder {
       if (CompilerInternal.isSideEffectImportMarkerCall(expression))
         return true;
       var found = false;
+      genes.incremental.RequestMeasure.plannerNode();
       expression.iter(child -> {
         if (!found && containsMarker(child))
           found = true;
@@ -585,15 +593,17 @@ class DependencyPlanBuilder {
           if (!projected) {
             collector.observeOverrideMeta(variable.meta,
               'type.local-variable-override', expression.pos);
-            collector.collect(variable.t, 'type.local-variable',
-              expression.pos);
+            // Records the metadata of the structures of the declared type
+            // for the incremental generator (genes-f8vc.9.27).
+            collector.collect(genes.ts.SignatureCache.localDeclaredType(variable),
+              'type.local-variable', expression.pos);
           }
         case TFunction(functionType):
           for (argument in functionType.args) {
             collector.observeOverrideMeta(argument.v.meta,
               'type.local-argument-override', expression.pos);
-            collector.collect(argument.v.t, 'type.local-argument',
-              expression.pos);
+            collector.collect(genes.ts.SignatureCache.localDeclaredType(argument.v),
+              'type.local-argument', expression.pos);
           }
         case TCall(callee, arguments):
           final marker = CompilerInternal.undefinablePresentMarkerCall(callee,
@@ -605,6 +615,7 @@ class DependencyPlanBuilder {
             });
         default:
       }
+      genes.incremental.RequestMeasure.plannerNode();
       expression.iter(visitExpressionTypes);
     }
 
@@ -746,8 +757,11 @@ class DependencyPlanBuilder {
         case MType(definition, params):
           collector.collectParams(params, true, '$kind.typedef-parameters',
             definition.pos);
-          collector.collect(definition.type, '$kind.typedef-body',
-            definition.pos);
+          // As the printer, read the facts of the fields that this typedef
+          // copies under its own name (genes-f8vc.14.31).
+          genes.ts.SignatureCache.readingTypedefBody(definition,
+            () -> collector.collect(definition.type, '$kind.typedef-body',
+              definition.pos));
       }
     }
   }

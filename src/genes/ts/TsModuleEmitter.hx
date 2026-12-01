@@ -41,6 +41,7 @@ import genes.ts.TsIndexedAccessPlan.TsIndexedReadProjection;
 import genes.ts.TsIndexedAccessPlan.TsIndexedTargetProjection;
 import genes.ts.TsIndexedAccessPlan.TsIndexedTargetWrapper;
 import genes.react.ReactStateInitializationPlan;
+import genes.ReactRefreshModulePlan;
 import haxe.ds.Option;
 import haxe.macro.Expr;
 import haxe.macro.Type;
@@ -66,6 +67,79 @@ typedef PrivateMethodCall = {
  */
 class TsModuleEmitter extends JsModuleEmitter {
   var emitTsMemberSourcePositions = true;
+
+  /**
+   * Which part of a module this emitter writes (`ReactRefreshModulePlan`).
+   * `Whole` keeps the ordinary single-file output.
+   */
+  var refreshPart: ReactRefreshPart = Whole;
+
+  /** Top-level bindings that the `Fields` part declared, in emitted order. */
+  final refreshBindings: Array<ReactRefreshBinding> = [];
+
+  final refreshBindingNames: Map<String, Bool> = [];
+
+  /**
+   * Returns the top-level bindings that this emitter declared while it wrote
+   * the `Fields` part of a split React module. The `Components` part imports
+   * them all and re-exports, as types only, the declarations with a type side
+   * that one ordinary file exports.
+   */
+  public function reactRefreshBindings(): Array<ReactRefreshBinding> {
+    return refreshBindings.copy();
+  }
+
+  /**
+   * Records one top-level declaration of the `Fields` part.
+   *
+   * A declaration can be written in several pieces (an enum is a namespace,
+   * a type and a function); only the first piece is recorded.
+   */
+  override function noteTopLevelBinding(name: String, isType: Bool,
+      exported: Bool, typeSide = false): Void {
+    if (!refreshPart.match(Fields) || refreshBindingNames.exists(name))
+      return;
+    refreshBindingNames.set(name, true);
+    refreshBindings.push(new ReactRefreshBinding(name, isType,
+      exported, isType || typeSide));
+  }
+
+  /**
+   * In the sibling of a split React module, prints a same-module component as
+   * a read of its `Owner.field` slot (`ReactRefreshModulePlan.readsThroughSlot`).
+   *
+   * The owner is a class of this same file, so its name is printed directly;
+   * the planned expression bindings still name the direct function, which this
+   * file does not declare.
+   */
+  override function emitModuleFunctionSlotRead(owner: ClassType,
+      field: ClassField): Bool {
+    if (!refreshPart.match(Fields) || moduleFunctionPlan == null
+      || !ReactRefreshModulePlan.readsThroughSlot(owner, field, currentModule))
+      return false;
+    for (entry in moduleFunctionPlan.entriesFor(owner))
+      if (entry.field.name == field.name) {
+        emitIdent(TypeUtil.className(owner));
+        emitField(entry.classPropertyName);
+        return true;
+      }
+    return false;
+  }
+
+  /**
+   * Writes `export ` before one top-level declaration when the module
+   * exports it, or when it is in the sibling of a split React module: the
+   * component file must be able to import every declaration.
+   *
+   * `typeSide` is true for a runtime declaration that also names a
+   * TypeScript type (a class, an interface or an enum).
+   */
+  function writeTopLevelExport(name: String, isType: Bool, exported: Bool,
+      typeSide = false): Void {
+    noteTopLevelBinding(name, isType, exported, typeSide);
+    if (exported || refreshPart.match(Fields))
+      write('export ');
+  }
 
   /**
    * Applies the shared compiler-internal provenance projection in TS mode.
@@ -216,8 +290,18 @@ class TsModuleEmitter extends JsModuleEmitter {
       && !destination.haxeAllowsNull && !destination.preservesUndefined;
   }
 
-  public function emitTsModule(module: Module, importExtension: Null<String>) {
+  /**
+   * Writes one generated TypeScript module, or one part of a module that
+   * `ReactRefreshModulePlan` splits for React Fast Refresh.
+   *
+   * `part` is `Whole` for ordinary output. For a split module, Generator
+   * first writes `Fields` (every declaration except the components) and
+   * then `Components` with the bindings that `Fields` declared.
+   */
+  public function emitTsModule(module: Module, importExtension: Null<String>,
+      part: ReactRefreshPart = Whole) {
     final endTimer = timer('emitTsModule');
+    refreshPart = part;
     moduleFunctionPlan = module.moduleFunctionPlan;
     moduleValuePlan = module.moduleValuePlan;
     jsxEmitTsx = genes.Genes.outExtension == '.tsx';
@@ -276,10 +360,13 @@ class TsModuleEmitter extends JsModuleEmitter {
       final where = request.external ? request.path : module.toPath(request.path);
       if (!declaration.typeOnly && requestPlan.bindings.length == 0)
         emitTsSideEffectImport(request, where, importExtension);
-      else
+      else if (declaration.typeOnly
+        || !emitReactRefreshSplitImports(module, request, where,
+          [for (binding in requestPlan.bindings) binding], importExtension))
         emitTsImports(where, [for (binding in requestPlan.bindings) binding],
           importExtension, declaration.typeOnly);
     }
+    emitReactRefreshPartImports(module, importExtension);
     endImportTimer();
 
     if (module.usesJsonTypes || JsonTypeSupport.dependenciesUseJsonTypes(deps)) {
@@ -311,6 +398,19 @@ class TsModuleEmitter extends JsModuleEmitter {
         continue;
       final previousSourcePositions = emitTsMemberSourcePositions;
       emitTsMemberSourcePositions = memberProjection.emitSourcePosition;
+      if (refreshPart.match(Components(_))) {
+        // The component part holds only the component functions.
+        switch member {
+          case MClass(cl, _, fields) if (!cl.isInterface):
+            emitTsModuleFunctions(cl);
+            if (!DirectModuleBinding.canOmitSyntheticOwner(cl,
+              Module.emittableFields(fields)))
+              emitTsModuleFunctionBindings(cl);
+          default:
+        }
+        emitTsMemberSourcePositions = previousSourcePositions;
+        continue;
+      }
       switch member {
         case MClass(cl, params, _) if (cl.isInterface):
           emitTsInterface(cl, params, memberProjection.exportImplementation);
@@ -345,9 +445,10 @@ class TsModuleEmitter extends JsModuleEmitter {
       emitTsMemberSourcePositions = previousSourcePositions;
     }
 
+    emitReactRefreshReexports();
+
     for (export in module.expose)
-      emitExport(export, module.toPath(export.module), importExtension,
-        export.isType);
+      emitTsExport(module, export, importExtension);
 
     return endTimer();
   }
@@ -375,6 +476,202 @@ class TsModuleEmitter extends JsModuleEmitter {
       }
     }
     return e;
+  }
+
+  /**
+   * Writes the import from the sibling into the component file of a split
+   * React module.
+   *
+   * The `Components` part imports every binding that `Fields` declared, so
+   * the component bodies can use any declaration of their Haxe module. The
+   * import comes after the ordinary imports, so the load order of other
+   * modules does not change. The sibling never imports the component file
+   * (see `ReactRefreshModulePlan.readsThroughSlot`).
+   */
+  function emitReactRefreshPartImports(module: Module,
+      extension: Null<String>): Void {
+    switch refreshPart {
+      case Whole | Fields:
+      case Components(bindings):
+        final where = ReactRefreshModulePlan.siblingSpecifier(module, true);
+        final values = [for (binding in bindings) if (!binding.isType) binding.name];
+        final types = [for (binding in bindings) if (binding.isType) binding.name];
+        if (values.length > 0)
+          emitReactRefreshPartImport(values, where, extension, false);
+        if (types.length > 0)
+          emitReactRefreshPartImport(types, where, extension, true);
+    }
+  }
+
+  /**
+   * Returns the Haxe module that a `Genes.dynamicImport` path names. The
+   * macro writes the path relative to the calling module, which is the
+   * module that this emitter prints.
+   */
+  function dynamicImportTarget(path: String): Null<String> {
+    if (currentModule == null)
+      return null;
+    final file = haxe.io.Path.normalize(haxe.io.Path.join([haxe.io.Path.directory(currentModule.path), path]));
+    return file.split('/').join('.');
+  }
+
+  /**
+   * Writes the `import()` of a `Genes.dynamicImport` request. For a module
+   * that is split for React Fast Refresh, it loads both files and merges the
+   * two namespaces, so the callback finds every binding of the Haxe module:
+   *
+   * ```ts
+   * import("./Lazy.js").then(components => import("./Lazy.fields.js")
+   *   .then(fields => ({...fields, ...components})))
+   * ```
+   *
+   * The component file loads first, so it has set its slots
+   * (`ReactRefreshModulePlan.readsThroughSlot`) before the callback runs.
+   */
+  override function emitDynamicImportRequest(path: String): Void {
+    final target = dynamicImportTarget(path);
+    if (target == null || currentModule.reactRefreshSplitOf(target) == null) {
+      super.emitDynamicImportRequest(path);
+      return;
+    }
+    final extension = Genes.runtimeImportExtension(Genes.outExtension);
+    write('import(');
+    emitString(path + extension);
+    write(').then(components => import(');
+    emitString(path + ReactRefreshModulePlan.FIELDS_SUFFIX + extension);
+    write(').then(fields => ({...fields, ...components})))');
+  }
+
+  /**
+   * Writes the namespace type of a `Genes.dynamicImport` binding. For a
+   * module that is split for React Fast Refresh, the namespace is the merge
+   * of both files (`emitDynamicImportRequest`), so the type is
+   * `typeof import("./Lazy.js") & typeof import("./Lazy.fields.js")`.
+   */
+  override function emitDynamicImportType(path: String): Void {
+    final target = dynamicImportTarget(path);
+    if (target == null || currentModule.reactRefreshSplitOf(target) == null) {
+      super.emitDynamicImportType(path);
+      return;
+    }
+    write('(');
+    super.emitDynamicImportType(path);
+    write(' & ');
+    super.emitDynamicImportType(path + ReactRefreshModulePlan.FIELDS_SUFFIX);
+    write(')');
+  }
+
+  /**
+   * Writes one `export {name} from` line of the module's public entries.
+   *
+   * When the source module is split for React Fast Refresh and the entry is
+   * not one of its components, the value comes from the sibling
+   * `X.fields.tsx`. An `import "./X.js"` comes first, so that the component
+   * file loads and sets its slots before any code can call the value (see
+   * `emitReactRefreshSplitImports`).
+   */
+  function emitTsExport(module: Module, export: ModuleExport,
+      extension: Null<String>): Void {
+    final from = module.toPath(export.module);
+    final components = export.isType ? null : module.reactRefreshSplitOf(export.module);
+    if (components == null || components.indexOf(export.name) >= 0) {
+      emitExport(export, from, extension, export.isType);
+      return;
+    }
+    writeNewline();
+    write('import ');
+    emitString(extension != null ? from + extension : from);
+    emitExport(export, from + ReactRefreshModulePlan.FIELDS_SUFFIX, extension,
+      false);
+  }
+
+  /**
+   * Writes the value imports from a module that Genes splits for React Fast
+   * Refresh, and returns true; returns false when the ordinary import is
+   * right (an external module, a module that is one file, or only component
+   * bindings).
+   *
+   * The component file `X.tsx` exports only its components, so each other
+   * value comes from the sibling `X.fields.tsx`. Example, for `App` that
+   * uses the component `Panel` and the class `Counter` of `Panel.hx`:
+   *
+   * ```ts
+   * import {Panel} from "./Panel.js"
+   * import {Counter} from "./Panel.fields.js"
+   * ```
+   *
+   * The import of `X` comes first, also when no component is used
+   * (`import "./Panel.js"`): it loads the sibling and then sets the slots
+   * through which sibling code reads a component
+   * (`ReactRefreshModulePlan.readsThroughSlot`). So module load order is the
+   * same as with one file. Type-only imports keep the path of `X`, which
+   * re-exports the types.
+   */
+  function emitReactRefreshSplitImports(module: Module,
+      request: DependencyModuleRequest, where: String,
+      bindings: Array<genes.Dependencies.Dependency>,
+      extension: Null<String>): Bool {
+    if (request.external)
+      return false;
+    final components = module.reactRefreshSplitOf(request.path);
+    if (components == null)
+      return false;
+    final fromComponents = [];
+    final fromFields = [];
+    for (binding in bindings)
+      switch binding.type {
+        case DName if (components.indexOf(binding.name) < 0):
+          fromFields.push(binding);
+        default:
+          fromComponents.push(binding);
+      }
+    if (fromFields.length == 0)
+      return false;
+    if (fromComponents.length > 0)
+      emitTsImports(where, fromComponents, extension, false);
+    else
+      emitTsSideEffectImport(request, where, extension);
+    emitTsImports(where + ReactRefreshModulePlan.FIELDS_SUFFIX, fromFields,
+      extension, false);
+    return true;
+  }
+
+  function emitReactRefreshPartImport(names: Array<String>, where: String,
+      extension: Null<String>, typeOnly: Bool): Void {
+    write(typeOnly ? 'import type {' : 'import {');
+    write(names.join(', '));
+    write('} from ');
+    emitString(extension != null ? where + extension : where);
+    writeNewline();
+  }
+
+  /**
+   * Re-exports, from the `Components` part, the type side of every `Fields`
+   * declaration that the ordinary single file exports: typedefs, and the
+   * type of each class, interface and enum. Type-only imports of the module
+   * (`import type {Model, PanelProps} from "./Panel.js"`) keep their path.
+   *
+   * `export type` creates no runtime export. It re-exports no runtime value. React Fast Refresh accepts an update of
+   * this file only when each runtime export is a component or the same
+   * object as before. An edit of the sibling makes new objects of all its
+   * values, so a re-exported value would make the dev server reload the
+   * page. Importers read those values from the sibling
+   * (`emitReactRefreshSplitImports`).
+   */
+  function emitReactRefreshReexports(): Void {
+    switch refreshPart {
+      case Components(bindings):
+        final types = [
+          for (binding in bindings)
+            if (binding.hasTypeSide && binding.wasExported) binding.name
+        ];
+        if (types.length > 0) {
+          writeNewline();
+          write('export type {' + types.join(', ') + '}');
+          writeNewline();
+        }
+      default:
+    }
   }
 
   function emitTsImports(where: String,
@@ -550,7 +847,8 @@ class TsModuleEmitter extends JsModuleEmitter {
     // structural type-parameter binding contract.
     final explicitCallSite = currentExplicitTypeArguments;
     final declarationTypeArguments = ExplicitTypeArguments.forCall(e,
-      explicitCallSite);
+      explicitCallSite,
+      currentModule == null ? null : currentModule.explicitTypeArgumentDeclarations());
     if (explicitCallSite != null && declarationTypeArguments != null) {
       // A carrier belongs to one direct call occurrence. Clear it as soon as
       // that call claims the witness so a nested call to the same extern field
@@ -1122,8 +1420,7 @@ class TsModuleEmitter extends JsModuleEmitter {
     writeNewline();
     emitComment(cl.doc);
     emitPos(cl.pos);
-    if (export)
-      write('export ');
+    writeTopLevelExport(TypeUtil.className(cl), false, export, true);
     write('class ');
     write(TypeUtil.className(cl));
     if (cl.params != null && cl.params.length > 0)
@@ -1662,6 +1959,15 @@ class TsModuleEmitter extends JsModuleEmitter {
     final previousClass = currentClass;
     currentClass = cl;
     for (entry in moduleFunctionPlan.entriesFor(cl)) {
+      switch refreshPart {
+        case Whole:
+        case Components(_):
+          if (!ReactRefreshModulePlan.isComponent(entry))
+            continue;
+        case Fields:
+          if (ReactRefreshModulePlan.isComponent(entry))
+            continue;
+      }
       switch entry.field.expr {
         case {expr: TFunction(functionBody)}:
           writeNewline();
@@ -1669,8 +1975,8 @@ class TsModuleEmitter extends JsModuleEmitter {
           final isAsync = entry.field.meta != null
             && (entry.field.meta.has(':jsAsync')
               || entry.field.meta.has('jsAsync'));
-          if (entry.publicExportName != null)
-            write('export ');
+          writeTopLevelExport(entry.requestedName, false,
+            entry.publicExportName != null);
           if (isAsync)
             write('async ');
           write('function ');
@@ -1700,6 +2006,7 @@ class TsModuleEmitter extends JsModuleEmitter {
       writeNewline();
       emitComment(entry.field.doc);
       emitPos(entry.field.pos);
+      noteTopLevelBinding(entry.requestedName, false, true);
       write('export const ');
       write(entry.requestedName);
       write(': ');
@@ -1784,11 +2091,25 @@ class TsModuleEmitter extends JsModuleEmitter {
     }
   }
 
-  /** Installs the exact module function before helpers, registration, or init. */
+  /**
+   * Installs the exact module function before helpers, registration, or init.
+   *
+   * In a split React module the component file installs the components, after
+   * the sibling has loaded (see `ReactRefreshModulePlan.readsThroughSlot`).
+   */
   function emitTsModuleFunctionBindings(cl: ClassType): Void {
     if (moduleFunctionPlan == null)
       return;
     for (entry in moduleFunctionPlan.entriesFor(cl)) {
+      final component = ReactRefreshModulePlan.isComponent(entry);
+      switch refreshPart {
+        case Whole:
+        case Fields if (component):
+          continue;
+        case Components(_) if (!component):
+          continue;
+        default:
+      }
       writeNewline();
       emitIdent(TypeUtil.className(cl));
       emitField(entry.classPropertyName);
@@ -1817,10 +2138,11 @@ class TsModuleEmitter extends JsModuleEmitter {
           emitPos(field.pos);
           final isAsync = field.meta != null
             && (field.meta.has(':jsAsync') || field.meta.has('jsAsync'));
+          final helperName = privateMethodHelperName(cl, field.name);
+          writeTopLevelExport(helperName, false, false);
           if (isAsync)
             write('async ');
           write('function ');
-          final helperName = privateMethodHelperName(cl, field.name);
           write(helperName);
           emitMethodTypeParams(field);
           write('(');
@@ -2364,13 +2686,15 @@ class TsModuleEmitter extends JsModuleEmitter {
    */
   function emitGenericLocalType(v: TVar, type: Type,
       capturedSourceType: Bool): Bool {
-    final extra = v.extra;
-    if (extra == null || extra.params.length == 0)
+    // The one reader of `TVar.extra` records the metadata of the parameters
+    // for the incremental generator (genes-f8vc.9.27).
+    final params = SignatureCache.localTypeParameters(v);
+    if (params.length == 0)
       return false;
     final previousSignature = currentCallableSignature;
-    currentCallableSignature = CallableSignaturePlan.local(extra.params,
+    currentCallableSignature = CallableSignaturePlan.local(params,
       previousSignature, currentClass == null ? [] : currentClass.params);
-    TypeEmitter.emitParams(this, extra.params.map(p -> p.t), true);
+    TypeEmitter.emitParams(this, params.map(p -> p.t), true);
     if (capturedSourceType)
       TypeEmitter.emitCapturedSourceType(this, type, false);
     else
@@ -2381,15 +2705,15 @@ class TsModuleEmitter extends JsModuleEmitter {
 
   /** Uses the same local-owned binders for initialization and recursive assignment. */
   function emitGenericLocalValue(v: TVar, value: TypedExpr): Bool {
-    final extra = v.extra;
-    if (extra == null || extra.params.length == 0)
+    final params = SignatureCache.localTypeParameters(v);
+    if (params.length == 0)
       return false;
     switch value.expr {
       case TFunction(f):
         final previousSignature = currentCallableSignature;
-        currentCallableSignature = CallableSignaturePlan.local(extra.params,
+        currentCallableSignature = CallableSignaturePlan.local(params,
           previousSignature, currentClass == null ? [] : currentClass.params);
-        emitFunctionExpression(value, f, extra.params);
+        emitFunctionExpression(value, f, params);
         currentCallableSignature = previousSignature;
         return true;
       default:
@@ -2690,7 +3014,8 @@ class TsModuleEmitter extends JsModuleEmitter {
         // nominal source leaf; use the frozen enum values before falling back
         // to a declaration-position lookup.
         final explicit = explicitFieldTsType(field);
-        final cached = SignatureCache.getAnonFieldTsType(field.pos);
+        final cached = SignatureCache.getAnonFieldTsType(field.pos,
+          receiverTypedef(receiver.t));
         final direct = SignatureCache.enumAbstractLiteralUnionTsType(field.type);
         if (explicit != null) explicit; else
           if (receiverHasEmittedTypeOverride(receiver)) null; else
@@ -2699,6 +3024,41 @@ class TsModuleEmitter extends JsModuleEmitter {
                 if (cached == expectedTsType) cached; else cached ?? direct;
       case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
         cachedFieldValueTsType(inner, expectedTsType);
+      default:
+        null;
+    }
+  }
+
+  /**
+   * Returns the typedef of a field access's receiver type (through `Null`,
+   * lazy types and aliases), or `null` when the receiver has no typedef
+   * type. Its copy of an anonymous field has its own facts
+   * (genes-f8vc.14.31). Example: for `writer.value` with `writer: Writer`
+   * and `typedef Writer = {> S<Tone>, w: Int}`, the facts of `Writer`'s copy
+   * of `S.value`. An alias (`typedef A = Writer`) leads to the first typedef
+   * whose body is not another typedef, so `a.value` reads the same facts
+   * (review of genes-ts #276).
+   */
+  static function receiverTypedef(type: Type, depth = 0): Null<DefType> {
+    if (depth > 32)
+      return null;
+    return switch type {
+      case TLazy(resolve):
+        receiverTypedef(resolve(), depth + 1);
+      case TAbstract(_.get() => {pack: [], name: "Null"}, [inner]) |
+        TType(_.get() => {pack: [], name: "Null"}, [inner]):
+        receiverTypedef(inner, depth + 1);
+      case TType(reference, _):
+        final definition = reference.get();
+        switch definition.type {
+          case TType(_.get() => {pack: [], name: "Null"}, _):
+            definition;
+          case TType(_, _) | TLazy(_):
+            final next = receiverTypedef(definition.type, depth + 1);
+            next == null ? definition : next;
+          default:
+            definition;
+        }
       default:
         null;
     }
@@ -4447,8 +4807,8 @@ class TsModuleEmitter extends JsModuleEmitter {
     writeNewline();
     emitComment(cl.doc);
     emitPos(cl.pos);
-    if (export)
-      write('export ');
+    // The runtime marker below gives the interface name a value too.
+    writeTopLevelExport(TypeUtil.className(cl), false, export, true);
     write('interface ');
     write(TypeUtil.className(cl));
     if (params.length > 0)
@@ -4515,8 +4875,7 @@ class TsModuleEmitter extends JsModuleEmitter {
     writeNewline();
 
     // Runtime marker (Genes runtime compatibility).
-    if (export)
-      write('export ');
+    writeTopLevelExport(TypeUtil.className(cl), false, export, true);
     write('const ');
     write(TypeUtil.className(cl));
     write(' = function() {};');
@@ -4568,8 +4927,7 @@ class TsModuleEmitter extends JsModuleEmitter {
     // `export declare namespace EnumName` (duplicate identifier). A function
     // works as the runtime enum container while still allowing type namespace
     // merging.
-    if (export)
-      write('export ');
+    writeTopLevelExport(et.name, false, export, true);
     write('declare namespace ');
     write(et.name);
     write(' {');
@@ -4697,8 +5055,7 @@ class TsModuleEmitter extends JsModuleEmitter {
     writeNewline();
     emitComment(et.doc);
     emitPos(et.pos);
-    if (export)
-      write('export ');
+    writeTopLevelExport(et.name, false, export, true);
     write('type ');
     write(et.name);
     emitTypeParamDecls(enumParams, true);
@@ -4719,8 +5076,7 @@ class TsModuleEmitter extends JsModuleEmitter {
     writeNewline();
 
     emitPos(et.pos);
-    if (export)
-      write('export ');
+    writeTopLevelExport(et.name, false, export, true);
     write('function ');
     write(et.name);
     write('() {}');
@@ -4859,7 +5215,7 @@ class TsModuleEmitter extends JsModuleEmitter {
           writeNewline();
           emitComment(def.doc);
           emitPos(def.pos);
-          emitTsTypeDeclarationPrefix(export);
+          emitTsTypeDeclarationPrefix(export, def);
           TypeEmitter.emitDeclarationBaseType(this, def, params, true);
           write(' = PromiseSettledResult<');
           emitType(params[0]);
@@ -4870,7 +5226,7 @@ class TsModuleEmitter extends JsModuleEmitter {
           writeNewline();
           emitComment(def.doc);
           emitPos(def.pos);
-          emitTsTypeDeclarationPrefix(export);
+          emitTsTypeDeclarationPrefix(export, def);
           TypeEmitter.emitDeclarationBaseType(this, def, params, true);
           write(' = PromiseLike<');
           emitType(params[0]);
@@ -4890,7 +5246,7 @@ class TsModuleEmitter extends JsModuleEmitter {
       writeNewline();
       emitComment(def.doc);
       emitPos(def.pos);
-      emitTsTypeDeclarationPrefix(export);
+      emitTsTypeDeclarationPrefix(export, def);
       TypeEmitter.emitDeclarationBaseType(this, def, params, true);
       write(' = IterableIterator<[string, string]>');
       writeNewline();
@@ -4901,7 +5257,7 @@ class TsModuleEmitter extends JsModuleEmitter {
       writeNewline();
       emitComment(def.doc);
       emitPos(def.pos);
-      emitTsTypeDeclarationPrefix(export);
+      emitTsTypeDeclarationPrefix(export, def);
       TypeEmitter.emitDeclarationBaseType(this, def, params, true);
       write(' = IterableIterator<[string, string]>');
       writeNewline();
@@ -4912,7 +5268,7 @@ class TsModuleEmitter extends JsModuleEmitter {
       writeNewline();
       emitComment(def.doc);
       emitPos(def.pos);
-      emitTsTypeDeclarationPrefix(export);
+      emitTsTypeDeclarationPrefix(export, def);
       TypeEmitter.emitDeclarationBaseType(this, def, params, true);
       // TS DOM lib provides `FormDataEntryValue = File | string`.
       write(' = IterableIterator<[string, FormDataEntryValue]>');
@@ -4925,7 +5281,7 @@ class TsModuleEmitter extends JsModuleEmitter {
           writeNewline();
           emitComment(def.doc);
           emitPos(def.pos);
-          emitTsTypeDeclarationPrefix(export);
+          emitTsTypeDeclarationPrefix(export, def);
           TypeEmitter.emitDeclarationBaseType(this, def, params, true);
           write(' = PropertyDescriptor');
           writeNewline();
@@ -4937,7 +5293,7 @@ class TsModuleEmitter extends JsModuleEmitter {
     writeNewline();
     emitComment(def.doc);
     emitPos(def.pos);
-    emitTsTypeDeclarationPrefix(export);
+    emitTsTypeDeclarationPrefix(export, def);
     TypeEmitter.emitDeclarationBaseType(this, def, params, true);
     write(' = ');
     final typeOverride = switch def.meta.extract(':ts.type') {
@@ -4951,20 +5307,24 @@ class TsModuleEmitter extends JsModuleEmitter {
     if (typeOverride != null)
       write(typeOverride);
     else {
-      final capturedSourceType = SignatureCache.getTypedefSourceType(def,
-        params);
-      if (capturedSourceType != null)
-        TypeEmitter.emitCapturedSourceType(this, capturedSourceType);
-      else
-        emitType(PublicSurface.forTypedef(def).aliasTypeFor(params));
+      // The fields that this typedef copies from another structure print
+      // with the facts of the copy (genes-f8vc.14.31).
+      SignatureCache.readingTypedefBody(def, () -> {
+        final capturedSourceType = SignatureCache.getTypedefSourceType(def,
+          params);
+        if (capturedSourceType != null)
+          TypeEmitter.emitCapturedSourceType(this, capturedSourceType);
+        else
+          emitType(PublicSurface.forTypedef(def).aliasTypeFor(params));
+      });
     }
     writeNewline();
   }
 
   /** Writes one module-level type alias prefix with projected ESM visibility. */
-  function emitTsTypeDeclarationPrefix(export: Bool): Void {
-    if (export)
-      write('export ');
+  function emitTsTypeDeclarationPrefix(export: Bool, def: DefType): Void {
+    // `emitDeclarationBaseType` prints the same accessor as the type name.
+    writeTopLevelExport(typeAccessor(def), true, export);
     write('type ');
   }
 

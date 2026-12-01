@@ -38,6 +38,11 @@ type EventKind =
   | "generation-accepted"
   | "failed"
   | "compiler-lifecycle"
+  | "output-check"
+  | "preview-generated"
+  | "preview-refused"
+  | "preview-confirmed"
+  | "preview-corrected"
   | "closed";
 
 interface EventRun {
@@ -257,6 +262,94 @@ assert.equal(
     { separator: "\n" },
   )}`,
 );
+// The output-check event (genes-f8vc.9.23) is emitted only with
+// `generationReuse`; its released shape is checked here.
+const validateProtocolEvent = ajv.getSchema(protocolSchema.$id);
+assert.notEqual(validateProtocolEvent, undefined);
+for (const [outputCheck, valid] of [
+  [{ check: "cold-build", revision: 3, generation: 3, result: "differs", paths: ["src-gen/index.ts"] }, true],
+  [{ check: "replay-audit", revision: 2, result: "differs", modules: ["inc.Stale"] }, true],
+  [{ check: "replay-audit", revision: 2, result: "differs", modules: ["inc.Stale"], code: "AUDIT_REPEATED" }, true],
+  [{ check: "cold-build", revision: 4, generation: 4, result: "cancelled", paths: [] }, true],
+  [{ check: "cold-build", revision: 5, generation: 5, result: "differs", paths: [], code: "COLD_BUILD_FAILED", message: "Main.hx:1: Type not found" }, true],
+  [{ check: "cold-build", revision: 5, generation: 5, result: "failed", paths: [], code: "PREPARED_FILES_CHANGED" }, true],
+  [{ check: "cold-build", revision: 5, generation: 5, result: "unknown", paths: [] }, false],
+  [{ check: "cold-build", revision: 5, generation: 0, result: "equal", paths: [] }, false],
+  [{ check: "cold-build", revision: 5, generation: 5, result: "differs", paths: ["/private/candidate/index.ts"] }, false],
+  [{ check: "replay-audit", revision: 2, result: "differs", modules: [] }, false],
+  [{ check: "replay-audit", revision: 2, result: "differs", modules: ["inc.Stale"], extra: 1 }, false],
+  [{ check: "replay-audit", revision: 2, result: "differs", paths: ["inc.Stale"] }, false],
+] as const) {
+  assert.equal(
+    validateProtocolEvent!({
+      protocol: DEVELOPMENT_SESSION_EVENT_PROTOCOL,
+      version: DEVELOPMENT_SESSION_EVENT_VERSION,
+      sequence: 1,
+      at: 1,
+      event: { kind: "output-check", outputCheck },
+    }),
+    valid,
+    `output-check ${JSON.stringify(outputCheck)} must be ${valid ? "valid" : "rejected"}`,
+  );
+}
+// Parity stage 0 (genes-19wt): the `started` endpoint is either a loopback
+// address or the fixed stdio endpoint, never a mix; `transport-failed`
+// reports why the stdio pipe broke.
+for (const [event, valid] of [
+  [{ kind: "started", endpoint: { host: "127.0.0.1", port: 6000, argument: "127.0.0.1:6000" } }, true],
+  [{ kind: "started", endpoint: { transport: "stdio", argument: "stdio" } }, true],
+  [{ kind: "started", endpoint: { transport: "stdio", argument: "stdio", port: 6000 } }, false],
+  [{ kind: "started", endpoint: { host: "127.0.0.1", port: 6000, argument: "stdio", transport: "stdio" } }, false],
+  [{ kind: "started", endpoint: { transport: "stdio", argument: "127.0.0.1:6000" } }, false],
+  [{ kind: "started", endpoint: { transport: "tcp", argument: "stdio" } }, false],
+  [{ kind: "transport-failed", reason: "bytes arrived outside a frame while no request waited", firstBytes: "noise\n" }, true],
+  [{ kind: "transport-failed", reason: "the server closed its standard error", firstBytes: "" }, true],
+  [{ kind: "transport-failed", reason: "", firstBytes: "" }, false],
+  [{ kind: "transport-failed", reason: "x" }, false],
+] as const) {
+  assert.equal(
+    validateProtocolEvent!({
+      protocol: DEVELOPMENT_SESSION_EVENT_PROTOCOL,
+      version: DEVELOPMENT_SESSION_EVENT_VERSION,
+      sequence: 1,
+      at: 1,
+      event: { kind: "compiler-lifecycle", event },
+    }),
+    valid,
+    `compiler-lifecycle ${JSON.stringify(event)} must be ${valid ? "valid" : "rejected"}`,
+  );
+}
+// Module previews (genes-f8vc.14.3) are emitted only with `modulePreview`;
+// their released shapes are checked here.
+const sha = "a".repeat(64);
+for (const [event, valid] of [
+  [{ kind: "preview-generated", revision: 2, module: "ui.Button", files: [{ path: "src-gen/ui/Button.ts", sha256: sha, sizeBytes: 3 }] }, true],
+  [{ kind: "preview-generated", revision: 2, module: "ui.Button", files: [] }, false],
+  [{ kind: "preview-generated", revision: 2, module: "ui.Button", files: [{ path: "/private/candidate/ui/Button.ts", sha256: sha, sizeBytes: 3 }] }, false],
+  [{ kind: "preview-generated", revision: 2, module: "ui/Button", files: [{ path: "src-gen/ui/Button.ts", sha256: sha, sizeBytes: 3 }] }, false],
+  [{ kind: "preview-refused", revision: 2, module: null, source: "session", code: "several-modules" }, true],
+  [{ kind: "preview-refused", revision: 2, module: "ui.Button", source: "genes", code: "public-shape-changed" }, true],
+  [{ kind: "preview-refused", revision: 2, module: "ui.Button", source: "host", code: "several-modules" }, false],
+  [{ kind: "preview-refused", revision: 2, module: "ui.Button", source: "genes", code: "Public shape" }, false],
+  [{ kind: "preview-confirmed", revision: 2, module: "ui.Button", generation: 2, paths: ["src-gen/ui/Button.ts"] }, true],
+  [{ kind: "preview-confirmed", revision: 2, module: "ui.Button", generation: 2, paths: [] }, false],
+  [{ kind: "preview-corrected", revision: 2, module: "ui.Button", generation: 2, paths: ["src-gen/ui/Button.ts"], cause: "differs" }, true],
+  [{ kind: "preview-corrected", revision: 2, module: "ui.Button", generation: 3, paths: ["src-gen/ui/Button.ts"], cause: "newer-revision" }, true],
+  [{ kind: "preview-corrected", revision: 2, module: "ui.Button", generation: 2, paths: ["src-gen/ui/Button.ts"] }, false],
+  [{ kind: "preview-corrected", revision: 2, module: "ui.Button", generation: 2, paths: ["src-gen/ui/Button.ts"], cause: "stale" }, false],
+] as const) {
+  assert.equal(
+    validateProtocolEvent!({
+      protocol: DEVELOPMENT_SESSION_EVENT_PROTOCOL,
+      version: DEVELOPMENT_SESSION_EVENT_VERSION,
+      sequence: 1,
+      at: 1,
+      event,
+    }),
+    valid,
+    `${event.kind} ${JSON.stringify(event)} must be ${valid ? "valid" : "rejected"}`,
+  );
+}
 const invalidSequenceCorpus = structuredClone(corpus) as unknown as {
   vectors: Array<{
     expected: { eventChecks: Array<{ sequence: number }> };
@@ -351,6 +444,11 @@ const events = new Set<EventKind>([
   "generation-accepted",
   "failed",
   "compiler-lifecycle",
+  "output-check",
+  "preview-generated",
+  "preview-refused",
+  "preview-confirmed",
+  "preview-corrected",
   "closed",
 ]);
 const scriptSteps = new Set([
@@ -363,14 +461,23 @@ const scriptSteps = new Set([
   "watch-registered",
   "input-change",
   "input-burst-20",
+  "input-change-equal-content",
   "build-started",
   "compile-connected",
   "compile-connected-private-hxml",
   "compile-direct",
   "compile-failed",
+  "compile-connected-replay-audit-differs",
+  "compile-module-preview",
+  "compile-module-preview-differs",
   "private-hxml-removed-before-validation",
   "inventory-failed-fatal",
   "candidate-generated",
+  "output-check-replay-audit",
+  "preview-generated",
+  "preview-refused-previews-stopped",
+  "preview-confirmed",
+  "preview-corrected-differs",
   "validate-accepted",
   "validate-rejected",
   "reconcile-current",
@@ -523,6 +630,7 @@ assert.deepEqual(
     "burst-supersedes-active-candidate",
     "close-before-first-accepted-is-idempotent",
     "compile-failure-retains-last-good",
+    "equal-content-starts-no-build",
     "existing-generation-replacement-retry-retains-acceptance",
     "existing-generation-replacement-survives-first-build-failure",
     "existing-generation-survives-first-build-failure",
@@ -531,9 +639,12 @@ assert.deepEqual(
     "initial-validation-failure-repairs",
     "inline-hxml-option-stays-private",
     "late-attach-observes-compiler-fallback",
+    "module-preview-confirmed-at-acceptance",
+    "module-preview-difference-stops-previews",
     "publication-waits-for-reader",
     "publish-failure-rolls-back",
     "recovery-before-initial-build",
+    "replay-audit-difference-is-never-published",
     "supplemental-files-publish-and-delete",
     "unchanged-candidate-advances-generation",
     "validation-failure-retains-last-good",
@@ -548,6 +659,7 @@ for (const required of [
   "commit-before-notify",
   "current-session-admission",
   "direct-fallback",
+  "equal-content-no-build",
   "existing-generation-import",
   "existing-generation-replacement",
   "exact-replacement-retry",
@@ -559,8 +671,10 @@ for (const required of [
   "idempotent-close",
   "inline-hxml-option",
   "last-good",
+  "module-preview",
   "newest-state-follow-up",
   "private-candidate",
+  "preview-correction",
   "private-compiler-input",
   "public-output-clean",
   "read-lease",
@@ -569,6 +683,7 @@ for (const required of [
   "rollback",
   "single-active-build",
   "snapshot-current-facts",
+  "stale-candidate-not-published",
   "supplemental-publication",
   "supplemental-rollback",
   "supplemental-stale-deletion",

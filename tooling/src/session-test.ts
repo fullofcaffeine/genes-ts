@@ -13,8 +13,10 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
+import { createServer, type Socket } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +47,7 @@ import {
 } from "./watch/index.js";
 import {
   HaxeSessionCompiler,
+  sendHaxeServerRequest,
   snapshotHaxeInvocation,
   type PreparedCompilerRequest,
   type SessionCompiler,
@@ -82,12 +85,14 @@ import {
   claimSessionRootOwner,
 } from "./session/session-lock.js";
 import type {
+  AcceptedGeneration,
   DevelopmentEvent,
   DevelopmentSession,
   ExistingGenerationImport,
   ExistingGenerationReplacement,
   GenesDevelopmentOptions,
   JsonValue,
+  OutputCheck,
 } from "./session/types.js";
 
 interface TestDiagnostic {
@@ -108,6 +113,23 @@ interface CompileStep {
   readonly beforeInvocationGuard?: () => void;
   readonly compilerData?: Readonly<Record<string, string>>;
   readonly afterCompilerData?: (slots: readonly FakeCompilerDataSlot[]) => void;
+  /**
+   * Modules that the fake Genes rolling replay audit reports as different,
+   * written to the generation report beside the incremental descriptor.
+   */
+  readonly replayAudit?: readonly string[];
+  /** Modules that the fake audit printed again (default: `replayAudit`). */
+  readonly audited?: readonly string[];
+}
+
+/** One cold build of the output check (`SessionCompiler.compileCold`). */
+interface ColdStep {
+  readonly content?: string;
+  readonly fail?: string;
+  /** Resolved when the cold build has started. */
+  readonly started?: Deferred<void>;
+  /** The cold build waits for this, or for its abort signal. */
+  readonly hold?: Deferred<void>;
 }
 
 interface FakeCompilerDataSlot {
@@ -266,12 +288,41 @@ assert.match(
   "tooling must use the compiler's UTF-16 manifest scope spelling",
 );
 
+/** Writes one fake Genes candidate: the entry file and its ownership manifest. */
+function writeFakeCandidate(
+  candidateOutputFile: string,
+  content: string,
+  extraFiles: Readonly<Record<string, string>> = {},
+): void {
+  mkdirSync(path.dirname(candidateOutputFile), { recursive: true });
+  writeFileSync(candidateOutputFile, content, "utf8");
+  const entries = [path.basename(candidateOutputFile)];
+  for (const [relative, bytes] of Object.entries(extraFiles)) {
+    const absolute = path.join(path.dirname(candidateOutputFile), ...relative.split("/"));
+    mkdirSync(path.dirname(absolute), { recursive: true });
+    writeFileSync(absolute, bytes, "utf8");
+    entries.push(relative);
+  }
+  entries.sort();
+  const owner = path.basename(candidateOutputFile);
+  writeFileSync(
+    path.join(path.dirname(candidateOutputFile), manifestName(owner)),
+    `genes-output-manifest-v2\nowner-base64:${Buffer.from(owner).toString("base64")}\n${entries.join("\n")}\n`,
+    "utf8",
+  );
+}
+
 class FakeCompiler implements SessionCompiler {
   readonly steps: CompileStep[] = [];
+  readonly coldSteps: ColdStep[] = [];
+  readonly coldInvocations: Parameters<SessionCompiler["compile"]>[0][] = [];
+  /** The text of the incremental descriptor that each warm request read. */
+  readonly incrementalDescriptors: (string | null)[] = [];
   readonly modes: Array<"connected" | "direct"> = [];
   readonly compatibilityDigests: string[] = [];
   readonly invocations: Parameters<SessionCompiler["compile"]>[0][] = [];
   readonly preparedRequests: PreparedCompilerRequest[] = [];
+  readonly invalidations: (readonly string[])[] = [];
   calls = 0;
   closed = 0;
 
@@ -281,9 +332,11 @@ class FakeCompiler implements SessionCompiler {
     signal: AbortSignal,
     assertInvocationCurrent?: () => void | Promise<void>,
     prepared?: PreparedCompilerRequest,
+    invalidatedFiles: readonly string[] = [],
   ): Promise<{ readonly mode: "connected" | "direct" }> {
     const { candidateOutputFile } = _invocation;
     this.calls += 1;
+    this.invalidations.push([...invalidatedFiles]);
     this.invocations.push(_invocation);
     if (prepared !== undefined) {
       this.preparedRequests.push(prepared);
@@ -296,6 +349,35 @@ class FakeCompiler implements SessionCompiler {
       }
     }
     const step = this.steps.shift() ?? { content: "export const value = 1;\n" };
+    const incrementalArgument = _invocation.arguments.find((argument) =>
+      argument.startsWith("genes.dev_incremental="),
+    );
+    const descriptorPath = incrementalArgument?.slice("genes.dev_incremental=".length);
+    this.incrementalDescriptors.push(
+      descriptorPath === undefined ? null : readFileSync(descriptorPath, "utf8"),
+    );
+    if (
+      descriptorPath !== undefined &&
+      (step.replayAudit !== undefined || step.audited !== undefined)
+    ) {
+      writeFileSync(
+        `${descriptorPath}.report.json`,
+        JSON.stringify({
+          audit: {
+            audited: step.audited ?? step.replayAudit ?? [],
+            mismatches: (step.replayAudit ?? []).map((module) => ({
+              module,
+              path: "",
+              kind: "text differs",
+              line: 1,
+              stored: "",
+              staged: "",
+            })),
+          },
+        }),
+        "utf8",
+      );
+    }
     step.beforeInvocationGuard?.();
     await assertInvocationCurrent?.();
     if (step.hold !== undefined) {
@@ -374,6 +456,33 @@ class FakeCompiler implements SessionCompiler {
     return { mode };
   }
 
+  async compileCold(
+    invocation: Parameters<SessionCompiler["compile"]>[0],
+    signal: AbortSignal,
+  ): Promise<void> {
+    this.coldInvocations.push(invocation);
+    const step = this.coldSteps.shift() ?? {};
+    step.started?.resolve();
+    if (step.hold !== undefined) {
+      await Promise.race([
+        step.hold.promise,
+        new Promise<never>((_resolve, reject) => {
+          if (signal.aborted) reject(new Error("fake cold build cancelled"));
+          signal.addEventListener(
+            "abort",
+            () => reject(new Error("fake cold build cancelled")),
+            { once: true },
+          );
+        }),
+      ]);
+    }
+    if (step.fail !== undefined) throw new Error(step.fail);
+    writeFakeCandidate(
+      invocation.candidateOutputFile,
+      step.content ?? "export const value = 1;\n",
+    );
+  }
+
   async close(): Promise<void> {
     this.closed += 1;
   }
@@ -390,7 +499,10 @@ class FakeWatch<Cause> implements ReconciledWatchSession {
     options.onRegistered?.();
   }
 
-  change(absolutePath: string): void {
+  change(
+    absolutePath: string,
+    existence: ReconciledWatchChange<Cause>["existence"] = "modified",
+  ): void {
     const input = this.options.inputs.find((candidate) =>
       matches(candidate, absolutePath),
     );
@@ -399,8 +511,30 @@ class FakeWatch<Cause> implements ReconciledWatchSession {
       path: absolutePath,
       cause: input!.cause,
       origin: "native",
+      existence,
     };
     this.options.onChange(change);
+  }
+
+  /**
+   * Reports one change the way the real watcher does when several inputs
+   * cover the same path: their causes are combined with the session's
+   * `merge`. `change` reports only the first input's cause.
+   */
+  changeMerged(
+    absolutePath: string,
+    existence: ReconciledWatchChange<Cause>["existence"] = "modified",
+  ): void {
+    const causes = this.options.inputs
+      .filter((candidate) => matches(candidate, absolutePath))
+      .map((input) => input.cause);
+    assert.equal(causes.length > 1, true, `only one fake watch input owns ${absolutePath}`);
+    this.options.onChange({
+      path: absolutePath,
+      cause: causes.reduce((left, right) => this.options.merge(left, right)),
+      origin: "native",
+      existence,
+    });
   }
 
   reconcile(): ReconciliationResult {
@@ -5788,6 +5922,7 @@ await withHarness(
   const mutableArgs = ["build.hxml"];
   const mutableEnv: Record<string, string> = { SESSION_FLAG: "before" };
   const mutableFacts: { version: string } = { version: "before" };
+  let mutateOnNextInventory = false;
   let inventoryCalls = 0;
   const harness = makeHarness(
     "changed-invocation-is-rejected-before-execution",
@@ -5795,7 +5930,8 @@ await withHarness(
       ...dependencies,
       inventory: async (options) => {
         inventoryCalls += 1;
-        if (inventoryCalls === 3) {
+        if (mutateOnNextInventory) {
+          mutateOnNextInventory = false;
           mutableArgs.push("--next", "second.hxml");
           mutableEnv.SESSION_FLAG = "after";
           mutableFacts.version = "after";
@@ -5818,21 +5954,36 @@ await withHarness(
   try {
     await harness.session.start();
     await harness.session.waitForIdle();
-    assert.equal(harness.session.state.kind, "blocked");
+    assert.equal(harness.session.state.kind, "ready");
     assert.equal(harness.compiler.calls, 1);
-    assert.equal(harness.compiler.modes.length, 0);
-    assert.deepEqual(
-      harness.compiler.invocations[0]?.sourceInvocation.args,
-      ["build.hxml"],
+    // An ordinary source edit reuses the plan: neither the host callback nor
+    // the HXML inventory runs again, so a host-side change alone is not seen.
+    const inventoryBeforeEdit = inventoryCalls;
+    mutateOnNextInventory = true;
+    writeFileSync(
+      harness.source,
+      "class Main { static function main() {} }\n",
+      "utf8",
     );
-    assert.equal(
-      harness.compiler.invocations[0]?.environment.SESSION_FLAG,
-      "before",
-    );
-    assert.deepEqual(
-      harness.compiler.invocations[0]?.sourceInvocation.compatibilityFacts,
-      { version: "before" },
-    );
+    currentWatch(harness).change(harness.source);
+    await harness.session.waitForIdle();
+    assert.equal(harness.session.state.kind, "ready");
+    assert.equal(inventoryCalls, inventoryBeforeEdit);
+    assert.equal(harness.compiler.calls, 2);
+    // A changed plan input resolves the plan again. The changed host
+    // invocation is then checked before anything executes and rejected; the
+    // last good generation stays published.
+    currentWatch(harness).change(path.join(harness.root, "build.hxml"));
+    await harness.session.waitForIdle();
+    assert.equal(harness.session.state.kind, "degraded");
+    assert.equal(harness.compiler.calls, 2);
+    for (const invocation of harness.compiler.invocations) {
+      assert.deepEqual(invocation.sourceInvocation.args, ["build.hxml"]);
+      assert.equal(invocation.environment.SESSION_FLAG, "before");
+      assert.deepEqual(invocation.sourceInvocation.compatibilityFacts, {
+        version: "before",
+      });
+    }
   } finally {
     await harness.session.close();
     rmSync(harness.root, { recursive: true, force: true });
@@ -7089,4 +7240,953 @@ for (const checkpoint of [
     } finally { await second.session.close(); }
   });
 }
+// Which changes keep the warm Haxe cache: only a content edit of an existing
+// `.hx` file. It is sent for invalidation only when its whole-second file time
+// is not after the last request, and it is given back when the request fails.
+await withHarness("invalidation-only-for-same-second-edits", async (harness) => {
+  harness.compiler.steps.push(
+    { content: "export const value = 1;\n" },
+    { content: "export const value = 2;\n" },
+    { fail: "fake Haxe failure" },
+    { content: "export const value = 3;\n" },
+    { content: "export const value = 4;\n" },
+  );
+  await harness.session.start();
+  await harness.session.waitForIdle();
+  const epochs = (): number => new Set(harness.compiler.compatibilityDigests).size;
+  // A save whose second is later than the end of the last request, and not
+  // ahead of the clock, needs no invalidation.
+  const lastEnd = Math.floor(Date.now() / 1000);
+  while (Math.floor(Date.now() / 1000) === lastEnd) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  writeFileSync(harness.source, "class Main { static function main() {} }\n", "utf8");
+  const later = Math.floor(Date.now() / 1000);
+  utimesSync(harness.source, later, later);
+  currentWatch(harness).change(harness.source);
+  await harness.session.waitForIdle();
+  assert.deepEqual(harness.compiler.invalidations.at(-1), []);
+  assert.equal(epochs(), 1, "a content edit keeps the warm server");
+  // The same second again: Haxe would keep the old module, so it is sent.
+  writeFileSync(harness.source, "class Main { static function main() { trace(1); } }\n", "utf8");
+  utimesSync(harness.source, later, later);
+  currentWatch(harness).change(harness.source);
+  await harness.session.waitForIdle();
+  assert.deepEqual(harness.compiler.invalidations.at(-1), [harness.source]);
+  assert.equal(harness.session.state.kind, "degraded");
+  // The failed request gives the file back to the next one.
+  harness.session.invalidate({ path: "src/data.json", impact: { rebuild: true } });
+  await harness.session.waitForIdle();
+  assert.deepEqual(harness.compiler.invalidations.at(-1), [harness.source]);
+  assert.equal(epochs(), 2, "a non-source input starts a new server");
+  // A created source file starts a new server too; it is never invalidated.
+  const created = path.join(harness.root, "src", "Created.hx");
+  writeFileSync(created, "class Created {}\n", "utf8");
+  currentWatch(harness).change(created, "created");
+  await harness.session.waitForIdle();
+  assert.deepEqual(harness.compiler.invalidations.at(-1), []);
+  assert.equal(epochs(), 3, "a created source file starts a new server");
+  assert.equal(harness.session.state.kind, "ready");
+  // A file dated ahead of the clock: the fresh server read it at that second,
+  // so an edit that keeps the second must be invalidated.
+  const ahead = path.join(harness.root, "src", "Ahead.hx");
+  const aheadSecond = Math.floor(Date.now() / 1000) + 600;
+  harness.compiler.steps.push(
+    { content: "export const value = 5;\n" },
+    { content: "export const value = 6;\n" },
+  );
+  writeFileSync(ahead, "class Ahead {}\n", "utf8");
+  utimesSync(ahead, aheadSecond, aheadSecond);
+  currentWatch(harness).change(ahead, "created");
+  await harness.session.waitForIdle();
+  assert.deepEqual(harness.compiler.invalidations.at(-1), []);
+  writeFileSync(ahead, "class Ahead { static var edited = 1; }\n", "utf8");
+  utimesSync(ahead, aheadSecond, aheadSecond);
+  currentWatch(harness).change(ahead);
+  await harness.session.waitForIdle();
+  assert.deepEqual(harness.compiler.invalidations.at(-1), [ahead]);
+  assert.equal(epochs(), 4, "a content edit keeps the server");
+});
+
+// `server/invalidate` waits as long as the server needs (Haxe can pause for a
+// full garbage collection), is ended by the build's abort signal, and reports
+// a server that closes without an answer.
+{
+  const sockets = new Set<Socket>();
+  let behavior: "slow" | "silent-close" = "slow";
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    let request = "";
+    socket.on("data", (chunk: Buffer) => {
+      request += chunk.toString();
+      if (!request.includes("\0")) return;
+      if (behavior === "silent-close") {
+        socket.end();
+        return;
+      }
+      setTimeout(() => {
+        if (!socket.destroyed) {
+          socket.end('{"jsonrpc":"2.0","id":1,"result":{"result":null}}\n');
+        }
+      }, 2_500);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { readonly port: number }).port;
+  const endpoint = { host: "127.0.0.1" as const, port, argument: `127.0.0.1:${port}` };
+  try {
+    const started = Date.now();
+    const answer = await sendHaxeServerRequest(endpoint, "/project", "server/invalidate",
+      { file: "/project/src/Main.hx" }, { timeoutMs: 60_000 });
+    assert.equal(answer.includes('"result"'), true);
+    assert.equal(Date.now() - started >= 2_400, true,
+      "a slow answer is awaited past the 2 s shutdown timeout");
+    const abort = new AbortController();
+    const aborted = sendHaxeServerRequest(endpoint, "/project", "server/invalidate",
+      { file: "/project/src/Main.hx" }, { signal: abort.signal, timeoutMs: 60_000 });
+    setTimeout(() => abort.abort(), 100);
+    const abortStarted = Date.now();
+    await assert.rejects(aborted, /cancelled/u);
+    assert.equal(Date.now() - abortStarted < 2_000, true, "abort ends the wait");
+    behavior = "silent-close";
+    await assert.rejects(
+      sendHaxeServerRequest(endpoint, "/project", "server/invalidate",
+        { file: "/project/src/Main.hx" }, { timeoutMs: 60_000 }),
+      /server\/invalidate failed/u,
+    );
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+// `keepCache`: a host may declare that Haxe and its macros never read an
+// input, for example a stylesheet that reaches Haxe only as a
+// `prepareRevision` companion. Its changes keep the owned server (the same
+// compatibility digest). An undeclared input that a macro may read still
+// starts a new server, and so does a created or removed class-path module,
+// whatever the host declared for it.
+await withHarness(
+  "keep-cache-extra-input-keeps-the-server",
+  async (harness) => {
+    await harness.session.start();
+    await harness.session.waitForIdle();
+    assert.equal(harness.session.state.kind, "ready");
+    const servers = (): number => new Set(harness.compiler.compatibilityDigests).size;
+    const build = async (change: () => void): Promise<void> => {
+      const calls = harness.compiler.calls;
+      change();
+      await harness.session.waitForIdle();
+      assert.equal(harness.session.state.kind, "ready");
+      assert.equal(harness.compiler.calls, calls + 1, "each change runs one Haxe request");
+    };
+    const css = path.join(harness.root, "styles", "card.module.css");
+    await build(() => {
+      writeFileSync(css, ".card { color: blue; }\n", "utf8");
+      currentWatch(harness).change(css);
+    });
+    assert.equal(servers(), 1, "an edited keepCache input keeps the server");
+    assert.deepEqual(harness.compiler.invalidations.at(-1), []);
+    const created = path.join(harness.root, "styles", "list.module.css");
+    await build(() => {
+      writeFileSync(created, ".list { color: red; }\n", "utf8");
+      currentWatch(harness).change(created, "created");
+    });
+    await build(() => {
+      rmSync(created);
+      currentWatch(harness).change(created, "deleted");
+    });
+    await build(() =>
+      harness.session.invalidate({
+        path: "styles/card.module.css",
+        impact: { rebuild: true, keepCache: true },
+      }),
+    );
+    assert.equal(
+      servers(),
+      1,
+      "created, removed, and host-reported keepCache inputs keep the server",
+    );
+
+    // A file that a macro may read: a warm cache would keep the macro's old
+    // result, so the next request gets a new server.
+    const macroRead = path.join(harness.root, "data", "snippet.txt");
+    await build(() => {
+      writeFileSync(macroRead, "snippet-v2\n", "utf8");
+      currentWatch(harness).change(macroRead);
+    });
+    assert.equal(servers(), 2, "an input without keepCache starts a new server");
+
+    // `keepCache` does not cover class-path modules: a created module can
+    // change a remembered failed lookup in an unchanged module.
+    await build(() => {
+      writeFileSync(path.join(harness.root, "src", "Extra.hx"), "class Extra {}\n", "utf8");
+      harness.session.invalidate({
+        path: "src/Extra.hx",
+        impact: { rebuild: true, keepCache: true },
+      });
+    });
+    assert.equal(
+      servers(),
+      3,
+      "a class-path module reported without an edit starts a new server",
+    );
+
+    assert.throws(
+      () =>
+        harness.session.invalidate({
+          path: "styles/card.module.css",
+          impact: { keepCache: true, restartCompiler: true },
+        }),
+      /cannot declare both keepCache and restartCompiler/u,
+    );
+  },
+  undefined,
+  (options, root) => {
+    mkdirSync(path.join(root, "styles"));
+    writeFileSync(path.join(root, "styles", "card.module.css"), ".card {}\n", "utf8");
+    mkdirSync(path.join(root, "data"));
+    writeFileSync(path.join(root, "data", "snippet.txt"), "snippet-v1\n", "utf8");
+    return {
+      ...options,
+      extraInputs: [
+        { kind: "tree", path: "styles", impact: { rebuild: true, keepCache: true } },
+        { kind: "tree", path: "data", impact: { rebuild: true } },
+      ],
+    };
+  },
+);
+
+// `keepCache` never applies to a `.hx` file. Haxe 4.3.7 always searches the
+// working directory as a class path, even without `-cp .`, so a `.hx` file
+// in a keepCache tree below it can be a module: a new
+// `servercase/TopThing.hx` there shadows a top-level `TopThing` for an
+// unchanged module. The session's class-path list holds only the declared
+// `-cp` entries, so it must not decide this.
+await withHarness(
+  "keep-cache-never-covers-hx-files",
+  async (harness) => {
+    await harness.session.start();
+    await harness.session.waitForIdle();
+    const servers = (): number => new Set(harness.compiler.compatibilityDigests).size;
+    const notes = path.join(harness.root, "servercase", "readme.txt");
+    writeFileSync(notes, "notes-v2\n", "utf8");
+    currentWatch(harness).change(notes);
+    await harness.session.waitForIdle();
+    assert.equal(servers(), 1, "a text file in the keepCache tree keeps the server");
+    const module = path.join(harness.root, "servercase", "TopThing.hx");
+    writeFileSync(module, "package servercase;\n\nclass TopThing {}\n", "utf8");
+    currentWatch(harness).change(module, "created");
+    await harness.session.waitForIdle();
+    assert.equal(
+      servers(),
+      2,
+      "a .hx file created below the working directory starts a new server",
+    );
+    writeFileSync(module, "package servercase;\n\nclass TopThing { static var v = 1; }\n", "utf8");
+    currentWatch(harness).change(module);
+    await harness.session.waitForIdle();
+    assert.equal(servers(), 3, "an edited .hx file outside the declared class paths starts a new server");
+    assert.equal(harness.session.state.kind, "ready");
+  },
+  undefined,
+  (options, root) => {
+    mkdirSync(path.join(root, "servercase"));
+    writeFileSync(path.join(root, "servercase", "readme.txt"), "notes-v1\n", "utf8");
+    return {
+      ...options,
+      extraInputs: [
+        { kind: "tree", path: "servercase", impact: { rebuild: true, keepCache: true } },
+      ],
+    };
+  },
+);
+
+// A host invalidation names one path, and the session cannot see what
+// changed below it. `keepCache` therefore applies only to an existing regular
+// file there: a directory such as `src`, or a link to one, may hold a created
+// or removed module, and a path that no longer exists may have been such a
+// directory.
+await withHarness(
+  "keep-cache-host-invalidation-needs-an-existing-file",
+  async (harness) => {
+    await harness.session.start();
+    await harness.session.waitForIdle();
+    const servers = (): number => new Set(harness.compiler.compatibilityDigests).size;
+    const invalidate = async (relative: string): Promise<void> => {
+      harness.session.invalidate({
+        path: relative,
+        impact: { rebuild: true, keepCache: true },
+      });
+      await harness.session.waitForIdle();
+      assert.equal(harness.session.state.kind, "ready");
+    };
+    await invalidate("styles/card.module.css");
+    assert.equal(servers(), 1, "an existing file keeps the server");
+    await invalidate("src");
+    assert.equal(servers(), 2, "a directory that holds a class path starts a new server");
+    await invalidate("styles");
+    assert.equal(servers(), 3, "any directory starts a new server");
+    await invalidate("styles/removed.module.css");
+    assert.equal(servers(), 4, "a path that no longer exists starts a new server");
+    await invalidate("link");
+    assert.equal(servers(), 5, "a link to a directory starts a new server");
+  },
+  undefined,
+  (options, root) => {
+    mkdirSync(path.join(root, "styles"));
+    writeFileSync(path.join(root, "styles", "card.module.css"), ".card {}\n", "utf8");
+    // A link is not a directory to `lstat`, but it may point to one.
+    symlinkSync(path.join(root, "src"), path.join(root, "link"), "dir");
+    return options;
+  },
+);
+
+// When two inputs cover one path, the real watcher combines their causes
+// with `mergeObservedImpact`: the cache is kept only when both inputs
+// declared `keepCache`.
+await withHarness(
+  "keep-cache-merge-needs-every-input",
+  async (harness) => {
+    await harness.session.start();
+    await harness.session.waitForIdle();
+    const servers = (): number => new Set(harness.compiler.compatibilityDigests).size;
+    const both = path.join(harness.root, "data", "both.txt");
+    writeFileSync(both, "both-v2\n", "utf8");
+    currentWatch(harness).changeMerged(both);
+    await harness.session.waitForIdle();
+    assert.equal(servers(), 1, "two keepCache inputs keep the server");
+    const mixed = path.join(harness.root, "data", "note.txt");
+    writeFileSync(mixed, "note-v2\n", "utf8");
+    currentWatch(harness).changeMerged(mixed);
+    await harness.session.waitForIdle();
+    assert.equal(servers(), 2, "one input without keepCache starts a new server");
+    assert.equal(harness.session.state.kind, "ready");
+  },
+  undefined,
+  (options, root) => {
+    mkdirSync(path.join(root, "data"));
+    writeFileSync(path.join(root, "data", "both.txt"), "both-v1\n", "utf8");
+    writeFileSync(path.join(root, "data", "note.txt"), "note-v1\n", "utf8");
+    return {
+      ...options,
+      extraInputs: [
+        { kind: "tree", path: "data", impact: { rebuild: true, keepCache: true } },
+        { path: "data/both.txt", impact: { rebuild: true, keepCache: true } },
+        { path: "data/note.txt", impact: { rebuild: true } },
+      ],
+    };
+  },
+);
+
+// `keepCache` asks to keep the server and `restartCompiler` asks for a new
+// one, so a declaration with both fails before Haxe runs.
+await withHarness(
+  "keep-cache-extra-input-rejects-restart-compiler",
+  async (harness) => {
+    await harness.session.start();
+    await assert.rejects(harness.session.firstAccepted, /fatal session failure/u);
+    assert.equal(harness.compiler.calls, 0);
+    const failed = harness.events.find((event) => event.event.kind === "failed");
+    assert.match(
+      JSON.stringify(failed),
+      /cannot declare both keepCache and restartCompiler/u,
+    );
+  },
+  undefined,
+  (options, root) => {
+    writeFileSync(path.join(root, "toolchain.json"), "{}\n", "utf8");
+    return {
+      ...options,
+      extraInputs: [
+        { path: "toolchain.json", impact: { keepCache: true, restartCompiler: true } },
+      ],
+    };
+  },
+);
+
+/** Returns the `output-check` events so far, waiting until there are `count`. */
+async function outputChecks(
+  harness: Harness,
+  count: number,
+): Promise<OutputCheck[]> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const checks = harness.events.flatMap((event) =>
+      event.event.kind === "output-check" ? [event.event.outputCheck] : [],
+    );
+    if (checks.length >= count) return checks;
+    assert.ok(
+      Date.now() < deadline,
+      `expected ${count} output checks, got ${JSON.stringify(checks)}`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+/** Waits until the session has accepted `generation`, then until it is idle. */
+async function acceptedGeneration(
+  harness: Harness,
+  generation: number,
+): Promise<AcceptedGeneration> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    await harness.session.waitForIdle();
+    const accepted = harness.session.inspect().accepted;
+    if (accepted !== null && accepted.generation >= generation) return accepted;
+    assert.ok(
+      Date.now() < deadline,
+      `expected generation ${generation}: ${JSON.stringify(harness.session.inspect())}`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+// Without `generationReuse` the session asks Genes for measure only, and
+// reports no output check (genes-f8vc.9.23).
+await withHarness("generation-reuse-off", async (harness) => {
+  await harness.session.start();
+  await harness.session.waitForIdle();
+  const descriptor = JSON.parse(harness.compiler.incrementalDescriptors[0]!) as {
+    readonly afterTyping: string;
+    readonly generation?: string;
+  };
+  assert.equal(descriptor.afterTyping, "measure");
+  assert.equal(descriptor.generation, undefined);
+  assert.equal(
+    harness.events.some((event) => event.event.kind === "output-check"),
+    false,
+  );
+});
+
+// A wrong `generationReuse` value fails when the session is constructed.
+// An audit count above the Haxe `Int` range would make Genes refuse the
+// descriptor and turn incremental work off without an error.
+// transport-failed (genes-19wt review round 2): the session removes private
+// paths from the raw bytes first and cuts to 64 bytes only then, so a path
+// that crosses byte 64 never leaves a cut, unmatched prefix behind.
+{
+  let emitCompilerEvent: ((event: HaxeWaitServerEvent) => void) | null = null;
+  const harness = makeHarness("transport-failed", (dependencies) => ({
+    ...dependencies,
+    createCompiler: (layout, onEvent, shutdownTimeoutMs, compilerOptions) => {
+      emitCompilerEvent = onEvent;
+      return dependencies.createCompiler(layout, onEvent, shutdownTimeoutMs, compilerOptions);
+    },
+  }));
+  try {
+    const prefix = "Error: cannot open ";
+    const raw = `${prefix}${harness.root}/src/secret/Thing.hx\n`;
+    assert.ok(Buffer.byteLength(prefix) + harness.root.length > 64, "the path must cross byte 64");
+    for (const [firstBytes, expected] of [
+      [raw, `${prefix}<project>/src/secret/Thing.hx\n`],
+      ["noise from a macro\n", "noise from a macro\n"],
+      ["é".repeat(40), "é".repeat(32)],
+    ] as const) {
+      emitCompilerEvent!({ kind: "transport-failed", reason: "bytes arrived outside a frame", firstBytes });
+      assert.deepEqual(harness.session.inspect().lastCompilerEvent, {
+        kind: "transport-failed",
+        reason: "bytes arrived outside a frame",
+        firstBytes: expected,
+      });
+      assert.ok(Buffer.byteLength(expected) <= 64);
+    }
+  } finally {
+    await harness.session.close();
+    rmSync(harness.root, { recursive: true, force: true });
+  }
+}
+
+// A raw text that the compiler cut at its 1 KiB limit inside a private
+// root: with a long project root, the replacements shrink the text so much
+// that the cut start of the root would land in the first 64 bytes. The
+// session drops that tail before it replaces and cuts.
+{
+  const base = realpathSync.native(
+    mkdtempSync(path.join(os.tmpdir(), "genes-session-transport-cut-")),
+  );
+  const deepRoot = path.join(base, ...Array.from({ length: 6 }, (_, index) => `deep-folder-${index}-of-a-long-project-path`));
+  mkdirSync(deepRoot, { recursive: true });
+  // Three whole copies and the start of a fourth fit in 1 KiB.
+  assert.ok(deepRoot.length > 250 && 3 * (deepRoot.length + 1) < 1_000, String(deepRoot.length));
+  let emitCompilerEvent: ((event: HaxeWaitServerEvent) => void) | null = null;
+  const harness = makeHarness(
+    "transport-cut",
+    (dependencies) => ({
+      ...dependencies,
+      createCompiler: (layout, onEvent, shutdownTimeoutMs, compilerOptions) => {
+        emitCompilerEvent = onEvent;
+        return dependencies.createCompiler(layout, onEvent, shutdownTimeoutMs, compilerOptions);
+      },
+    }),
+    undefined,
+    deepRoot,
+  );
+  try {
+    const cut = `${deepRoot} `.repeat(3).concat(deepRoot).slice(0, 1_024);
+    assert.ok(!cut.endsWith(deepRoot) && cut.length === 1_024);
+    emitCompilerEvent!({ kind: "transport-failed", reason: "r", firstBytes: cut });
+    const reported = harness.session.inspect().lastCompilerEvent;
+    const firstBytes = reported?.kind === "transport-failed" ? reported.firstBytes : null;
+    assert.equal(firstBytes, "<project> <project> <project> ");
+    assert.equal(firstBytes!.includes(base.slice(0, 8)), false);
+  } finally {
+    await harness.session.close();
+    rmSync(base, { recursive: true, force: true });
+  }
+}
+
+// compilerServerIdleCollection (genes-0emi review): false or { delayMs }.
+for (const compilerServerIdleCollection of [
+  { delayMs: -1 },
+  { delayMs: 600_001 },
+  { delayMs: 1.5 },
+  true,
+  null,
+] as const) {
+  const invalidRoot = realpathSync.native(
+    mkdtempSync(path.join(os.tmpdir(), "genes-session-idle-invalid-")),
+  );
+  try {
+    assert.throws(
+      () =>
+        makeHarness(
+          "idle-invalid",
+          undefined,
+          (options) => ({
+            ...options,
+            compilerServerIdleCollection: compilerServerIdleCollection as unknown as false,
+          }),
+          invalidRoot,
+        ),
+      /compilerServerIdleCollection must be false or \{ delayMs \}/u,
+    );
+  } finally {
+    rmSync(invalidRoot, { recursive: true, force: true });
+  }
+}
+for (const [generationReuse, message] of [
+  [{ auditModules: -1 }, /generationReuse\.auditModules must be a whole number from 0 to 1000000/u],
+  [{ auditModules: 1_000_001 }, /generationReuse\.auditModules must be a whole number from 0 to 1000000/u],
+  [{ coldCheckIdleMs: 600_001 }, /generationReuse\.coldCheckIdleMs must be a whole number from 0 to 600000/u],
+  [{ coldCheckEvery: 1.5 }, /generationReuse\.coldCheckEvery must be a whole number of 0 or more/u],
+] as const) {
+  const invalidRoot = realpathSync.native(
+    mkdtempSync(path.join(os.tmpdir(), "genes-session-reuse-invalid-")),
+  );
+  try {
+    assert.throws(
+      () =>
+        makeHarness(
+          "reuse-invalid",
+          undefined,
+          (options) => ({ ...options, generationReuse }),
+          invalidRoot,
+        ),
+      message,
+    );
+  } finally {
+    rmSync(invalidRoot, { recursive: true, force: true });
+  }
+}
+
+/** Replaces the fixture source and reports the edit through the fake watcher. */
+function editSource(harness: Harness, value: number | string): void {
+  writeFileSync(
+    harness.source,
+    `class Main { static var v = ${JSON.stringify(value)}; }\n`,
+    "utf8",
+  );
+  currentWatch(harness).change(harness.source);
+}
+
+/** The accepted generations announced so far, in order. */
+function acceptedEvents(harness: Harness): AcceptedGeneration[] {
+  return harness.events.flatMap((event) =>
+    event.event.kind === "generation-accepted" ? [event.event.accepted] : [],
+  );
+}
+
+// The rolling replay audit: Genes reports, in its generation report, a
+// replayed module whose new print differs. The session never publishes that
+// candidate: it announces the difference and builds the same revision again
+// on the same server (Genes dropped its cache, so that build prints every
+// module). A clean audit of the module clears it; a second difference of
+// the same module with no clean audit between them is AUDIT_REPEATED, and
+// the session turns reuse off (review of genes-ts #259, should fix 3 and 6).
+await withHarness(
+  "generation-reuse-replay-audit",
+  async (harness) => {
+    harness.compiler.steps.push(
+      { content: "export const value = 1;\n" },
+      { content: "export const value = 'stale-2';\n", replayAudit: ["inc.Stale"] },
+      { content: "export const value = 3;\n" },
+    );
+    await harness.session.start();
+    await harness.session.waitForIdle();
+    const descriptor = JSON.parse(harness.compiler.incrementalDescriptors[0]!) as {
+      readonly afterTyping: string;
+      readonly generation: string;
+      readonly audit: { readonly modules: number; readonly seed: number };
+    };
+    assert.equal(descriptor.afterTyping, "reuse");
+    assert.equal(descriptor.generation, "reuse");
+    assert.deepEqual(descriptor.audit, { modules: 2, seed: 0 });
+    editSource(harness, 2);
+    const [audit] = await outputChecks(harness, 1);
+    assert.deepEqual(audit, {
+      check: "replay-audit",
+      revision: 2,
+      result: "differs",
+      modules: ["inc.Stale"],
+    });
+    const repaired = await acceptedGeneration(harness, 2);
+    assert.equal(repaired.revision, 2, "the repair builds the same revision");
+    assert.deepEqual(
+      acceptedEvents(harness).map((accepted) => accepted.revision),
+      [1, 2],
+      "the stale candidate never became a generation",
+    );
+    assert.equal(
+      readFileSync(path.join(harness.root, "src-gen/index.ts"), "utf8"),
+      "export const value = 3;\n",
+    );
+    assert.equal(
+      new Set(harness.compiler.compatibilityDigests).size,
+      1,
+      "an audit difference keeps the server",
+    );
+
+    // A clean audit of inc.Stale clears it; the next difference is new.
+    harness.compiler.steps.push(
+      { content: "export const value = 4;\n", audited: ["inc.Stale"] },
+      { content: "export const value = 'stale-5';\n", replayAudit: ["inc.Stale"] },
+      { content: "export const value = 6;\n" },
+    );
+    editSource(harness, 4);
+    await acceptedGeneration(harness, 3);
+    editSource(harness, 5);
+    const second = (await outputChecks(harness, 2))[1];
+    assert.deepEqual(second, {
+      check: "replay-audit",
+      revision: 4,
+      result: "differs",
+      modules: ["inc.Stale"],
+    });
+    await acceptedGeneration(harness, 4);
+
+    // The same module again, with no clean audit between: reuse goes off.
+    harness.compiler.steps.push(
+      { content: "export const value = 'stale-7';\n", replayAudit: ["inc.Stale"] },
+      { content: "export const value = 8;\n" },
+      { content: "export const value = 9;\n" },
+    );
+    editSource(harness, 7);
+    const repeated = (await outputChecks(harness, 3))[2];
+    assert.deepEqual(repeated, {
+      check: "replay-audit",
+      revision: 5,
+      result: "differs",
+      modules: ["inc.Stale"],
+      code: "AUDIT_REPEATED",
+    });
+    await acceptedGeneration(harness, 5);
+    editSource(harness, 9);
+    await acceptedGeneration(harness, 6);
+    const descriptors = harness.compiler.incrementalDescriptors.map((text) =>
+      (JSON.parse(text!) as { readonly afterTyping: string }).afterTyping,
+    );
+    assert.deepEqual(
+      descriptors.slice(-2),
+      ["measure", "measure"],
+      "after AUDIT_REPEATED the session asks Genes for measure only",
+    );
+    assert.equal(harness.compiler.coldInvocations.length, 0, "no cold build");
+  },
+  undefined,
+  (options) => ({ ...options, generationReuse: { coldCheckEvery: 0 } }),
+);
+
+// The cold build of the output check: after every second accepted warm
+// generation the session builds the accepted revision in a new process and
+// compares the trees. An edit cancels it (the check stays due). A
+// difference starts a new server, builds the revision again, and checks the
+// generation of that rebuild at once.
+await withHarness(
+  "generation-reuse-cold-check",
+  async (harness) => {
+    harness.compiler.steps.push({ content: "export const value = 1;\n" });
+    await harness.session.start();
+    await acceptedGeneration(harness, 1);
+    assert.equal(harness.compiler.coldInvocations.length, 0, "one generation is not due");
+
+    harness.compiler.steps.push({ content: "export const value = 2;\n" });
+    harness.compiler.coldSteps.push({ content: "export const value = 2;\n" });
+    editSource(harness, 2);
+    await acceptedGeneration(harness, 2);
+    const [equal] = await outputChecks(harness, 1);
+    assert.deepEqual(equal, {
+      check: "cold-build",
+      revision: 2,
+      generation: 2,
+      result: "equal",
+      paths: [],
+    });
+    const cold = harness.compiler.coldInvocations[0]!;
+    assert.equal(
+      cold.arguments.some((argument) => argument.startsWith("genes.dev_incremental=")),
+      false,
+      "the cold build has no incremental define",
+    );
+    assert.equal(
+      cold.arguments.some((argument) => argument.startsWith("dump-path=")),
+      false,
+      "the cold build has no dump-path for Haxe's dependency lists",
+    );
+    const warm = harness.compiler.invocations.find((invocation) =>
+      invocation.arguments.some((argument) => argument.startsWith("genes.dev_incremental=")),
+    )!;
+    const descriptorArgument = warm.arguments.find((argument) =>
+      argument.startsWith("genes.dev_incremental="),
+    )!;
+    assert.deepEqual(
+      warm.arguments.filter((argument) => argument.startsWith("dump-path=")),
+      [`dump-path=${path.join(path.dirname(descriptorArgument.slice("genes.dev_incremental=".length)), "haxe-dependencies")}`],
+      "a build with the incremental define gives Haxe's dependency lists the session's own folder",
+    );
+    const candidates = path.join(harness.root, ".genes/dev/candidates");
+    assert.deepEqual(
+      path.relative(candidates, cold.candidateOutputFile).split(path.sep).slice(1),
+      ["output", "index.ts"],
+      "the cold tree is at the depth of a candidate folder",
+    );
+    assert.match(path.relative(candidates, cold.candidateOutputFile), /^cold-2-/u);
+    assert.equal(
+      existsSync(path.dirname(path.dirname(cold.candidateOutputFile))),
+      false,
+      "the private cold folder is removed",
+    );
+
+    harness.compiler.steps.push({ content: "export const value = 3;\n" });
+    editSource(harness, 3);
+    await acceptedGeneration(harness, 3);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(harness.compiler.coldInvocations.length, 1, "the count starts again");
+
+    const started = deferred<void>();
+    const hold = deferred<void>();
+    harness.compiler.coldSteps.push(
+      { started, hold },
+      { content: "export const value = 'cold';\n" },
+      { content: "export const value = 6;\n" },
+    );
+    harness.compiler.steps.push(
+      { content: "export const value = 4;\n" },
+      { content: "export const value = 5;\n" },
+      { content: "export const value = 6;\n" },
+    );
+    editSource(harness, 4);
+    await acceptedGeneration(harness, 4);
+    await started.promise;
+    const serversBefore = new Set(harness.compiler.compatibilityDigests).size;
+    editSource(harness, 5);
+    const cancelled = (await outputChecks(harness, 2))[1];
+    assert.deepEqual(cancelled, {
+      check: "cold-build",
+      revision: 4,
+      generation: 4,
+      result: "cancelled",
+      paths: [],
+    });
+    await acceptedGeneration(harness, 5);
+    const differs = (await outputChecks(harness, 3))[2];
+    assert.deepEqual(differs, {
+      check: "cold-build",
+      revision: 5,
+      generation: 5,
+      result: "differs",
+      paths: ["src-gen/index.ts"],
+    });
+    const repaired = await acceptedGeneration(harness, 6);
+    assert.equal(repaired.revision, 5, "the repair builds the same revision");
+    assert.equal(
+      new Set(harness.compiler.compatibilityDigests).size,
+      serversBefore + 1,
+      "a cold-build difference starts a new server",
+    );
+    const verified = (await outputChecks(harness, 4))[3];
+    assert.deepEqual(verified, {
+      check: "cold-build",
+      revision: 5,
+      generation: 6,
+      result: "equal",
+      paths: [],
+    }, "the repaired generation is checked at once");
+    assert.equal(harness.compiler.coldInvocations.length, 4);
+  },
+  undefined,
+  (options) => ({
+    ...options,
+    generationReuse: { auditModules: 0, coldCheckEvery: 2, coldCheckIdleMs: 0 },
+  }),
+);
+
+// A cold Haxe failure while the warm build passed is a divergence: it is
+// reported with its output (private paths removed) and repaired like a
+// difference. A difference that survives the repair with a new server is
+// COLD_DIFFERS_AFTER_REPAIR, and the session repairs no cold difference
+// again (review of genes-ts #259, should fix 5 and 6).
+await withHarness(
+  "generation-reuse-cold-failure-and-breaker",
+  async (harness) => {
+    harness.compiler.steps.push(
+      { content: "export const value = 1;\n" },
+      { content: "export const value = 1;\n" },
+    );
+    harness.compiler.coldSteps.push(
+      { fail: `${harness.root}/src/Main.hx:1: characters 1-5 : Type not found : Missing` },
+      { content: "export const value = 'cold-b';\n" },
+    );
+    await harness.session.start();
+    const [failed] = await outputChecks(harness, 1);
+    assert.deepEqual(failed, {
+      check: "cold-build",
+      revision: 1,
+      generation: 1,
+      result: "differs",
+      paths: [],
+      code: "COLD_BUILD_FAILED",
+      message: "<project>/src/Main.hx:1: characters 1-5 : Type not found : Missing",
+    });
+    await acceptedGeneration(harness, 2);
+    const survived = (await outputChecks(harness, 2))[1];
+    assert.deepEqual(survived, {
+      check: "cold-build",
+      revision: 1,
+      generation: 2,
+      result: "differs",
+      paths: ["src-gen/index.ts"],
+      code: "COLD_DIFFERS_AFTER_REPAIR",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await harness.session.waitForIdle();
+    assert.equal(harness.session.inspect().accepted?.generation, 2, "no second repair");
+    const servers = new Set(harness.compiler.compatibilityDigests).size;
+    assert.equal(servers, 2, "one repair with a new server");
+
+    harness.compiler.steps.push({ content: "export const value = 3;\n" });
+    harness.compiler.coldSteps.push({ content: "export const value = 'cold-c';\n" });
+    editSource(harness, 3);
+    await acceptedGeneration(harness, 3);
+    const later = (await outputChecks(harness, 3))[2];
+    assert.equal(later!.check === "cold-build" && later!.code, "COLD_DIFFERS_AFTER_REPAIR");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await harness.session.waitForIdle();
+    assert.equal(harness.session.inspect().accepted?.generation, 3, "still no repair");
+    assert.equal(new Set(harness.compiler.compatibilityDigests).size, servers);
+  },
+  undefined,
+  (options) => ({
+    ...options,
+    generationReuse: { auditModules: 0, coldCheckEvery: 1, coldCheckIdleMs: 0 },
+  }),
+);
+
+// The idle delay: a due cold build waits until the session has been idle
+// for coldCheckIdleMs. An edit in that time postpones it, without an event,
+// to the next accepted generation (review of genes-ts #259, should fix 4).
+await withHarness(
+  "generation-reuse-cold-check-idle-delay",
+  async (harness) => {
+    harness.compiler.steps.push(
+      { content: "export const value = 1;\n" },
+      { content: "export const value = 2;\n" },
+    );
+    harness.compiler.coldSteps.push({ content: "export const value = 2;\n" });
+    await harness.session.start();
+    await acceptedGeneration(harness, 1);
+    editSource(harness, 2);
+    await acceptedGeneration(harness, 2);
+    assert.equal(
+      harness.compiler.coldInvocations.length,
+      0,
+      "the edit inside the idle time postponed the cold build of generation 1",
+    );
+    const [check] = await outputChecks(harness, 1);
+    assert.deepEqual(check, {
+      check: "cold-build",
+      revision: 2,
+      generation: 2,
+      result: "equal",
+      paths: [],
+    });
+    assert.equal(harness.compiler.coldInvocations.length, 1);
+  },
+  undefined,
+  (options) => ({
+    ...options,
+    generationReuse: { auditModules: 0, coldCheckEvery: 1, coldCheckIdleMs: 300 },
+  }),
+);
+
+// Review of genes-ts #259, must fix 2: an edit that the watcher has not
+// reported yet when the cold build ends must cancel the check. The cold
+// build read the edited source; comparing it with the older published tree
+// would report a false difference and start a new server. The session
+// reconciles the inputs under a read lease before it starts the cold build
+// and again before the result counts.
+await withHarness(
+  "generation-reuse-cold-check-reconciles",
+  async (harness) => {
+    harness.compiler.steps.push({ content: "export const value = 1;\n" });
+    const started = deferred<void>();
+    const hold = deferred<void>();
+    harness.compiler.coldSteps.push({
+      started,
+      hold,
+      content: "export const value = 2;\n",
+    });
+    await harness.session.start();
+    await acceptedGeneration(harness, 1);
+    await started.promise;
+    writeFileSync(harness.source, "class Main { static var v = 2; }\n", "utf8");
+    currentWatch(harness).reconciliationChanges.push(harness.source);
+    harness.compiler.steps.push({ content: "export const value = 2;\n" });
+    // The cold build of generation 2, which the edit makes due, is equal.
+    harness.compiler.coldSteps.push({ content: "export const value = 2;\n" });
+    hold.resolve();
+    const [check] = await outputChecks(harness, 1);
+    assert.deepEqual(
+      check,
+      {
+        check: "cold-build",
+        revision: 1,
+        generation: 1,
+        result: "cancelled",
+        paths: [],
+      },
+      `an unreported edit must cancel the cold build: ${JSON.stringify(check)}`,
+    );
+    await acceptedGeneration(harness, 2);
+    const next = (await outputChecks(harness, 2))[1];
+    assert.deepEqual(next, {
+      check: "cold-build",
+      revision: 2,
+      generation: 2,
+      result: "equal",
+      paths: [],
+    });
+    assert.equal(
+      new Set(harness.compiler.compatibilityDigests).size,
+      1,
+      "a cancelled cold build keeps the server",
+    );
+  },
+  undefined,
+  (options) => ({
+    ...options,
+    generationReuse: { auditModules: 0, coldCheckEvery: 1, coldCheckIdleMs: 0 },
+  }),
+);
+
 console.log("genes tooling development session runtime: ok");

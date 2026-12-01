@@ -1,0 +1,1257 @@
+import genes.incremental.GenerationCache;
+import genes.incremental.GenerationChangeSet;
+import genes.incremental.IncrementalRequest;
+import haxe.macro.Context;
+
+/**
+ * Checks rules of incremental generation on their own, with made-up inputs:
+ * the output lines of the session key, the clean rule for a module without a
+ * declaration stamp, the refusal of `"generation": "compare"` and `"reuse"`
+ * without `"afterTyping": "reuse"`, and the rules that slice S1 added before
+ * any replay (the items of the review of #243): same-object proofs (item 1),
+ * "left the program" from the current request (item 3), sources inside the
+ * folder where output paths part (item 4), rule 6 for modules without an
+ * output file (item 6), and no replay from a cache of afterTyping
+ * `"measure"` (item 7).
+ *
+ * Why: these are the three changes that the G2 design review requires
+ * before stored output may be replayed. A request sequence shows only the
+ * cases that Haxe can produce today. Haxe 4.3.7 gives every declaration to
+ * the after-typing callback, also a type that a macro defines there, so no
+ * real request has a generated module with an empty epoch list. The rule
+ * must still hold if that changes, so this probe calls
+ * `GenerationCache.decide` directly. Each case differs from a clean case in
+ * one input.
+ *
+ * What: `check()` is an init macro. It reports a fatal error for the first
+ * case with a wrong answer. When all cases pass it prints one line,
+ * `clean-rule-probe:ok (<n> cases)`, which `yarn test:compiler-server:shadow`
+ * requires. It changes the generation cache of its own compiler process
+ * only; run it with `--no-output` in a new process.
+ */
+/** Optional inputs of `CleanRuleProbe.store`. */
+private typedef StoreOptions = {
+  final ?answers: Array<String>;
+  final ?mapSources: Array<String>;
+  final ?outputFolder: String;
+  final ?underReuse: Bool;
+}
+
+/** Optional inputs of `CleanRuleProbe.facts`. */
+private typedef FactOptions = {
+  final ?absent: Array<String>;
+  final ?proofs: Map<String, Null<String>>;
+  final ?failures: Array<String>;
+  final ?outputFolder: String;
+}
+
+class CleanRuleProbe {
+  static inline final OUTPUT = '/p/cand/rev-3/output';
+  static inline final KEY = 'probe session key';
+  static inline final DIGEST = 'probe reserved names';
+  static var cases = 0;
+
+  public static function check(): Void {
+    checkOutputLines();
+    checkUnstamped();
+    checkRefusal();
+    checkReplayRules();
+    checkEmissionFeatures();
+    checkExcludedMetadata();
+    checkMetadataHolders();
+    checkBodyHolderReads();
+    checkMetadataFingerprint();
+    checkDeclarationOrder();
+    checkStepInputs();
+    Sys.println('clean-rule-probe:ok ($cases cases)');
+  }
+
+  /** Required change 1: no absolute output path in the session key. */
+  static function checkOutputLines(): Void {
+    final root = '/p';
+    final first = GenerationChangeSet.outputKeyLines('/p/.genes/dev/candidates/revision-3-ab/output/index.tsx',
+      root);
+    expectText('candidate folder',
+      'output-root ../../../../..\noutput-file index.tsx\n', first);
+    expectText('sibling candidate folder keeps the lines', first,
+      GenerationChangeSet.outputKeyLines('/p/.genes/dev/candidates/revision-4-cd/output/index.tsx',
+        root));
+    expectDifferent('folder at another depth', first,
+      GenerationChangeSet.outputKeyLines('/p/.genes/dev/candidates/revision-4-cd/index.tsx',
+        root));
+    expectDifferent('other extension', first,
+      GenerationChangeSet.outputKeyLines('/p/.genes/dev/candidates/revision-3-ab/output/index.ts',
+        root));
+    expectDifferent('other file name', first,
+      GenerationChangeSet.outputKeyLines('/p/.genes/dev/candidates/revision-3-ab/output/main.tsx',
+        root));
+    expectText('output folder is the project root',
+      'output-root .\noutput-file index.tsx\n',
+      GenerationChangeSet.outputKeyLines('/p/index.tsx', root));
+    expectText('output outside the project root names the way back',
+      'output-root ../../p\noutput-file index.tsx\n',
+      GenerationChangeSet.outputKeyLines('/q/out/index.tsx', root));
+    expectText('sibling folders outside the project root',
+      GenerationChangeSet.outputKeyLines('/q/out/index.tsx', root),
+      GenerationChangeSet.outputKeyLines('/q/out2/index.tsx', root));
+  }
+
+  /** Required change 2: a module with no observed declaration stamp is never clean. */
+  static function checkUnstamped(): Void {
+    final epochs = [
+      'app.Clean' => 'class:app.Clean@n:1',
+      'app.Unstamped' => '',
+      'app.Reader' => 'class:app.Reader@n:1',
+      'app.Index' => 'class:app.Index@n:1'
+    ];
+    final fingerprints = [
+      'app.Clean' => 'f-clean',
+      'app.Unstamped' => 'f-unstamped',
+      'app.Reader' => 'f-reader',
+      'app.Index' => 'f-index'
+    ];
+    store(epochs, fingerprints, [], ['app.Reader' => ['app.Unstamped']]);
+    final decision = GenerationCache.decide(facts(epochs, fingerprints));
+    switch decision {
+      case Rules(clean, dirty):
+        expectState('stamped module with equal epochs', true, clean, dirty,
+          'app.Clean', null);
+        // Both epoch lists are empty, so their texts are equal. Before the
+        // rule, this module was clean.
+        expectState('module with no declaration stamp, both lists empty',
+          false, clean, dirty, 'app.Unstamped', 'no declaration stamp');
+        expectState('module that read an unstamped module by name', false,
+          clean, dirty, 'app.Reader',
+          'read app.Unstamped by name, and it changed or has no declaration stamp');
+      default:
+        fail('unstamped module', 'Rules', Std.string(decision));
+    }
+    // An unstamped module whose fingerprint changed: nothing says that Haxe
+    // did not type it again, so rule 6 falls back as for a kept module.
+    final changed = fingerprints.copy();
+    changed.set('app.Unstamped', 'f-unstamped-2');
+    switch GenerationCache.decide(facts(epochs, changed)) {
+      case Fallback(_):
+        cases++;
+      case other:
+        fail('unstamped module with a changed fingerprint', 'Fallback',
+          Std.string(other));
+    }
+    // A module that had a stamp, has none now and is absent from the
+    // generator list left the program (the last use of a type, a deleted
+    // module). It is dirty, and its changed fingerprint must not make the
+    // whole request fall back (item 3: decided from this request).
+    final stored = epochs.copy();
+    stored.set('app.Gone', 'class:app.Gone@n:1');
+    final storedFingerprints = fingerprints.copy();
+    storedFingerprints.set('app.Gone', 'f-gone');
+    store(stored, storedFingerprints, [], []);
+    switch GenerationCache.decide(facts(epochs, fingerprints)) {
+      case Rules(clean, dirty):
+        expectState('module that left the program', false, clean, dirty,
+          'app.Gone', 'left the program');
+      case other:
+        fail('module that left the program', 'Rules', Std.string(other));
+    }
+    // A read outside any module, of a module without a stamp.
+    store(epochs, fingerprints, ['app.Unstamped'], []);
+    switch GenerationCache.decide(facts(epochs, fingerprints)) {
+      case Fallback(_):
+        cases++;
+      case other:
+        fail('read outside any module of an unstamped module', 'Fallback',
+          Std.string(other));
+    }
+    GenerationCache.drop();
+  }
+
+  /** Required change 3: compare needs `afterTyping: "reuse"`. */
+  static function checkRefusal(): Void {
+    expectRefusal('compare with reuse', null, CompareClean, Reuse);
+    expectRefusal('compare with measure', 'compare-needs-after-typing-reuse',
+      CompareClean, Measure);
+    expectRefusal('compare with compare', 'compare-needs-after-typing-reuse',
+      CompareClean, Compare);
+    expectRefusal('measure with measure', null, MeasureClean, Measure);
+    expectRefusal('no generation value', null, Regenerate, Measure);
+    expectRefusal('reuse with reuse', null, ReuseClean, Reuse);
+    expectRefusal('reuse with measure', 'reuse-needs-after-typing-reuse',
+      ReuseClean, Measure);
+    expectRefusal('reuse with compare', 'reuse-needs-after-typing-reuse',
+      ReuseClean, Compare);
+  }
+
+  /**
+   * Every feature that a Genes emitter adds with a literal name
+   * (`addFeature("...")`) must be in `GenerationCache.EMISSION_FEATURES`.
+   *
+   * Why: the checks before emission compare a clean module's feature
+   * answers with the answers before the first module is printed. That is
+   * exact only for features that no printing adds; a module that asked for
+   * one of the others is never clean (rule 10). A new `addFeature` call that
+   * is missing from the list would make that check unsound, so this case
+   * reads the sources under `src/genes` and fails for it.
+   */
+  static function checkEmissionFeatures(): Void {
+    final generator = Context.resolvePath('genes/Generator.hx');
+    final root = haxe.io.Path.directory(sys.FileSystem.absolutePath(generator));
+    final call = ~/addFeature\(\s*["']([^"']+)["']\s*\)/;
+    var found = 0;
+    for (file in haxeFiles(root)) {
+      var text = sys.io.File.getContent(file);
+      while (call.match(text)) {
+        final feature = call.matched(1);
+        found++;
+        if (GenerationCache.EMISSION_FEATURES.indexOf(feature) < 0)
+          fail('emission feature list',
+            'addFeature("$feature") in $file to be ' +
+            'in GenerationCache.EMISSION_FEATURES',
+            'it is missing');
+        text = call.matchedRight();
+      }
+    }
+    cases++;
+    if (found == 0)
+      fail('emission feature list',
+        'at least one addFeature call under $root', 'none');
+  }
+
+  /**
+   * The metadata names that the fingerprint leaves out
+   * (`ModuleFingerprint.EXCLUDED_META`) must not be read by any Genes source
+   * outside `genes.incremental`, except by the readers that the reason
+   * names. Today only `:genes.generate` has one: `Generator.needsGen`, on the
+   * classic path, which incremental generation never serves.
+   *
+   * Why: a left-out name that an emitter reads would let a module's output
+   * change without a fingerprint change (review of #244, round 2, N1).
+   */
+  static function checkExcludedMetadata(): Void {
+    final allowed = [':genes.generate' => ['Generator.hx']];
+    final generator = Context.resolvePath('genes/Generator.hx');
+    final root = haxe.io.Path.directory(sys.FileSystem.absolutePath(generator));
+    for (name => reason in genes.incremental.ModuleFingerprint.EXCLUDED_META) {
+      cases++;
+      if (reason.length == 0)
+        fail('excluded metadata $name', 'a reason', 'none');
+      final readers = allowed.exists(name) ? allowed.get(name) : [];
+      for (file in haxeFiles(root)) {
+        if (file.indexOf('/incremental/') >= 0
+          || readers.indexOf(haxe.io.Path.withoutDirectory(file)) >= 0)
+          continue;
+        final text = sys.io.File.getContent(file);
+        if (text.indexOf("'" + name + "'") >= 0
+          || text.indexOf('"' + name + '"') >= 0)
+          fail('excluded metadata $name',
+            'no reader outside genes.incremental', 'a reader in $file');
+      }
+    }
+  }
+
+  /**
+   * The macro API of the running Haxe has exactly four kinds of metadata
+   * holder, `ClassField`, `EnumField`, `BaseType` and `TVar`, and one more
+   * writer after typing, `BaseType.exclude()` (genes-f8vc.9.27).
+   *
+   * Why: the replay is sound for macro writes only if each holder kind has
+   * a check. Declarations, their fields, constructors, type parameters and
+   * declared structures are compared by `GenerationChangeSet
+   * .compareMetadata` and the fingerprints (#249); `exclude()` by the
+   * fingerprints and the stored walk; the holders that only a typed body
+   * declares or names by the recorded answers of `SignatureCache` (local
+   * function type parameters, structures of the declared types of locals);
+   * the metadata of a `TVar` itself is a documented limit. A Haxe version
+   * with another holder or writer must fail here first, so that someone
+   * gives it a check.
+   */
+  static function checkMetadataHolders(): Void {
+    final source = sys.io.File.getContent(Context.resolvePath('haxe/macro/Type.hx'));
+    final owners = [];
+    var owner = '';
+    final declaration = ~/^\s*typedef\s+(\w+)/;
+    final holder = ~/\bmeta\b[^;]*:\s*(Null<)?MetaAccess\b/;
+    final writer = ~/\bfunction\s+exclude\s*\(/;
+    for (line in source.split('\n')) {
+      if (declaration.match(line))
+        owner = declaration.matched(1);
+      if (holder.match(line))
+        owners.push(owner);
+      if (writer.match(line))
+        owners.push('$owner.exclude');
+    }
+    cases++;
+    expectText('metadata holders and writers of the macro API',
+      'ClassField EnumField BaseType BaseType.exclude TVar', owners.join(' '));
+  }
+
+  /**
+   * The type parameters that a local function declares (`TVar.extra`) are
+   * read only through `SignatureCache.localTypeParameters`, which records
+   * their metadata for the replay; and the readers of a local variable's
+   * own metadata (`TVar.meta`), which the replay cannot ask again, are the
+   * listed ones (genes-f8vc.9.27).
+   *
+   * Why: a read of `.extra` beside the accessor could print metadata that no
+   * answer records, so a clean module could replay stale output. Haxe 4.3.7
+   * gives the metadata of a `TVar` only as a copy made when a typed body is
+   * decoded; asking it again would read every body, so it stays a limit
+   * ("Body metadata" in `docs/INCREMENTAL_AFTER_TYPING.md`). A new reader of
+   * it must update that limit and this list. The scan reads the sources
+   * under `src/genes` without their comments, by the variable names that
+   * Genes uses for a `TVar` (`v`, `variable`, `local`, `tvar`, `<...>.v`).
+   *
+   * It also checks `ModuleFingerprint.holdsStructure`, which decides which
+   * declared types `SignatureCache` keeps.
+   */
+  static function checkBodyHolderReads(): Void {
+    final generator = Context.resolvePath('genes/Generator.hx');
+    final root = haxe.io.Path.directory(sys.FileSystem.absolutePath(generator));
+    final extra = ~/\.extra\b/;
+    final localMeta = ~/(\b(v|variable|local|tvar)|\.v)\.meta\b/;
+    final allowedMeta = [
+      'DependencyPlanBuilder.hx' => 2,
+      'TsModuleEmitter.hx' => 3,
+      'DefinitionEmitter.hx' => 1
+    ];
+    final comment = ~/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
+    for (file in haxeFiles(root)) {
+      final name = haxe.io.Path.withoutDirectory(file);
+      final text = comment.replace(sys.io.File.getContent(file), '');
+      if (name != 'SignatureCache.hx' && extra.match(text))
+        fail('local function type parameters',
+          'no read of .extra outside SignatureCache', 'one in $file');
+      var count = 0;
+      var rest = text;
+      while (localMeta.match(rest)) {
+        count++;
+        rest = localMeta.matchedRight();
+      }
+      final allowed = allowedMeta.exists(name) ? allowedMeta.get(name) : 0;
+      if (count != allowed)
+        fail('readers of local variable metadata in $name', '$allowed',
+          '$count');
+    }
+    cases += 2;
+    final pos = Context.currentPos();
+    final holds = (text: String) ->
+      genes.incremental.ModuleFingerprint.holdsStructure(Context.typeof(Context.parse('(null : $text)',
+        pos)));
+    expectBool('a structure in Null<...> is a body holder', true,
+      holds('Null<{bv: Int}>'));
+    expectBool('a structure in a function result is a body holder', true,
+      holds('Int -> {av: Int}'));
+    expectBool('Array<Int> holds no structure', false, holds('Array<Int>'));
+  }
+
+  /**
+   * genes-zt9w: the fingerprint of a module does not depend on where Haxe
+   * lists a declaration that can never be a member, but keeps the list
+   * order of every declaration that can be one.
+   *
+   * Why: Haxe 4.3.7 can list the declarations of a module that it did not
+   * type again in another order. In Caffeine, the first warm request after
+   * a cold build moved `haxe.Constraints.IMap` from last to first, and the
+   * whole program fell back to a full generation. An abstract, an extern
+   * class or an extern enum is never printed, so its place does not count.
+   * The order of the other declarations can reach output: the member list
+   * follows it, and `Module.addTypes` prints only the first of two classes
+   * with one emitted name (review of genes-ts #262).
+   *
+   * Cases: `of` with the declarations of `haxe.Constraints` in the cold and
+   * the warm order of that request, and with the declarations of
+   * `inc.OrderM` (the shadow rows `ORDER`), gives one text; `of` with the
+   * two classes of `inc.OrderPair` or of `inc.OrderTwin` in both orders
+   * gives two texts; `unlisted` and `ofExtern` with two declarations in
+   * both orders give one text; `of` still sees a missing declaration;
+   * `members` with two members in both orders gives two texts.
+   */
+  static function checkDeclarationOrder(): Void {
+    final imap = Context.getType('haxe.Constraints.IMap');
+    final callable = Context.getType('haxe.Constraints.Function');
+    final flat = Context.getType('haxe.Constraints.FlatEnum');
+    final notVoid = Context.getType('haxe.Constraints.NotVoid');
+    final constructible = Context.getType('haxe.Constraints.Constructible');
+    final cold = [callable, flat, notVoid, constructible, imap];
+    final warm = [imap, callable, flat, notVoid, constructible];
+    final of = (types: Array<haxe.macro.Type>) ->
+      genes.incremental.ModuleFingerprint.of(types, [], []);
+    expectText('declaration order: haxe.Constraints, cold and warm order',
+      of(cold), of(warm));
+    expectDifferent('declaration order: a missing declaration still counts',
+      of(cold), of([callable, flat, notVoid, constructible]));
+    final orderM = Context.getType('inc.OrderM');
+    final native = Context.getType('inc.OrderM.OrderMNative');
+    expectText('declaration order: inc.OrderM, source and moved order',
+      of([native, orderM]), of([orderM, native]));
+    final pairA = Context.getType('inc.OrderPair.OrderPairA');
+    final pairB = Context.getType('inc.OrderPair.OrderPairB');
+    expectDifferent('declaration order: two members swap', of([pairA, pairB]),
+      of([pairB, pairA]));
+    // This case runs in an init macro, before Haxe applies `@:native`, so
+    // the two classes still have their own names here: it checks list
+    // order, not the twin itself. The shadow rows `ORDER` for
+    // `inc.OrderTwin` test the twin, where both classes are `OrderTwinX`
+    // and only `@:realPath` tells them apart.
+    final twinA = Context.getType('inc.OrderTwin.OrderTwinA');
+    final twinB = Context.getType('inc.OrderTwin.OrderTwinB');
+    expectDifferent('declaration order: two classes with one emitted name swap',
+      of([twinA, twinB]), of([twinB, twinA]));
+    final unlisted = (types: Array<haxe.macro.Type>) ->
+      genes.incremental.ModuleFingerprint.unlisted(types, _ -> false);
+    expectText('declaration order: unlisted declarations',
+      unlisted([callable, imap]), unlisted([imap, callable]));
+    function classOf(type: haxe.macro.Type): haxe.macro.Type.ClassType {
+      return switch type {
+        case TInst(ref, _): ref.get();
+        default: throw 'not a class: $type';
+      }
+    }
+    final orderZ = Context.getType('inc.OrderZ');
+    expectText('declaration order: an extern-only module',
+      genes.incremental.ModuleFingerprint.ofExtern([classOf(native), classOf(imap)]),
+      genes.incremental.ModuleFingerprint.ofExtern([classOf(imap), classOf(native)]));
+    final first: genes.Module.Member = MClass(classOf(orderM), [], []);
+    final second: genes.Module.Member = MClass(classOf(orderZ), [], []);
+    expectDifferent('declaration order: the member list keeps its order',
+      genes.incremental.ModuleFingerprint.members([first, second], _ -> true),
+      genes.incremental.ModuleFingerprint.members([second, first], _ -> true));
+  }
+
+  /**
+   * Stage 3, slice S2 (must fix of the review of genes-ts #247): the text of
+   * `WalkTarget.inputsOf`, which each stored walk step records and
+   * `IncrementalShadow.checkStoredTarget` compares, changes when the
+   * target's metadata changes and when `exclude()` makes it extern; and
+   * `WalkTarget.takesStep` stops taking a step to it once it is extern. It
+   * runs last, because `exclude()` cannot be undone in this process.
+   */
+  static function checkStepInputs(): Void {
+    final pos = Context.currentPos();
+    final declaration: haxe.macro.Type.ModuleType = switch Context.getType('inc.ExclOwner.ExclEarly') {
+      case TEnum(ref, _): TEnumDecl(ref);
+      default:
+        Context.fatalError('clean-rule-probe: inc.ExclOwner.ExclEarly is not an enum',
+          pos);
+    }
+    final enm = switch declaration {
+      case TEnumDecl(ref): ref.get();
+      default: Context.fatalError('clean-rule-probe: no enum', pos);
+    }
+    final text = () ->
+      genes.WalkTarget.inputsText(genes.WalkTarget.inputsOf(declaration));
+    final before = text();
+    expectBool('step inputs: a plain enum takes a step', true,
+      genes.WalkTarget.takesStep(genes.WalkTarget.inputsOf(declaration)));
+    enm.meta.add(':probe.mark', [], pos);
+    expectDifferent('step inputs: metadata added', before, text());
+    enm.meta.remove(':probe.mark');
+    expectText('step inputs: metadata removed again', before, text());
+    final enmType = switch declaration {
+      case TEnumDecl(ref): haxe.macro.Type.TEnum(ref, []);
+      default: Context.fatalError('clean-rule-probe: no enum', pos);
+    }
+    final fingerprintBefore = genes.incremental.ModuleFingerprint.of([enmType],
+      [], []);
+    final unlistedBefore = genes.incremental.ModuleFingerprint.unlisted([enmType],
+      _ -> false);
+    final declBeforeBuf = new StringBuf();
+    genes.incremental.ModuleFingerprint.addDeclaration(declBeforeBuf,
+      declaration);
+    enm.exclude();
+    expectDifferent('step inputs: exclude() makes the enum extern', before,
+      text());
+    expectBool('step inputs: an extern enum takes no step', false,
+      genes.WalkTarget.takesStep(genes.WalkTarget.inputsOf(declaration)));
+    expectDifferent('fingerprint: exclude() on a lone enum changes of()',
+      fingerprintBefore,
+      genes.incremental.ModuleFingerprint.of([enmType], [], []));
+    expectDifferent('fingerprint: exclude() on a lone enum changes unlisted()',
+      unlistedBefore,
+      genes.incremental.ModuleFingerprint.unlisted([enmType], _ -> false));
+    final declAfterBuf = new StringBuf();
+    genes.incremental.ModuleFingerprint.addDeclaration(declAfterBuf,
+      declaration);
+    expectText('fingerprint: addDeclaration() ignores enm.isExtern before DCE',
+      declBeforeBuf.toString(), declAfterBuf.toString());
+  }
+
+  /**
+   * Metadata with its arguments is part of the fingerprint
+   * (`ModuleFingerprint.metaText`), as a set: each change of a name or an
+   * argument on a field, a class, an enum constructor, an abstract or a
+   * typedef changes the text; an entry added twice, in another order, or a
+   * left-out name does not. The same holds for the fields of an extern-only
+   * module (`ModuleFingerprint.ofExtern`, L1 of genes-f8vc.9.24) and for the
+   * fields of anonymous structures in a typedef body and in class field
+   * types (`ModuleFingerprint.anonymousText`, L2), for the fields of
+   * anonymous structures in type-parameter constraints
+   * and for the metadata of a type parameter itself, also one that a
+   * structure field declares (M3 of the cross-model review of #246)
+   * (`ModuleFingerprint.constraintText`, L5 of genes-f8vc.9.26 and M1 of
+   * the review of #246), and for a
+   * member that the walk adds late, in the final member list
+   * (`ModuleFingerprint.members`, L6). The cases change the
+   * metadata of fixture types
+   * in this compiler process only (the probe runs with `--no-output`) and
+   * remove it again.
+   */
+  static function checkMetadataFingerprint(): Void {
+    final pos = Context.currentPos();
+    final arg = (text: String) -> [
+      {
+        expr: haxe.macro.Expr.ExprDef.EConst(CString(text, DoubleQuotes)),
+        pos: pos
+      }
+    ];
+    function cycleText(name: String, print: () -> String,
+        meta: haxe.macro.Type.MetaAccess): Void {
+      final before = print();
+      meta.add(':probe.mark', arg('a'), pos);
+      final marked = print();
+      expectDifferent('$name: metadata added', before, marked);
+      meta.add(':probe.mark', arg('a'), pos);
+      expectText('$name: the same entry twice', marked, print());
+      meta.remove(':probe.mark');
+      meta.add(':probe.mark', arg('b'), pos);
+      expectDifferent('$name: another argument', marked, print());
+      meta.remove(':probe.mark');
+      meta.add(':used', [], pos);
+      expectText('$name: a left-out name', before, print());
+      meta.remove(':used');
+      expectText('$name: metadata removed again', before, print());
+    }
+    function cycle(name: String, type: haxe.macro.Type,
+        meta: haxe.macro.Type.MetaAccess, ?externOnly: Bool): Void {
+      cycleText(name,
+        () ->
+          externOnly == true ? genes.incremental.ModuleFingerprint.ofExtern([
+          switch type {
+            case TInst(ref, _):
+              ref.get();
+            default:
+              throw 'an extern-only module holds classes only';
+          }
+        ]) : genes.incremental.ModuleFingerprint.of([type], [], []), meta);
+    }
+    final target = Context.getType('inc.MetaTarget');
+    switch target {
+      case TInst(ref, _):
+        cycle('class', target, ref.get().meta);
+        for (field in ref.get().statics.get())
+          if (field.name == 'value')
+            cycle('static field', target, field.meta);
+      default:
+        fail('metadata fingerprint', 'class inc.MetaTarget',
+          Std.string(target));
+    }
+    final shape = Context.getType('inc.Shape');
+    switch shape {
+      case TEnum(ref, _):
+        cycle('enum', shape, ref.get().meta);
+        final circle = ref.get().constructs.get('Circle');
+        if (circle == null)
+          fail('metadata fingerprint', 'constructor inc.Shape.Circle', 'none');
+        else
+          cycle('enum constructor', shape, circle.meta);
+      default:
+        fail('metadata fingerprint', 'enum inc.Shape', Std.string(shape));
+    }
+    final color = Context.getType('inc.Color');
+    switch color {
+      case TAbstract(ref, _):
+        cycle('abstract', color, ref.get().meta);
+      default:
+        fail('metadata fingerprint', 'abstract inc.Color', Std.string(color));
+    }
+    final bag = Context.getType('inc.Env.Bag');
+    switch bag {
+      case TType(ref, _):
+        cycle('typedef', bag, ref.get().meta);
+      default:
+        fail('metadata fingerprint', 'typedef inc.Env.Bag', Std.string(bag));
+    }
+    // genes-f8vc.9.24, L1: the fields of an extern-only module.
+    final api = Context.getType('inc.ExtApi');
+    switch api {
+      case TInst(ref, _):
+        cycle('extern class', api, ref.get().meta, true);
+        for (field in ref.get().statics.get())
+          if (field.name == 'parseInt')
+            cycle('extern static field', api, field.meta, true);
+      default:
+        fail('metadata fingerprint', 'extern class inc.ExtApi',
+          Std.string(api));
+    }
+    // genes-f8vc.9.24, L2: the fields of anonymous structures, in a typedef
+    // body and in each place of a class field type.
+    function anonymousField(owner: String, type: haxe.macro.Type,
+        name: String): Null<haxe.macro.Type.ClassField> {
+      return switch type {
+        case TAnonymous(ref):
+          var found: Null<haxe.macro.Type.ClassField> = null;
+          for (field in ref.get().fields)
+            if (field.name == name)
+              found = field;
+          found;
+        case TInst(_, [param]): anonymousField(owner, param, name);
+        case TFun(args, result):
+          var found = anonymousField(owner, result, name);
+          for (arg in args)
+            if (found == null)
+              found = anonymousField(owner, arg.t, name);
+          found;
+        case TLazy(get): anonymousField(owner, get(), name);
+        default: null;
+      }
+    }
+    function anonymousCycle(label: String, owner: haxe.macro.Type,
+        type: haxe.macro.Type, name: String): Void {
+      final field = anonymousField(label, type, name);
+      if (field == null)
+        fail('metadata fingerprint', '$label: anonymous field $name', 'none');
+      else
+        cycle(label, owner, field.meta);
+    }
+    final chain = Context.getType('inc.Chain.ChainB');
+    switch chain {
+      case TType(ref, _):
+        anonymousCycle('typedef anonymous field', chain, ref.get().type, 'x');
+      default:
+        fail('metadata fingerprint', 'typedef inc.Chain.ChainB',
+          Std.string(chain));
+    }
+    final anonSig = Context.getType('inc.AnonSig');
+    switch anonSig {
+      case TInst(ref, _):
+        for (field in ref.get().statics.get())
+          switch field.name {
+            case 'point':
+              anonymousCycle('anonymous field in a variable type', anonSig,
+                field.type, 'x');
+            case 'take':
+              anonymousCycle('anonymous field in an argument', anonSig,
+                field.type, 'y');
+            case 'make':
+              anonymousCycle('anonymous field in a result', anonSig,
+                field.type, 'z');
+            case 'rows':
+              anonymousCycle('anonymous field in a type argument', anonSig,
+                field.type, 'w');
+            default:
+          }
+      default:
+        fail('metadata fingerprint', 'class inc.AnonSig', Std.string(anonSig));
+    }
+    // genes-f8vc.9.26, L5: the fields of anonymous structures in
+    // type-parameter constraints, at each place that declares type
+    // parameters. `rank` and `order` name their own parameter in the
+    // constraint; each `print` must end.
+    function constraintField(params: Array<haxe.macro.Type.TypeParameter>,
+        name: String): Null<haxe.macro.Type.ClassField> {
+      var found: Null<haxe.macro.Type.ClassField> = null;
+      for (param in params)
+        switch param.t {
+          case TInst(ref, _):
+            switch ref.get().kind {
+              case KTypeParameter(constraints):
+                for (constraint in constraints)
+                  if (found == null)
+                    found = anonymousField('constraint', constraint, name);
+              default:
+            }
+          default:
+        }
+      return found;
+    }
+    function constraintCycle(label: String, print: () -> String,
+        params: Array<haxe.macro.Type.TypeParameter>, name: String): Void {
+      final field = constraintField(params, name);
+      if (field == null)
+        fail('metadata fingerprint', '$label: constraint field $name', 'none');
+      else
+        cycleText(label, print, field.meta);
+    }
+    // Round 2 of the review of #246, M1: metadata on a type parameter
+    // itself (`@:ts.type` on `T`), which the TypeScript printer reads where
+    // `T` is used.
+    function parameterCycle(label: String, print: () -> String,
+        params: Array<haxe.macro.Type.TypeParameter>): Void {
+      if (params.length == 0)
+        fail('metadata fingerprint', '$label: a type parameter', 'none');
+      else
+        switch params[0].t {
+          case TInst(ref, _):
+            cycleText(label, print, ref.get().meta);
+          default:
+            fail('metadata fingerprint', '$label: a type parameter',
+              Std.string(params[0].t));
+        }
+    }
+    function ofType(type: haxe.macro.Type): () -> String
+      return () -> genes.incremental.ModuleFingerprint.of([type], [], []);
+    final constrained = Context.getType('inc.Constrained');
+    switch constrained {
+      case TInst(ref, _):
+        for (field in ref.get().statics.get())
+          switch field.name {
+            case 'pick':
+              constraintCycle('constraint of a method type parameter',
+                ofType(constrained), field.params, 'v');
+            case 'rank':
+              constraintCycle('constraint that names its own parameter',
+                ofType(constrained), field.params, 'r');
+            case 'tag':
+              parameterCycle('metadata of a method type parameter',
+                ofType(constrained), field.params);
+            default:
+          }
+      default:
+        fail('metadata fingerprint', 'class inc.Constrained',
+          Std.string(constrained));
+    }
+    final box = Context.getType('inc.Constrained.ConstrainedBox');
+    switch box {
+      case TInst(ref, _):
+        constraintCycle('constraint of a class type parameter', ofType(box),
+          ref.get().params, 'c');
+        parameterCycle('metadata of a class type parameter', ofType(box),
+          ref.get().params);
+      default:
+        fail('metadata fingerprint', 'class inc.Constrained.ConstrainedBox',
+          Std.string(box));
+    }
+    final def = Context.getType('inc.Constrained.ConstrainedDef');
+    switch def {
+      case TType(ref, _):
+        constraintCycle('constraint of a typedef type parameter', ofType(def),
+          ref.get().params, 'd');
+        parameterCycle('metadata of a typedef type parameter', ofType(def),
+          ref.get().params);
+      default:
+        fail('metadata fingerprint', 'typedef inc.Constrained.ConstrainedDef',
+          Std.string(def));
+    }
+    final abs = Context.getType('inc.Constrained.ConstrainedAbs');
+    switch abs {
+      case TAbstract(ref, _):
+        constraintCycle('constraint of an abstract type parameter',
+          ofType(abs), ref.get().params, 'a');
+        parameterCycle('metadata of an abstract type parameter', ofType(abs),
+          ref.get().params);
+      default:
+        fail('metadata fingerprint',
+          'abstract inc.Constrained.ConstrainedAbs', Std.string(abs));
+    }
+    final held = Context.getType('inc.Constrained.ConstrainedEnum');
+    switch held {
+      case TEnum(ref, _):
+        final hold = ref.get().constructs.get('Hold');
+        if (hold == null)
+          fail('metadata fingerprint', 'constructor ConstrainedEnum.Hold',
+            'none');
+        else {
+          constraintCycle('constraint of an enum constructor type parameter',
+            ofType(held), hold.params, 'e');
+          parameterCycle('metadata of an enum constructor type parameter',
+            ofType(held), hold.params);
+        }
+      default:
+        fail('metadata fingerprint', 'enum inc.Constrained.ConstrainedEnum',
+          Std.string(held));
+    }
+    final paramEnum = Context.getType('inc.Constrained.ParamEnum');
+    switch paramEnum {
+      case TEnum(ref, _):
+        parameterCycle('metadata of an enum type parameter',
+          ofType(paramEnum), ref.get().params);
+      default:
+        fail('metadata fingerprint', 'enum inc.Constrained.ParamEnum',
+          Std.string(paramEnum));
+    }
+    // M3 of the cross-model review of #246: the type parameters that a
+    // structure field declares (`{function pick<T>(item: T): T;}`), with
+    // their metadata and the structures in their constraints.
+    function structureField(label: String, type: haxe.macro.Type,
+        name: String): Null<haxe.macro.Type.ClassField> {
+      final field = anonymousField(label, type, name);
+      if (field == null)
+        fail('metadata fingerprint', '$label: structure field $name', 'none');
+      return field;
+    }
+    final fableApi = Context.getType('inc.FableProbe.FableApi');
+    switch fableApi {
+      case TType(ref, _):
+        final pick = structureField('typedef structure field', ref.get().type,
+          'pick');
+        if (pick != null)
+          parameterCycle('metadata of a type parameter of a typedef structure field',
+            ofType(fableApi), pick.params);
+      default:
+        fail('metadata fingerprint', 'typedef inc.FableProbe.FableApi',
+          Std.string(fableApi));
+    }
+    final fable = Context.getType('inc.FableProbe');
+    switch fable {
+      case TInst(ref, _):
+        for (field in ref.get().statics.get())
+          switch field.name {
+            case 'call':
+              final sel = structureField('structure in an argument',
+                field.type, 'sel');
+              if (sel != null)
+                parameterCycle('metadata of a type parameter of a structure field in an argument',
+                ofType(fable), sel.params);
+            case 'wide':
+              final sel = structureField('structure in an argument',
+                field.type, 'sel');
+              if (sel != null)
+                constraintCycle('constraint of a type parameter of a structure field',
+                ofType(fable), sel.params, 'w');
+            default:
+          }
+      default:
+        fail('metadata fingerprint', 'class inc.FableProbe', Std.string(fable));
+    }
+    // genes-f8vc.9.26, L6: a member that the walk adds late (not in the
+    // generator's list) carries its declaration text in the final member
+    // list; a listed member does not, because its fingerprint holds it.
+    function lateCycle(label: String, member: genes.Module.Member,
+        meta: haxe.macro.Type.MetaAccess): Void {
+      cycleText('late $label',
+        () -> genes.incremental.ModuleFingerprint.members([member], _ -> false),
+        meta);
+      final listed = () ->
+        genes.incremental.ModuleFingerprint.members([member], _ -> true);
+      final before = listed();
+      meta.add(':probe.mark', arg('a'), pos);
+      expectText('listed $label: no declaration text', before, listed());
+      meta.remove(':probe.mark');
+    }
+    final late = Context.getType('inc.LateEnum');
+    switch late {
+      case TEnum(ref, _):
+        final enm = ref.get();
+        lateCycle('enum', genes.Module.Member.MEnum(enm, []), enm.meta);
+        final item = enm.constructs.get('Item');
+        if (item == null)
+          fail('metadata fingerprint', 'constructor inc.LateEnum.Item', 'none');
+        else {
+          lateCycle('enum constructor', genes.Module.Member.MEnum(enm, []),
+            item.meta);
+          final field = anonymousField('late enum', item.type, 'q');
+          if (field == null)
+            fail('metadata fingerprint', 'late enum: anonymous field q',
+              'none');
+          else
+            lateCycle('enum anonymous field',
+              genes.Module.Member.MEnum(enm, []), field.meta);
+        }
+      default:
+        fail('metadata fingerprint', 'enum inc.LateEnum', Std.string(late));
+    }
+    final lateBox = Context.getType('inc.LateEnum.LateBox');
+    switch lateBox {
+      case TInst(ref, _):
+        final cls = ref.get();
+        lateCycle('class', genes.Module.Member.MClass(cls, [], []), cls.meta);
+        final field = constraintField(cls.params, 'lb');
+        if (field == null)
+          fail('metadata fingerprint', 'late class: constraint field lb',
+            'none');
+        else
+          lateCycle('class constraint field',
+            genes.Module.Member.MClass(cls, [], []), field.meta);
+        if (cls.params.length == 0)
+          fail('metadata fingerprint', 'late class: a type parameter', 'none');
+        else
+          switch cls.params[0].t {
+            case TInst(param, _):
+              lateCycle('class type parameter metadata',
+                genes.Module.Member.MClass(cls, [], []), param.get().meta);
+            default:
+              fail('metadata fingerprint', 'late class: a type parameter',
+                Std.string(cls.params[0].t));
+          }
+      default:
+        fail('metadata fingerprint', 'class inc.LateEnum.LateBox',
+          Std.string(lateBox));
+    }
+    // genes-f8vc.9.27: every declaration that Haxe typed is in a metadata
+    // text, whichever printer reads it. After dead-code elimination,
+    // `ModuleFingerprint.unlisted` holds each declaration that is in no
+    // generator list (M2a: the `@:ts.type` of a removed class; M2b: the
+    // `:value` metadata of a removed static of an enum abstract), and adds
+    // nothing for a listed one. Before the passes after typing,
+    // `ModuleFingerprint.addDeclaration` gives the text whose digest
+    // `GenerationChangeSet.compareMetadata` compares between requests.
+    function moduleTypeOf(type: haxe.macro.Type): haxe.macro.Type.ModuleType {
+      return switch type {
+        case TInst(ref, _): TClassDecl(ref);
+        case TEnum(ref, _): TEnumDecl(ref);
+        case TType(ref, _): TTypeDecl(ref);
+        case TAbstract(ref, _): TAbstract(ref);
+        default: throw 'not a declaration: $type';
+      }
+    }
+    function unlistedOf(type: haxe.macro.Type): () -> String
+      return () -> genes.incremental.ModuleFingerprint.unlisted([type],
+        _ -> false);
+    function digestOf(type: haxe.macro.Type): () -> String
+      return () -> {
+        final buffer = new StringBuf();
+        genes.incremental.ModuleFingerprint.addDeclaration(buffer,
+          moduleTypeOf(type));
+        buffer.toString();
+      };
+    final tsTyped = Context.getType('inc.TsTyped');
+    switch tsTyped {
+      case TInst(ref, _):
+        cycleText('unlisted class', unlistedOf(tsTyped), ref.get().meta);
+        cycleText('metadata digest of a class', digestOf(tsTyped),
+          ref.get().meta);
+        final listedText = genes.incremental.ModuleFingerprint.unlisted([tsTyped],
+          _ -> true);
+        expectText('a listed declaration adds no unlisted text', '',
+          listedText);
+      default:
+        fail('metadata fingerprint', 'class inc.TsTyped', Std.string(tsTyped));
+    }
+    final shade = Context.getType('inc.Shade');
+    switch shade {
+      case TAbstract(ref, _):
+        final impl = ref.get().impl;
+        if (impl == null)
+          fail('metadata fingerprint', 'inc.Shade: an implementation class',
+            'none');
+        else {
+          final implType = haxe.macro.Type.TInst(impl, []);
+          var light: Null<haxe.macro.Type.ClassField> = null;
+          for (field in impl.get().statics.get())
+            if (field.name == 'Light')
+              light = field;
+          if (light == null)
+            fail('metadata fingerprint', 'inc.Shade: the static Light', 'none');
+          else {
+            cycleText('unlisted static of an enum abstract',
+              unlistedOf(implType), light.meta);
+            cycleText('metadata digest of a static of an enum abstract',
+              digestOf(implType), light.meta);
+          }
+        }
+      default:
+        fail('metadata fingerprint', 'abstract inc.Shade', Std.string(shade));
+    }
+    switch Context.getType('inc.Shape') {
+      case TEnum(ref, _):
+        final circle = ref.get().constructs.get('Circle');
+        if (circle == null)
+          fail('metadata fingerprint', 'constructor inc.Shape.Circle', 'none');
+        else
+          cycleText('metadata digest of an enum constructor',
+            digestOf(Context.getType('inc.Shape')), circle.meta);
+      default:
+        fail('metadata fingerprint', 'enum inc.Shape', 'another type');
+    }
+    switch chain {
+      case TType(ref, _):
+        final field = anonymousField('digest', ref.get().type, 'x');
+        if (field == null)
+          fail('metadata fingerprint', 'digest: anonymous field x', 'none');
+        else
+          cycleText('metadata digest of a structure field', digestOf(chain),
+            field.meta);
+      default:
+    }
+    switch lateBox {
+      case TInst(ref, _):
+        parameterCycle('metadata digest of a type parameter',
+          digestOf(lateBox), ref.get().params);
+        constraintCycle('metadata digest of a constraint structure field',
+          digestOf(lateBox), ref.get().params, 'lb');
+      default:
+    }
+    // `:keep` is left out of the digest only: Genes adds it after the
+    // comparison (`BEFORE_DCE_EXCLUDED_META`), and `of` still holds it.
+    switch target {
+      case TInst(ref, _):
+        final digestBefore = digestOf(target)();
+        final ofBefore = ofType(target)();
+        ref.get().meta.add(':keep', [], pos);
+        expectText('metadata digest leaves out :keep', digestBefore,
+          digestOf(target)());
+        expectDifferent('fingerprint holds :keep', ofBefore, ofType(target)());
+        ref.get().meta.remove(':keep');
+      default:
+    }
+  }
+
+  /** Returns every `.hx` file below `folder`, sorted. */
+  static function haxeFiles(folder: String): Array<String> {
+    final result = [];
+    final entries = sys.FileSystem.readDirectory(folder);
+    entries.sort((left, right) -> left < right ? -1 : left > right ? 1 : 0);
+    for (entry in entries) {
+      final path = haxe.io.Path.join([folder, entry]);
+      if (sys.FileSystem.isDirectory(path))
+        for (file in haxeFiles(path))
+          result.push(file);
+      else if (StringTools.endsWith(entry, '.hx'))
+        result.push(path);
+    }
+    return result;
+  }
+
+  /** The rules that slice S1 added before any replay (items of the review of #243). */
+  static function checkReplayRules(): Void {
+    final epochs = [
+      'app.Clean' => 'class:app.Clean@n:1',
+      'app.Index' => 'class:app.Index@n:1',
+      'app.Types' => 'typedef:app.Types@n:1'
+    ];
+    final fingerprints = ['app.Clean' => 'f-clean', 'app.Index' => 'f-index', 'app.Types' => 'f-types'];
+    // Item 1: a failed same-object test anywhere falls back.
+    store(epochs, fingerprints, [], []);
+    expectFallback('a failed same-object test',
+      GenerationCache.decide(facts(epochs, fingerprints, {
+        failures: ['class:app.Other']
+      })));
+    // Item 1: a declaration without a proof, or with another proof, is dirty.
+    expectDecision('a declaration without a same-object proof',
+      GenerationCache.decide(facts(epochs, fingerprints, {
+        proofs: ['app.Clean' => null]
+      })), 'app.Clean',
+      'a declaration has no same-object proof');
+    expectDecision('a bucket written after the stored output',
+      GenerationCache.decide(facts(epochs, fingerprints,
+        {
+          proofs: ['app.Clean' => 'class:app.Clean@7']
+        })),
+      'app.Clean',
+      'a declaration object differs from the one that printed the stored output');
+    expectDecision('equal proofs',
+      GenerationCache.decide(facts(epochs, fingerprints)), 'app.Clean', null);
+    // Item 3: no stamp, but present in the generator list with a changed
+    // fingerprint: nothing shows that Haxe kept it, so the request falls back.
+    final unstamped = epochs.copy();
+    unstamped.set('app.Clean', '');
+    final changed = fingerprints.copy();
+    changed.set('app.Clean', 'f-clean-2');
+    expectFallback('no stamp, present, changed fingerprint',
+      GenerationCache.decide(facts(unstamped, changed)));
+    expectDecision('no stamp, absent, changed fingerprint',
+      GenerationCache.decide(facts(unstamped, changed, {
+        absent: ['app.Clean']
+      })), 'app.Clean', 'left the program');
+    // Item 6: a module without an output file is in rule 6 too.
+    store(epochs, fingerprints, [], [], ['app.Types']);
+    final typesChanged = fingerprints.copy();
+    typesChanged.set('app.Types', 'f-types-2');
+    expectFallback('a module without an output file changed its fingerprint',
+      GenerationCache.decide(facts(epochs, typesChanged)));
+    // Item 4: a stored map source inside the folder where the paths part.
+    store(epochs, fingerprints, [], [], null,
+      {mapSources: ['/p/cand/rev-3/gen/app/Clean.hx']});
+    expectDecision('a map source inside the stored parting folder',
+      GenerationCache.decide(facts(epochs, fingerprints,
+        {
+          outputFolder: '/p/cand/rev-4/output'
+        })),
+      'app.Clean',
+      'a source of its source maps is inside the folder where the output paths ' +
+      'part: /p/cand/rev-3/gen/app/Clean.hx');
+    expectDecision('the same output folder',
+      GenerationCache.decide(facts(epochs, fingerprints)), 'app.Clean', null);
+    store(epochs, fingerprints, [], [], null,
+      {mapSources: ['/p/src/app/Clean.hx']});
+    expectDecision('a map source outside the parting folders',
+      GenerationCache.decide(facts(epochs, fingerprints, {
+        outputFolder: '/p/cand/rev-4/output'
+      })), 'app.Clean', null);
+    expectText('parting folders', '/p/cand/rev-3,/p/cand/rev-4',
+      GenerationCache.partingFolders('/p/cand/rev-3/output',
+        '/p/cand/rev-4/output')
+        .join(','));
+    // Rule 10: a module that asked for a feature that emission adds.
+    store(epochs, fingerprints, [], [], null, {
+      answers: [GenerationCache.answerLine('feature', 'use.' + '$' + 'bind',
+        '0')]
+    });
+    expectDecision('asked for a feature that emission adds',
+      GenerationCache.decide(facts(epochs, fingerprints)), 'app.Clean',
+      'asked for the feature use.' + '$' + 'bind, which emission can add');
+    // Rule 11 (review of genes-ts #258): a module that recorded a question
+    // that no later request can ask again is dirty, and the request still
+    // applies the rules to every other module instead of falling back.
+    store(epochs, fingerprints, [], [], null, {
+      answers: [
+        GenerationCache.answerLine('bodyParams', 'app.Clean#7',
+          GenerationCache.UNKNOWN_ANSWER)
+      ]
+    });
+    expectDecision('recorded a question that no later request can ask',
+      GenerationCache.decide(facts(epochs, fingerprints)), 'app.Clean',
+      'recorded the question bodyParams app.Clean#7, which no later request ' +
+      'can ask again');
+    // Item 7: compare and reuse do not use a cache of afterTyping measure.
+    store(epochs, fingerprints, [], [], null, {underReuse: false});
+    switch GenerationCache.decide(facts(epochs, fingerprints)) {
+      case NoCache(_):
+        cases++;
+      case other:
+        fail('a cache written with afterTyping measure', 'NoCache',
+          Std.string(other));
+    }
+    GenerationCache.drop();
+  }
+
+  static function expectFallback(name: String, decision: CacheDecision): Void {
+    switch decision {
+      case Fallback(_):
+        cases++;
+      default:
+        fail(name, 'Fallback', Std.string(decision));
+    }
+  }
+
+  static function expectDecision(name: String, decision: CacheDecision,
+      module: String, wantReason: Null<String>): Void {
+    switch decision {
+      case Rules(clean, dirty):
+        expectState(name, wantReason == null, clean, dirty, module, wantReason);
+      default:
+        fail(name, 'Rules', Std.string(decision));
+    }
+  }
+
+  static function store(epochs: Map<String, String>,
+      fingerprints: Map<String, String>, globalReads: Array<String>,
+      reads: Map<String, Array<String>>, ?inventoryOnly: Array<String>,
+      ?options: StoreOptions): Void {
+    final modules = new Map<String, CachedModule>();
+    final others = new Map<String, CachedInventoryModule>();
+    final skip = inventoryOnly == null ? [] : inventoryOnly;
+    for (module => text in epochs) {
+      if (skip.indexOf(module) >= 0) {
+        others.set(module,
+          {epochs: text, fingerprint: fingerprints.get(module)});
+        continue;
+      }
+      final read = reads.get(module);
+      modules.set(module, {
+        epochs: text,
+        fingerprint: fingerprints.get(module),
+        witnesses: read == null ? [] : [
+          for (name in read)
+            {module: name, epochs: epochs.get(name)}
+        ],
+        usedHaxePrinter: false,
+        files: [],
+        warnings: [],
+        proofs: proofOf(module),
+        members: '',
+        rootFlags: '',
+        answers: options != null
+        && options.answers != null ? options.answers : [],
+        additions: [],
+        publicEntries: [],
+        mapSources: options != null
+        && options.mapSources != null ? options.mapSources : [],
+        visits: [],
+        runtimeRequests: null
+      });
+    }
+    GenerationCache.commit(KEY, DIGEST, [
+      for (name in globalReads)
+        {module: name, epochs: epochs.get(name)}
+    ],
+      modules,
+      others, options != null && options.outputFolder != null ? options.outputFolder : OUTPUT, options == null
+      || options.underReuse != false);
+  }
+
+  /** The made-up same-object proof text of one module. */
+  static function proofOf(module: String): String {
+    return 'class:$module@1';
+  }
+
+  static function facts(epochs: Map<String, String>,
+      fingerprints: Map<String, String>,
+      ?options: FactOptions): CacheRequestFacts {
+    final absent = options != null
+      && options.absent != null ? options.absent : [];
+    final proofs = options != null
+      && options.proofs != null ? options.proofs : new Map();
+    return {
+      present: module -> epochs.exists(module) && absent.indexOf(module) < 0,
+      proofs: module ->
+        proofs.exists(module) ? proofs.get(module) : proofOf(module),
+      sameObjectFailures: options != null
+      && options.failures != null ? options.failures : [],
+      outputFolder: options != null
+      && options.outputFolder != null ? options.outputFolder : OUTPUT,
+      needsReuseCache: true,
+      sessionKey: KEY,
+      reservedNameDigest: DIGEST,
+      rootModule: 'app.Index',
+      fingerprint: module -> {
+        final known = fingerprints.get(module);
+        known == null ? '' : known;
+      },
+      epochs: module -> {
+        final known = epochs.get(module);
+        known == null ? '' : known;
+      }
+    };
+  }
+
+  static function expectState(name: String, wantClean: Bool,
+      clean: Map<String, Bool>, dirty: Map<String, String>, module: String,
+      wantReason: Null<String>): Void {
+    cases++;
+    final isClean = clean.exists(module);
+    final reason = dirty.get(module);
+    if (isClean != wantClean || reason != wantReason)
+      fail(name, wantClean ? 'clean' : 'dirty ($wantReason)',
+        isClean ? 'clean' : 'dirty ($reason)');
+  }
+
+  static function expectRefusal(name: String, wanted: Null<String>,
+      generation: GenerationReuse, afterTyping: AfterTypingReuse): Void {
+    cases++;
+    final refusal = IncrementalRequest.generationRefusal({
+      path: '/probe/request.json',
+      programDigest: 'probe',
+      kind: Full,
+      afterTyping: afterTyping,
+      generation: generation
+    });
+    final code = refusal == null ? null : IncrementalRequest.refusalCode(refusal);
+    if (code != wanted)
+      fail(name, Std.string(wanted), Std.string(code));
+  }
+
+  static function expectText(name: String, wanted: String,
+      actual: String): Void {
+    cases++;
+    if (actual != wanted)
+      fail(name, wanted, actual);
+  }
+
+  static function expectBool(name: String, wanted: Bool, actual: Bool): Void {
+    cases++;
+    if (actual != wanted)
+      fail(name, Std.string(wanted), Std.string(actual));
+  }
+
+  static function expectDifferent(name: String, other: String,
+      actual: String): Void {
+    cases++;
+    if (actual == other)
+      fail(name, 'a text other than ${other}', actual);
+  }
+
+  static function fail(name: String, wanted: String, actual: String): Void {
+    Context.fatalError('clean-rule-probe: "$name": expected $wanted, got $actual',
+      Context.currentPos());
+  }
+}

@@ -655,6 +655,60 @@
       ]
     },
     {
+      "id": "react-refresh-modules",
+      "packageScript": "test:react-refresh-modules",
+      "runnerToken": "scripts/dist/test-react-refresh-modules.js",
+      "tier": "focused",
+      "cost": "medium",
+      "axes": [
+        "genes-product"
+      ],
+      "profiles": [
+        "tsx"
+      ],
+      "evidence": [
+        "haxe-compile",
+        "generated-source",
+        "target-typecheck",
+        "runtime"
+      ],
+      "ownerPaths": [
+        "scripts/test-react-refresh-modules.ts",
+        "tests/react-refresh-modules"
+      ],
+      "proves": "With genes.react_refresh_modules, a React module with other runtime declarations splits into a component file and a sibling, keeps the same runtime output and load order, and passes the Fast Refresh export rule for a new module instance.",
+      "doesNotProve": "It does not run a Vite dev server (tests/react-refresh-modules/vite-proof.mjs is a manual check) and does not cover classic JavaScript output.",
+      "owners": [
+        "scripts/test-react-refresh-modules.ts",
+        "tests/react-refresh-modules"
+      ],
+      "families": [
+        "compiler",
+        "generated-output",
+        "typescript",
+        "runtime"
+      ],
+      "capabilities": [
+        "haxe-compile",
+        "generated-source",
+        "target-typecheck",
+        "runtime"
+      ],
+      "ring": "R0",
+      "size": "medium",
+      "alwaysRun": false,
+      "timeoutSeconds": 600,
+      "historicalDurationMs": null,
+      "cacheMode": "warm-allowed",
+      "command": "yarn test:react-refresh-modules",
+      "artifacts": [
+        ".tmp/test-evidence/test-plan/react-refresh-modules.log"
+      ],
+      "remoteJobs": [
+        "genes-ts"
+      ]
+    },
+    {
       "id": "reflection-class-values",
       "packageScript": "test:reflection-class-values",
       "runnerToken": "scripts/dist/test-reflection-class-values.js",
@@ -765,6 +819,65 @@
       "command": "yarn test:map-dynamic-iterators",
       "artifacts": [
         ".tmp/test-evidence/test-plan/map-dynamic-iterators.log"
+      ],
+      "remoteJobs": [
+        "genes-ts"
+      ]
+    },
+    {
+      "id": "syntax-code-forms",
+      "packageScript": "test:syntax-code-forms",
+      "runnerToken": "scripts/dist/test-syntax-code-forms.js",
+      "tier": "focused",
+      "cost": "fast",
+      "axes": [
+        "genes-product"
+      ],
+      "profiles": [
+        "classic-esm",
+        "typescript"
+      ],
+      "evidence": [
+        "haxe-compile",
+        "generated-source",
+        "target-typecheck",
+        "runtime"
+      ],
+      "ownerPaths": [
+        "scripts/test-syntax-code-forms.ts",
+        "src/genes/HaxePrinterUse.hx",
+        "src/genes/RawCodeTemplate.hx",
+        "tests/syntax-code-forms"
+      ],
+      "proves": "Genes prints js.Syntax.code templates without values, legacy __js__ calls whose values are plain expressions, and the haxe.Resource table for zero or one resource itself in both profiles, with the bytes that Haxe's own printer produced; a __js__ call with a statement, block, or function value keeps Haxe's printer and its exact text; invalid calls fail with Haxe's message and publish nothing; the printer-use report names only the module of declined __js__ values, cold and on a warm compilation server.",
+      "doesNotProve": "The fixture does not change js.Syntax.code with value arguments, does not order two or more resources (that table stays on Haxe's printer), does not make Genes print statement values of __js__, and does not measure incremental generation.",
+      "owners": [
+        "scripts/test-syntax-code-forms.ts",
+        "src/genes/HaxePrinterUse.hx",
+        "src/genes/RawCodeTemplate.hx",
+        "tests/syntax-code-forms"
+      ],
+      "families": [
+        "compiler",
+        "generated-output",
+        "typescript",
+        "runtime"
+      ],
+      "capabilities": [
+        "haxe-compile",
+        "generated-source",
+        "target-typecheck",
+        "runtime"
+      ],
+      "ring": "R0",
+      "size": "small",
+      "alwaysRun": false,
+      "timeoutSeconds": 300,
+      "historicalDurationMs": null,
+      "cacheMode": "warm-allowed",
+      "command": "yarn test:syntax-code-forms",
+      "artifacts": [
+        ".tmp/test-evidence/test-plan/syntax-code-forms.log"
       ],
       "remoteJobs": [
         "genes-ts"
@@ -2313,6 +2426,64 @@
       ]
     },
     {
+      "id": "compiler-server-shadow",
+      "packageScript": "test:compiler-server:shadow",
+      "runnerToken": "scripts/dist/test-compiler-server-shadow.js",
+      "tier": "focused",
+      "cost": "slow",
+      "axes": [
+        "genes-product"
+      ],
+      "profiles": [
+        "tsx"
+      ],
+      "evidence": [
+        "compiler-server",
+        "determinism",
+        "source-map",
+        "transaction"
+      ],
+      "ownerPaths": [
+        "scripts/test-compiler-server-shadow.ts",
+        "src/genes/incremental",
+        "tests/compiler-server/templates/incremental",
+        "tests/compiler-server/probes/CleanRuleProbe.hx",
+        "tests/compiler-server/README.md"
+      ],
+      "proves": "On one warm Haxe 4.3.7 server with -D genes.dev_incremental, a fixed list of scripted edits publishes the tree of a cold build after every edit. In generation compare, every module that reuse would replay has its stored bytes, warnings, member list, answers, public entries and root flags; in generation reuse, replayed modules stage their stored output, a request with no edit replays every clean module, and each guard row (feature answers, copied stamps, parting output folders, failures) keeps stale output out.",
+      "doesNotProve": "One small fixture does not prove the clean rules for every Haxe program or macro, timing on a real application, other Haxe versions, the classic JavaScript profile, or -D dts.",
+      "owners": [
+        "scripts/test-compiler-server-shadow.ts",
+        "src/genes/incremental",
+        "tests/compiler-server/templates/incremental",
+        "tests/compiler-server/probes/CleanRuleProbe.hx",
+        "tests/compiler-server/README.md"
+      ],
+      "families": [
+        "compiler-server",
+        "determinism",
+        "source-maps",
+        "publication"
+      ],
+      "capabilities": [
+        "compiler-server",
+        "determinism",
+        "source-map",
+        "transaction"
+      ],
+      "ring": "R3",
+      "size": "large",
+      "alwaysRun": false,
+      "timeoutSeconds": 1800,
+      "historicalDurationMs": null,
+      "cacheMode": "warm-allowed",
+      "command": "yarn test:compiler-server:shadow",
+      "artifacts": [
+        ".tmp/test-evidence/test-plan/compiler-server-shadow.log"
+      ],
+      "remoteJobs": []
+    },
+    {
       "id": "compile-stage-report",
       "packageScript": "test:compile-stage-report",
       "runnerToken": "scripts/dist/test-compile-stage-suite.js",
@@ -3550,6 +3721,10 @@
           "when": "Map iterator methods cross a Dynamic boundary or their feature-gated runtime retention changes"
         },
         {
+          "gate": "syntax-code-forms",
+          "when": "raw code printing changes: js.Syntax.code templates, legacy __js__ calls, the haxe.Resource table, or the printer-use report"
+        },
+        {
           "gate": "abstract-implementation-properties",
           "when": "abstract implementation read/write/static property lowering changes"
         },
@@ -3759,6 +3934,10 @@
           "when": "React Flight values, host extensions, native identities, or recursive validation changes"
         },
         {
+          "gate": "react-refresh-modules",
+          "when": "the React Fast Refresh module split, its sibling file, or component slot reads change"
+        },
+        {
           "gate": "hxx-tsx",
           "when": "source JSX, createElement output, tag/prop/child planning, or general TSX spelling changes"
         }
@@ -3857,6 +4036,10 @@
         {
           "gate": "compiler-server",
           "when": "persistent state, callbacks, cross-project identity, output roots, or recovery changes"
+        },
+        {
+          "gate": "compiler-server-shadow",
+          "when": "incremental generation changes: the generation cache, its clean rules, the replay of stored output, or the change set that they read"
         }
       ],
       "inspect": [
@@ -4221,6 +4404,7 @@
       "selects": [
         "stdlib-overrides",
         "map-dynamic-iterators",
+        "syntax-code-forms",
         "portable-haxe-smoke",
         "package-imports",
         "dual-output-semantics",
@@ -4239,6 +4423,7 @@
         "src/genes/es/**"
       ],
       "selects": [
+        "syntax-code-forms",
         "portable-haxe-smoke",
         "typescript-full",
         "classic-core",

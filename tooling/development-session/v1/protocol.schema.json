@@ -173,6 +173,55 @@
         }
       ]
     },
+    "outputCheck": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check", "revision", "result", "modules"],
+          "properties": {
+            "check": { "const": "replay-audit" },
+            "revision": { "$ref": "#/$defs/positiveInteger" },
+            "result": { "const": "differs" },
+            "modules": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 50,
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "code": { "const": "AUDIT_REPEATED" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check", "revision", "generation", "result", "paths"],
+          "properties": {
+            "check": { "const": "cold-build" },
+            "revision": { "$ref": "#/$defs/positiveInteger" },
+            "generation": { "$ref": "#/$defs/positiveInteger" },
+            "result": { "enum": ["equal", "differs", "cancelled", "failed"] },
+            "paths": {
+              "type": "array",
+              "maxItems": 50,
+              "uniqueItems": true,
+              "items": { "$ref": "#/$defs/publishedPath" }
+            },
+            "code": {
+              "enum": [
+                "COLD_BUILD_FAILED",
+                "COLD_DIFFERS_AFTER_REPAIR",
+                "PREPARED_FILES_CHANGED",
+                "COLD_BUILD_UNSUPPORTED",
+                "COLD_CHECK_ERROR"
+              ]
+            },
+            "message": { "type": "string", "maxLength": 2000 }
+          }
+        }
+      ]
+    },
     "compilerLifecycle": {
       "oneOf": [
         {
@@ -204,18 +253,31 @@
           "properties": {
             "kind": { "const": "started" },
             "endpoint": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["host", "port", "argument"],
-              "properties": {
-                "host": { "const": "127.0.0.1" },
-                "port": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 65535
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["host", "port", "argument"],
+                  "properties": {
+                    "host": { "const": "127.0.0.1" },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "argument": { "type": "string", "minLength": 1 }
+                  }
                 },
-                "argument": { "type": "string", "minLength": 1 }
-              }
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["transport", "argument"],
+                  "properties": {
+                    "transport": { "const": "stdio" },
+                    "argument": { "const": "stdio" }
+                  }
+                }
+              ]
             }
           }
         },
@@ -227,8 +289,47 @@
             "kind": { "enum": ["unexpected-exit", "shutdown-timeout"] },
             "pid": { "$ref": "#/$defs/positiveInteger" }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "reason", "firstBytes"],
+          "properties": {
+            "kind": { "const": "transport-failed" },
+            "reason": { "type": "string", "minLength": 1, "maxLength": 2000 },
+            "firstBytes": { "type": "string", "maxLength": 256 }
+          }
         }
       ]
+    },
+    "moduleName": {
+      "type": "string",
+      "description": "A Haxe module path, for example ui.Button.",
+      "minLength": 1,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+    },
+    "previewFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256", "sizeBytes"],
+      "properties": {
+        "path": { "$ref": "#/$defs/publishedPath" },
+        "sha256": { "$ref": "#/$defs/digest" },
+        "sizeBytes": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "modulePreviewSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["differences", "stoppedModules"],
+      "properties": {
+        "differences": { "type": "integer", "minimum": 0 },
+        "stoppedModules": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/moduleName" }
+        }
+      }
     },
     "developmentSnapshot": {
       "type": "object",
@@ -261,7 +362,8 @@
             { "$ref": "#/$defs/compilerLifecycle" },
             { "type": "null" }
           ]
-        }
+        },
+        "modulePreview": { "$ref": "#/$defs/modulePreviewSnapshot" }
       }
     },
     "eventBody": {
@@ -344,6 +446,106 @@
           "properties": {
             "kind": { "const": "compiler-lifecycle" },
             "event": { "$ref": "#/$defs/compilerLifecycle" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "outputCheck"],
+          "properties": {
+            "kind": { "const": "output-check" },
+            "outputCheck": { "$ref": "#/$defs/outputCheck" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "revision", "module", "files"],
+          "properties": {
+            "kind": { "const": "preview-generated" },
+            "revision": { "$ref": "#/$defs/positiveInteger" },
+            "module": { "$ref": "#/$defs/moduleName" },
+            "files": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/previewFile" }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "revision", "module", "source", "code"],
+          "properties": {
+            "kind": { "const": "preview-refused" },
+            "revision": { "$ref": "#/$defs/positiveInteger" },
+            "module": {
+              "oneOf": [{ "$ref": "#/$defs/moduleName" }, { "type": "null" }]
+            },
+            "source": { "enum": ["genes", "session"] },
+            "code": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "revision", "module", "generation", "paths"],
+          "properties": {
+            "kind": { "const": "preview-confirmed" },
+            "revision": { "$ref": "#/$defs/positiveInteger" },
+            "module": { "$ref": "#/$defs/moduleName" },
+            "generation": { "$ref": "#/$defs/positiveInteger" },
+            "paths": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "$ref": "#/$defs/publishedPath" }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "revision", "module", "generation", "paths", "cause"],
+          "properties": {
+            "kind": { "const": "preview-corrected" },
+            "revision": { "$ref": "#/$defs/positiveInteger" },
+            "module": { "$ref": "#/$defs/moduleName" },
+            "generation": { "$ref": "#/$defs/positiveInteger" },
+            "paths": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "$ref": "#/$defs/publishedPath" }
+            },
+            "cause": { "enum": ["differs", "newer-revision"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "revision", "request", "module", "process"],
+          "properties": {
+            "kind": { "const": "request-measured" },
+            "revision": { "$ref": "#/$defs/positiveInteger" },
+            "request": { "enum": ["program", "module"] },
+            "module": {
+              "oneOf": [{ "$ref": "#/$defs/moduleName" }, { "type": "null" }]
+            },
+            "process": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["instructions", "cpuMs", "unavailable"],
+              "properties": {
+                "instructions": {
+                  "oneOf": [{ "type": "integer" }, { "type": "null" }]
+                },
+                "cpuMs": { "oneOf": [{ "type": "number" }, { "type": "null" }] },
+                "unavailable": {
+                  "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }]
+                }
+              }
+            }
           }
         },
         {

@@ -5,6 +5,8 @@ export type {
   CandidateFile,
   ChangeImpact,
   CompilerDataDeclaration,
+  ColdBuildCheck,
+  CompilerServerQueryMethod,
   CompilerDataFile,
   DevelopmentEvent,
   DevelopmentEventBody,
@@ -19,17 +21,33 @@ export type {
   ExistingGenerationReplacement,
   FailurePhase,
   FileDelta,
+  GenerationReuseOptions,
   GenesDevelopmentOptions,
   HaxeInvocation,
   JsonValue,
+  ModulePreviewOptions,
+  ModulePreviewSnapshot,
   ObservedExtraInput,
+  OutputCheck,
   PreparedRevision,
   PreparedRevisionFile,
   PreparationResult,
+  PreviewFile,
+  PreviewFileContent,
   PublishedReadLease,
+  ReplayAuditCheck,
   SessionFailure,
+  SessionPreviewRefusalCode,
   ValidationTree,
 } from "./types.js";
+export type {
+  PreviewTimingRow,
+  PreviewTimingSummary,
+  TimingStatistics,
+} from "./preview-timing.js";
+export { summarizePreviewTimings } from "./preview-timing.js";
+export type { ProcessCounterDelta, ProcessCounters } from "./process-counters.js";
+export { processCounterDelta, readProcessCounters } from "./process-counters.js";
 export {
   createGenesDevelopmentSession,
 } from "./runtime.js";

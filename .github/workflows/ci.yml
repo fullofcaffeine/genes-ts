@@ -391,13 +391,22 @@ jobs:
       - run: yarn test:template-literals
       - run: yarn test:classic:dts
       - run: yarn test:library-profile
+      # The warm CSS Module session drives a real owned Haxe server through
+      # add, edit, remove, fail, repair, delete, and restore, and requires one
+      # server for the whole sequence. It used to run only in release
+      # workflows, so a regression stayed red there unnoticed.
+      - run: yarn test:css-module-companions
+        timeout-minutes: 15
 
   genes-ts-acceptance-shards:
     name: genes-ts acceptance (${{ matrix.shard }})
     needs: genes-test-plan-and-smoke
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Playwright 1.60 does not support Ubuntu 26.04 from ubuntu-latest.
+    runs-on: ubuntu-24.04
+    # Job limit: setup, the 30-minute acceptance deadline below, owned cleanup,
+    # and evidence upload. Keep it about ten minutes above that deadline.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -464,7 +473,10 @@ jobs:
         env:
           SKIP_CLASSIC: "1"
           SKIP_TS2HX: "1"
-          GENES_ACCEPTANCE_TIMEOUT_MS: "900000"
+          # Owner deadline for all gates of one shard (30 minutes). The
+          # focused-examples shard takes 13 to 21 minutes under load, and slow
+          # hosted runners need the headroom (genes-59nc).
+          GENES_ACCEPTANCE_TIMEOUT_MS: "1800000"
       - name: Preserve exact shard state and logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -515,7 +527,10 @@ jobs:
 
   genes-ts-smoke-next-lts:
     name: genes-ts smoke (Node current / next LTS)
-    runs-on: ubuntu-latest
+    # Module-function checks still use Chromium when SKIP_PLAYWRIGHT is set.
+    runs-on: ubuntu-24.04
+    # Job limit: setup, the 75-minute acceptance deadline below, and cleanup.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -546,6 +561,10 @@ jobs:
           SKIP_TS2HX: "1"
           SKIP_PLAYWRIGHT: "1"
           SKIP_COMPILER_SERVER: "1"
+          # Owner deadline for the whole unsharded run (75 minutes). The
+          # 40-minute local default ran out at the last gate on slow hosted
+          # runners, so this lane needs the headroom (genes-59nc).
+          GENES_ACCEPTANCE_TIMEOUT_MS: "4500000"
 
   haxe-preview:
     name: Haxe preview (non-blocking)

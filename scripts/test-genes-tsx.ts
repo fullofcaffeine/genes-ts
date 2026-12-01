@@ -702,6 +702,159 @@ async function assertHaxeHxxNegatives(rangeDiagnostics: ReadonlyMap<string, stri
     `@:ts.optional spread fields should keep their present-value type:\n${tsOptionalSpread.stdout}${tsOptionalSpread.stderr}`
   );
 
+  // One provider typedef gives one schema to every tag that names it. These
+  // cases prove that the second tag keeps the full contract, and that a
+  // same-named typedef from another module, a different typedef from the same
+  // module, or another type argument does not receive it.
+  const sharedSchemaPositive = spawnSync(
+    "haxe",
+    [
+      "tests/genes-ts/snapshot/react/build-negative.hxml",
+      "-D",
+      "hxx_positive_shared_schema",
+      "-D",
+      "genes.react.jsx_intrinsic_providers=SharedSchemaElements"
+    ],
+    { cwd: repoRoot, encoding: "utf8" }
+  );
+  strictEqual(
+    sharedSchemaPositive.status,
+    0,
+    `tags that share or nearly share a typedef should accept their own properties:\n${sharedSchemaPositive.stdout}${sharedSchemaPositive.stderr}`
+  );
+  for (const [define, diagnostic, valueSource] of [
+    [
+      "hxx_negative_shared_schema_second_tag",
+      "GTS-HXX-PROP-002",
+      "final value = <x-second tone={1} />;"
+    ],
+    [
+      "hxx_negative_shared_schema_same_name",
+      "GTS-HXX-PROP-001",
+      'final value = <x-other tone="warm" />;'
+    ],
+    [
+      "hxx_negative_shared_schema_same_module",
+      "GTS-HXX-PROP-001",
+      'final value = <x-sibling tone="warm" />;'
+    ],
+    [
+      "hxx_negative_shared_schema_type_argument",
+      "GTS-HXX-PROP-002",
+      'final value = <x-count value="label" />;'
+    ]
+  ] as const) {
+    const valueLine = negativeSource.findIndex((line) =>
+      line.includes(valueSource)
+    ) + 1;
+    ok(valueLine > 0, `${define} has no HXX value`);
+    const result = spawnSync(
+      "haxe",
+      [
+        "tests/genes-ts/snapshot/react/build-negative.hxml",
+        "-D",
+        define,
+        "-D",
+        "genes.react.jsx_intrinsic_providers=SharedSchemaElements"
+      ],
+      { cwd: repoRoot, encoding: "utf8" }
+    );
+    strictEqual(result.status === 0, false,
+      `${define} unexpectedly compiled`);
+    const output = `${result.stdout}${result.stderr}`;
+    ok(output.includes(`[${diagnostic}]`), `${define}:\n${output}`);
+    ok(output.includes(`Negative.hx:${valueLine}:`), `${define}:\n${output}`);
+  }
+
+  const sharedWeakProvider = readFileSync(
+    path.join(
+      repoRoot,
+      "tests/genes-ts/snapshot/react/negative/SharedWeakElements.hx"
+    ),
+    "utf8"
+  ).split(/\r?\n/);
+  const sharedWeakLine = sharedWeakProvider.findIndex((line) =>
+    line.includes("final value: Dynamic;")
+  ) + 1;
+  ok(sharedWeakLine > 0, "shared-weak fixture has no weak field");
+  const sharedWeakResult = spawnSync(
+    "haxe",
+    [
+      "tests/genes-ts/snapshot/react/build-negative.hxml",
+      "-D",
+      "hxx_negative_unknown_custom_intrinsic",
+      "-D",
+      "genes.react.jsx_intrinsic_providers=SharedWeakElements"
+    ],
+    { cwd: repoRoot, encoding: "utf8" }
+  );
+  strictEqual(sharedWeakResult.status === 0, false);
+  const sharedWeakOutput =
+    `${sharedWeakResult.stdout}${sharedWeakResult.stderr}`;
+  ok(sharedWeakOutput.includes("[GTS-HXX-SCHEMA-008]"));
+  ok(sharedWeakOutput.includes("intrinsic `x-weak-first` properties"));
+  ok(sharedWeakOutput.includes(`SharedWeakElements.hx:${sharedWeakLine}:`));
+
+  // One output generation validates a closed provider typedef once and gives
+  // the schema to the HXX checker of every later module. The probe builds two
+  // real module plans and changes the provider between them. A renamed tag
+  // and a typedef that turns weak must both still be seen by the second plan.
+  const providerSchemaProbe = (defines: readonly string[]) =>
+    spawnSync(
+      "haxe",
+      [
+        "-cp",
+        "src",
+        "-cp",
+        "tests/genes-ts/snapshot/react/provider-schemas",
+        "-lib",
+        "helder.set",
+        "--macro",
+        "ProviderSchemaProbe.install()",
+        "-D",
+        "genes.react.jsx_intrinsic_providers=ProviderSchemaElements,"
+          + "ProviderSchemaElements.ProviderSchemaPolicyElements",
+        ...defines.flatMap((define) => ["-D", define]),
+        "-js",
+        "tests/genes-ts/snapshot/react/out/provider-schemas/index.js",
+        "--no-output",
+        "ProviderSchemaFirst",
+        "ProviderSchemaSecond"
+      ],
+      { cwd: repoRoot, encoding: "utf8" }
+    );
+  const providerSchemaShared = providerSchemaProbe([]);
+  const providerSchemaSharedOutput =
+    `${providerSchemaShared.stdout}${providerSchemaShared.stderr}`;
+  strictEqual(providerSchemaShared.status, 0, providerSchemaSharedOutput);
+  for (const line of [
+    "closed typedef shared",
+    "open typedef rebuilt",
+    "no catalog, nothing shared",
+    "policy schema kept separate",
+    "first module plan passed",
+    "second module plan passed"
+  ])
+    ok(
+      providerSchemaSharedOutput.includes(`Provider schema probe: ${line}`),
+      providerSchemaSharedOutput
+    );
+  for (const [define, mutation, diagnostic, subject] of [
+    ["probe_rename", "closed tag renamed", "GTS-HXX-TAG-001", "<x-closed>"],
+    ["probe_poison", "unused tag made weak", "GTS-HXX-SCHEMA-008", "`x-unused`"]
+  ] as const) {
+    const result = providerSchemaProbe([define]);
+    const output = `${result.stdout}${result.stderr}`;
+    strictEqual(result.status === 0, false,
+      `${define} unexpectedly compiled:\n${output}`);
+    ok(output.includes("Provider schema probe: first module plan passed"),
+      output);
+    ok(output.includes(`Provider schema probe: ${mutation}`), output);
+    ok(output.includes(`[${diagnostic}]`), output);
+    ok(output.includes(subject), output);
+    ok(!output.includes("second module plan passed"), output);
+  }
+
   const ignoredCallbackResult = spawnSync(
     "haxe",
     [
@@ -897,6 +1050,26 @@ ok(contextFirstDomSource.includes("MouseEvent<HTMLAnchorElement>"),
 runGeneratedTypeScriptMatrix(
   "tests/genes-ts/snapshot/react/tsconfig.context-first-dom.json"
 );
+
+// Two modules each declare a private `HiddenProps` and name it as the props of
+// an extern component. `pk.Widgets` is typed last, so it is the current module
+// during generation. Haxe refuses `pk.Other.HiddenProps` from that module, so
+// the build must get the declaration from the module inventory.
+run("haxe", ["tests/genes-ts/snapshot/react/build-private-props.hxml"]);
+for (const [moduleName, expected] of [
+  ["Other", "<OtherStatus other={props.count} />"],
+  ["Widgets", "<WidgetStatus label={props.value} />"]
+] as const) {
+  const privatePropsSource = readFileSync(
+    path.join(
+      repoRoot,
+      `tests/genes-ts/snapshot/react/out/private-props/src-gen/pk/${moduleName}.tsx`
+    ),
+    "utf8"
+  );
+  ok(privatePropsSource.includes(expected),
+    `pk.${moduleName} checks its own private props typedef`);
+}
 
 run("haxe", ["tests/genes-ts/snapshot/react/build-tsx.hxml"]);
 assertNoGeneratedDomSupportGraph(

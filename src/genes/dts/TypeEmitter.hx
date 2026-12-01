@@ -1,6 +1,7 @@
 package genes.dts;
 
 import genes.SourceMapGenerator;
+import genes.TypedModuleInventory;
 import genes.ExternTypeContract;
 import genes.IdentifierPolicy;
 import genes.NullishContract;
@@ -156,6 +157,7 @@ class TypeEmitter {
           out.push(metaValue);
           continue;
         }
+        genes.incremental.RequestMeasure.bodyRead(field);
         final e = field.expr();
         if (e == null)
           continue;
@@ -181,10 +183,10 @@ class TypeEmitter {
     if (out.length == 0) {
       final fullName = fullNameOf(ab);
       try {
-        Context.getType(fullName);
+        TypedModuleInventory.typeByPath(fullName);
       } catch (_:Dynamic) {}
       try {
-        switch Context.getType(fullName) {
+        switch TypedModuleInventory.typeByPath(fullName) {
           case TAbstract(_.get() => reloaded, _):
             out = collectFrom(reloaded);
           default:
@@ -454,7 +456,10 @@ class TypeEmitter {
         write('InstanceType<typeof ');
         write(writer.typeAccessor(cl));
         write('>');
-      case TInst(_.get().meta => meta, params)
+      // Each class pattern here reads the class with the same `_.get()`
+      // extractor, so Haxe copies the declaration once for all of them.
+      // (`_.get().meta` would be a second extractor and a second copy.)
+      case TInst(_.get() => {meta: meta}, params)
         if (meta.has(':ts.type') || meta.has(':genes.type')):
         final tsOverride = switch meta.extract(':ts.type') {
           case [{params: [{expr: EConst(CString(type))}]}]: type;
@@ -568,7 +573,8 @@ class TypeEmitter {
             includeType(TInst(ref, params));
             emitBaseType(writer, cl, params);
         }
-      case TAbstract(_.get().meta => meta, params)
+      // One `_.get()` extractor for both abstract patterns; see above.
+      case TAbstract(_.get() => {meta: meta}, params)
         if (meta.has(':ts.type') || meta.has(':genes.type')):
         final tsOverride = switch meta.extract(':ts.type') {
           case [{params: [{expr: EConst(CString(type))}]}]: type;
@@ -745,8 +751,13 @@ class TypeEmitter {
           // from every emitted annotation. Follow its applied body here as
           // well as omitting its own declaration; otherwise a consumer field
           // or local could import a type that intentionally has no output.
-          emitType(writer, dt.type.applyTypeParameters(dt.params, params),
-            wrap);
+          // The body is this alias's own (genes-f8vc.14.31).
+          final body = dt.type.applyTypeParameters(dt.params, params);
+          if (Context.defined('genes.ts'))
+            genes.ts.SignatureCache.readingTypedefBody(dt,
+              () -> emitType(writer, body, wrap));
+          else
+            emitType(writer, body, wrap);
         } else
           switch [dt, params] {
             case [{pack: ["haxe", "extern"] | ["haxe"], name: "Rest"}, [elemT]]:

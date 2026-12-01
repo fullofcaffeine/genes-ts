@@ -454,6 +454,90 @@ source-positioned capability diagnostic before files are emitted.
 
 See `docs/typescript-target/REACT_HXX.md`.
 
+### React Fast Refresh in a dev server
+
+React Fast Refresh (for example Vite with `@vitejs/plugin-react`) keeps React
+state across an edit only when each runtime export of the changed module is a
+component. Genes writes one Haxe module as one file, so a module with a
+component and a class, an enum or a helper function makes the dev server
+reload the page. Add `-D genes.react_refresh_modules` (TypeScript profile) to
+the development build. Genes then writes such a module `X` as two files:
+
+- `X.tsx`: only the `@:genes.reactComponent` functions (and type-only
+  re-exports);
+- `X.fields.tsx`: every other declaration.
+
+Generated importers take each component from `X` and each other value from
+`X.fields`. An edit of a component or of a helper then hot-updates the page
+and keeps state. Hand-written TypeScript that imports a non-component value of
+a split module must import it from `X.fields` (after `import "./X.js"`). See
+`tests/react-refresh-modules/README.md` for the rules, the evidence and the
+limits.
+
+### Module previews in a development session
+
+A development session can ask Genes to print only the edited module (a
+module request) and publish it only when it equals a full build. The module
+request leaves out the roots of the program, so it may leave out only the
+roots that Genes reads from the full request: `--main`, class-name arguments
+and `--macro include(...)` lines with literal arguments. Every other macro
+that adds modules to the program must stay in the module request. See
+`genes.incremental.ProgramRoots` and `tooling/README.md`.
+
+Under `-dce std` a preview is refused when a full build may drop a module's
+file (`module-may-leave`). To know which modules stay, Genes also reads
+Haxe's own list of the modules that each module loads, because the typed
+code no longer names the class of an inline function, an inline constant or
+a macro that it calls. Haxe writes these lists when `-D dump-dependencies`
+is set, and Genes sets it in the requests that need them. The development
+session gives `-D dump-path=<request folder>/haxe-dependencies`, so Haxe
+writes both lists, the program's and its macro context's, into that folder,
+and Genes deletes nothing there. A hand-run request without that define gets
+a `dump-path` beside the request descriptor for the program's list, and the
+macro context's list goes to `dump/macro` of the working folder (Haxe copies
+the defines into its macro context before Genes runs); Genes deletes those
+two files after it reads them and leaves the folders. See
+`genes.incremental.HaxeDependencies`.
+
+`genes.ts.Imports` makes a hidden extern class (a holder) for each import
+that binds a name (`defaultImport`, `namedImport`, `namespaceImport`, and
+helpers such as `genes.css.CssModule.imported`), and each module makes its
+own holders (`Imports.sideEffect` makes no holder; its line maps to the
+call). The import line of a holder in a module's source map names line 1,
+column 0 of the file of the module that made the holder, not the call, so it
+does not depend on the order in which Haxe types modules or functions. A
+holder has no output file, but under every `-dce` mode a preview is refused
+(`module-may-leave`) when its module no longer imports something that it
+imported this way, because a full build no longer has that holder. The
+reason names the module and the import.
+
+Genes reads the Haxe arguments with the Haxe 4.3.7 option table
+(`genes.incremental.HaxeArguments`), so `--macro=x` counts the same as
+`--macro x`. An init macro given before `--macro genes.Generator.use()` can
+make Haxe type a module from old text, so after a file change Genes refuses
+the first request once, and the client sends it again. Give
+`--macro genes.Generator.use()` first to avoid this extra request. An
+argument that Genes cannot read counts as such an init macro.
+
+A module request also compares what the plans of other modules read. With
+React Fast Refresh, the edited component asks whether each imported
+component module is split, and Genes builds the plan of that module to
+answer. The facts that this plan reads (for example the field types of a
+private typedef of the import) belong to the imported module, and each one
+must equal the answer of the last full request. A typedef of the edited
+module that writes facts at fields of another file, such as
+`{ > Base.BaseProps, ... }`, must write the same facts as in the full
+request (`foreign-facts-changed` otherwise): another module prints those
+fields, and a preview prints only the edited module. For the same reason
+the fields of other files that its typedefs copy must stay the same, also
+without a fact (`foreign-fields-changed`): a module that extends such a
+typedef writes its facts there.
+
+A typedef that copies the fields of a generic typedef (`typedef Writer =
+{> Frame<Tone>, w: Int}`) no longer changes how that typedef prints: the
+generic declaration prints with its own type parameters (`value: T`), and
+the copy prints its own field types (genes-f8vc.14.31).
+
 ## Async/await sugar (optional)
 
 genes-ts includes an `@:async` + `await(...)` macro that emits native
@@ -583,6 +667,9 @@ See `docs/SECURITY.md`.
   `-D dts` declarations contain an unqualified `JSX` type, import that module's
   `JSX` namespace. Use `react` with React 19; unrelated modules receive no
   import.
+- `-D genes.react_refresh_modules` — split React modules into `X.tsx`
+  (components) and `X.fields.tsx` (everything else) for React Fast Refresh;
+  see [React Fast Refresh in a dev server](#react-fast-refresh-in-a-dev-server).
 
 React/markup:
 - `-D genes.react.no_inline_markup` — disable the default inline-markup rewrite.
