@@ -119,7 +119,9 @@ guard while keeping `TempPlan.loweredValue` enforcement active. Classic
 JavaScript retains its result wrapper with direct `throw` leaves.
 
 The expected runtime transcript includes
-`selected1:rejected2:fast-mode:guarded:2`, proving branch selection and single
+`selected1:rejected2:fast-mode:fast:safe:selected5:guarded:inst:fast:6`,
+proving branch selection, closed `enum abstract` / `Null<Mode>` and `@:native`
+record static initializers, lexical `this`, value `try/catch`, and single
 evaluation. A second build with `-D static_selection_failure` selects the
 throwing branch and proves every runtime (TypeScript-compiled, classic JS, and
 standard JS) exits non-zero with the original rejection before `main` runs.

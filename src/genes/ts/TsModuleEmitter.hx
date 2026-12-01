@@ -770,7 +770,7 @@ class TsModuleEmitter extends JsModuleEmitter {
       emitIdent(TypeUtil.className(cl));
       emitField(staticName(cl, field));
       write(' = ');
-      emitValue(field.expr);
+      emitValueWithExpectedType(field.type, field.expr);
       return;
     }
     super.emitStatic(cl, field);
@@ -3111,6 +3111,15 @@ class TsModuleEmitter extends JsModuleEmitter {
     switch unwrapped.expr {
       case TConst(TString(_) | TInt(_) | TFloat(_) | TBool(_) | TNull):
         return false;
+      case TSwitch(_) | TTry(_):
+        // Lowered via `TsModuleEmitter.asValue`, which emits the explicit
+        // return annotation `((): <expectedTsType> => { ... })()` and forwards
+        // `expected` to each return leaf instead of silencing branches with `as`.
+        return false;
+      case TBlock([inner]):
+        return needsEnumAbstractExpectedAssertion(expectedTsType, inner);
+      case TBlock(el) if (el.length > 1):
+        return false;
       case TLocal(v):
         if (localTsTypeOverrides.get(v.id) == expectedTsType)
           return false;
@@ -3347,49 +3356,38 @@ class TsModuleEmitter extends JsModuleEmitter {
     final prevReturnType = currentReturnType;
     final prevReturnIsVoidLike = currentReturnIsVoidLike;
     final expected = currentExpectedValueType;
+    final returnAnnotation = expected == null ? null : SignatureCache.enumAbstractLiteralUnionTsType(expected,
+      true);
     inLoop = false;
     currentReturnType = null;
     currentReturnIsVoidLike = false;
     currentExpectedValueType = null;
-    write('(() => {');
+    write(returnAnnotation == null ? '(() => {' : '((): $returnAnnotation => {');
     increaseIndent();
     writeNewline();
-    function emitReturnLeaf(value: TypedExpr, wrapBlock: Bool): Void {
-      if (genes.es.ExprEmitter.isThrowingValueLeaf(value)) {
-        emitExpr(value);
+    function emitReturnLeaf(value: TypedExpr): Void {
+      final thrown = genes.es.ExprEmitter.unwrapThrowingValueLeaf(value);
+      if (thrown != null) {
+        emitExpr(thrown);
         return;
       }
       switch value.expr {
         case TBlock([]):
           write('return null');
-        case TBlock([single]):
-          emitReturnLeaf(single, wrapBlock);
+        case TBlock([single]) | TParenthesis(single) | TCast(single, null):
+          emitReturnLeaf(single);
         case TBlock(el):
-          if (wrapBlock) {
-            write('{');
-            increaseIndent();
-            writeNewline();
-          }
-          for (element in el.slice(0, el.length - 1)) {
-            emitExpr(element);
-            write(';');
-            writeNewline();
-          }
-          emitReturnLeaf(el[el.length - 1], true);
-          if (wrapBlock) {
-            decreaseIndent();
-            writeNewline();
-            write('}');
-          }
+          for (element in el.slice(0, el.length - 1))
+            emitBlockElement(element, true);
+          emitReturnLeaf(el[el.length - 1]);
         case TSwitch(cond, cases, def):
-          emitSwitch(cond, cases, def,
-            branch -> emitReturnLeaf(branch, false), false);
+          emitSwitch(cond, cases, def, emitReturnLeaf, false, true);
         default:
           write('return ');
           emitValueWithExpectedType(expected, value);
       }
     }
-    assigner(value -> emitReturnLeaf(value, true));
+    assigner(emitReturnLeaf);
     decreaseIndent();
     writeNewline();
     write('})()');
@@ -4310,7 +4308,7 @@ class TsModuleEmitter extends JsModuleEmitter {
   override function emitSwitch(cond: TypedExpr,
       cases: Array<{values: Array<TypedExpr>, expr: TypedExpr}>,
       def: Null<TypedExpr>, leaf: TypedExpr->Void,
-      ?leafStartsWithNewline: Bool = true) {
+      ?leafStartsWithNewline: Bool = true, ?isValueSwitch: Bool = false) {
     write('switch ');
     emitValue(cond);
     write(' {');
@@ -4362,8 +4360,7 @@ class TsModuleEmitter extends JsModuleEmitter {
         // include `undefined`, breaking assignability for callbacks (e.g. `Next.ofSafe`).
         // If any branch returns, add a default that throws to keep TS happy
         // without changing the successful-path semantics.
-        if (!leafStartsWithNewline || cases.exists(c ->
-          hasReturnExpr(c.expr))) {
+        if (isValueSwitch || cases.exists(c -> hasReturnExpr(c.expr))) {
           startClause();
           emitPos(cond.pos);
           write('default: {');

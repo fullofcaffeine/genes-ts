@@ -9,7 +9,7 @@ import { runGeneratedTypeScriptMatrix } from "./toolchains.js";
 const scriptRoot = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptRoot, "../..");
 const fixtureRoot = path.join(repoRoot, "tests/enum-payload-narrowing");
-const expectedTranscript = "elided|visible|planned|selected1:rejected2:fast-mode:guarded:2";
+const expectedTranscript = "elided|visible|planned|selected1:rejected2:fast-mode:fast:safe:selected5:guarded:inst:fast:6";
 
 function run(command: string, args: ReadonlyArray<string>): void {
   execFileSync(command, [...args], { cwd: repoRoot, stdio: "inherit" });
@@ -60,10 +60,14 @@ ok(!staticSelection.includes("function($this)"),
   "static expression wrappers do not introduce an untyped receiver parameter");
 ok(!staticSelection.includes("unsafeCast"),
   "static switch branches retain inferred payload types without an escape");
-ok(!staticSelection.includes("return (() => {\n\t\t\tthrow"),
+ok(!/return\s*\(\(\)\s*=>\s*\{\s*throw\b/.test(staticSelection),
   "throwing switch branches emit direct throw statements without nested IIFEs");
 ok(staticSelection.includes("throw Exception.thrown(message)"),
   "throwing payload branch emits direct Exception.thrown statement");
+ok(staticSelection.includes('"my-key": value'),
+  "static switch initializer preserves @:native record keys via expected type");
+ok(!staticSelection.includes("try {{"),
+  "value-position try/catch avoids redundant double braces");
 
 // A real throwing initializer must stop startup; an unused throw branch alone
 // cannot establish that the value wrapper propagates exceptions.
