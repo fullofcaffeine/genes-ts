@@ -22,7 +22,7 @@ import { assertNoUnsafeTypes } from "./typing-policy.js";
 import { runGeneratedTypeScriptMatrix, runTypeScript } from "./toolchains.js";
 import { assertHxxDiagnosticRanges } from "./test-hxx-diagnostic-ranges.js";
 import { compileHxxNegative, runHxxNegativeBatch } from "./hxx-negative-batch.js";
-import "./test-hxx-negative-batch.js";
+import { assertHxxNegativeBatchSelfTest } from "./test-hxx-negative-batch.js";
 import {
   OwnedHaxeCompilerServer,
   selectedHaxeCompiler
@@ -971,6 +971,7 @@ rmrf("tests/genes-ts/snapshot/react/out/context-first-dom");
 // Both assertion sets inspect the same cold failure where their complete
 // compiler arguments agree. No source/configuration mutation occurs between
 // them, and the observations never survive this invocation of the gate.
+await assertHxxNegativeBatchSelfTest();
 await assertHaxeHxxNegatives(await assertHxxDiagnosticRanges());
 ok(!existsSync(path.join(
   repoRoot,
