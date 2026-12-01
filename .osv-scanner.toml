@@ -2,5 +2,10 @@
 #
 # Keep exceptions narrow and time-bounded. Prefer upgrading dependencies over
 # ignoring vulnerabilities.
-#
-# No active exceptions.
+
+# Removal and re-evaluation owner: genes-x6hg, due before 2026-12-31.
+# This is a usage and upstream-compatibility exception, not a claim that tar@7.5.22 is fixed.
+[[IgnoredVulns]]
+id = "GHSA-25mm-r35j-6hgm"
+ignoreUntil = 2026-12-31
+reason = "node-tar UnpackSync stream hang after a failing entry affects only synchronous stream extraction (tar.x({sync: true}) without file, or new UnpackSync()). The upstream fix is breaking major tar@8.0.0, which breaks transitive devDependency consumers (pacote/lib/dir.js fails with TypeError: tar.c(...).on is not a function because pacote@22, npm@12, node-gyp, and libnpmdiff all require tar@^7.x). genes-ts has no runtime npm dependencies and ships none of these packages; direct scripts (scripts/release/complete-tooling-github-release.cjs, scripts/test-tooling-package.ts) call only tar.list({file, sync: true, strict: true}) and transitive consumers use async tar.x/tar.extract/tar.c/tar.list, never UnpackSync. Remove and upgrade once upstream release/build consumers adopt tar@^8 or tar backports the fix to 7.5.x. Removal: genes-x6hg."
