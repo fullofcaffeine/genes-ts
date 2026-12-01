@@ -198,6 +198,7 @@
     "source-map-js": "1.2.2",
     "proxy-addr": "2.0.8",
     "braces": "git+https://github.com/fullofcaffeine/braces.git#bca44d5cf49c64d9f31fdc06ef9b09a13f9ac89d",
+    "cross-spawn": "7.1.2",
     "http-cache-semantics": "4.3.0"
   },
   "packageManager": "yarn@1.22.22+sha512.a6b2f7906b721bba3d67d4aff083df04dad64c399707841b7acf00f6b133b7ac24255f2652fa22ae3534329dc6180534e98d17432037ff6fd140556e2bb3137e"
