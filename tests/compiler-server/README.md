@@ -325,6 +325,24 @@ has a dirty module that calls `resolveModuleFunction` on a clean module.
 Such a call correctly reads the bodies of the clean module's functions for
 a shape check; a one-component edit of Caffeine reports 42 for that reason.
 
+Stage 3, slice S3 (`genes-f8vc.9.20`) avoids constructing `Module` values
+for clean modules during inventory in a pass with stored edges. Each
+`CachedModule` stores plain-data initial inventory facts (`CachedInitialModule`:
+initial members, member names, `context.concrete` typedef checks, root/emit
+flags, public module-function candidate flag) and its `reactRefreshComponents`
+split list. In `storedPass`, clean modules whose concrete-type checks still
+hold stay unbuilt in the generator's module table and materialize lazily only
+when a reachability step adds a late member, a dirty module calls
+`Module.resolveModuleFunction` on that owner, or the rolling replay audit
+prints it again. Import-cycle queries (`Module.reachesAtRuntime`) and React
+Fast Refresh split queries read stored plain data without building the clean
+`Module`. The report records `skippedCleanModules` and `replayedModulesBuilt`
+(report format 7); on settled requests the gate checks `skippedCleanModules > 0`
+and exact conservation `skippedCleanModules + replayedModulesBuilt == replayed`,
+and the `S3` edits exercise lazy owner materialization for a dirty importer
+calling a clean `@:genes.moduleFunction` owner (where `allowReplayedBodyReads`
+permits the clean owner's shape check).
+
 Before this rule, the inventory read every field body of every module when
 it made the `Module` values. The `no edit` row counted 166 reads for its 106
 replayed modules; that count includes `ClassField.expr()` calls for fields
