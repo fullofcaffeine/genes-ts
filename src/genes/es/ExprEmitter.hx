@@ -404,14 +404,18 @@ class ExprEmitter extends Emitter {
    * fields through their imported module container. Mixing the two name plans
    * produces valid-looking output with an undefined identifier at runtime.
    *
-   * What/How: the author still owns every non-placeholder byte of the literal
-   * template. Numeric placeholders are expanded with this emitter's ordinary
-   * value path, preserving dependency aliases, module-field access, temporary
-   * names, and target-specific expression rules. The TypeScript emitter
-   * overrides only `emitRawSyntaxTemplateValue` for its explicit-undefined
-   * boundary; parsing and accessor ownership remain shared by both profiles.
-   * Non-literal or argument-free forms return `false`. `emitSyntaxCode` then
-   * prints the argument-free form, or reports the non-literal one.
+   * What/How: the template follows Haxe's interpolation rules
+   * (`RawCodeTemplate.parts`: `{{`/`}}` unescaping and OCaml integer
+   * placeholders), and operator-expression arguments (`TBinop`, `TUnop`, `TIf`)
+   * are wrapped in parentheses (`rawCodeValueNeedsParens`) just like stock Haxe
+   * so `js.Syntax.code("{0} * 2", a + b)` prints `(a + b) * 2`. Each
+   * placeholder value is expanded with this emitter's ordinary value path,
+   * preserving dependency aliases, module-field access, temporary names, and
+   * target-specific expression rules. The TypeScript emitter overrides only
+   * `emitRawSyntaxTemplateValue` for its explicit-undefined boundary; parsing
+   * and accessor ownership remain shared by both profiles. Non-literal or
+   * argument-free forms return `false`. `emitSyntaxCode` then prints the
+   * argument-free form, or reports the non-literal one.
    */
   public function emitSyntaxCodeWithArgs(args: Array<TypedExpr>): Bool {
     if (args.length <= 1)
@@ -422,35 +426,7 @@ class ExprEmitter extends Emitter {
       default:
         return false;
     }
-    final values = args.slice(1);
-    var i = 0;
-    while (i < template.length) {
-      if (template.charCodeAt(i) == "{".code) {
-        var j = i + 1;
-        var index = 0;
-        var hasDigits = false;
-        while (j < template.length) {
-          final code = template.charCodeAt(j);
-          if (code < "0".code || code > "9".code)
-            break;
-          hasDigits = true;
-          index = index * 10 + (code - "0".code);
-          j++;
-        }
-        if (hasDigits && j < template.length
-          && template.charCodeAt(j) == "}".code) {
-          if (index >= values.length) {
-            CompilerDiagnostic.fail('js.Syntax.code placeholder {$index} has no argument',
-              args[0].pos);
-          }
-          emitRawSyntaxTemplateValue(values[index]);
-          i = j + 1;
-          continue;
-        }
-      }
-      write(template.charAt(i));
-      i++;
-    }
+    emitRawCodeTemplate(template, args[0].pos, args.slice(1), true);
     return true;
   }
 
@@ -477,7 +453,9 @@ class ExprEmitter extends Emitter {
    *
    * What: three cases.
    *
-   * - A literal template with values: `emitSyntaxCodeWithArgs`, unchanged.
+   * - A literal template with values: `emitSyntaxCodeWithArgs` (Haxe's
+   *   `RawCodeTemplate` rules plus operator parentheses via
+   *   `rawCodeValueNeedsParens`).
    * - A literal template without values, such as
    *   `js.Syntax.code("[{{a: 1}}]")`: the text is printed with Haxe's rules
    *   (`RawCodeTemplate`), here `[{a: 1}]`. The bytes are the ones that
@@ -573,7 +551,7 @@ class ExprEmitter extends Emitter {
    * a value gets Haxe's message and Haxe's position: the template literal,
    * moved forward by the number of template bytes before the placeholder.
    *
-   * `groupOperators` selects Haxe's parentheses for legacy `__js__` values.
+   * `groupOperators` selects Haxe's parentheses for operator-expression values.
    */
   function emitRawCodeTemplate(template: String, position: Position,
       values: Array<TypedExpr>, groupOperators = false): Void {
@@ -655,7 +633,7 @@ class ExprEmitter extends Emitter {
   }
 
   /**
-   * Reports whether Haxe prints a legacy `__js__` value inside parentheses.
+   * Reports whether Haxe prints a raw-code placeholder value inside parentheses.
    *
    * Haxe looks through casts and metadata, then groups a conditional, a
    * binary operation, and a unary operation (`gen_syntax` in `genjs.ml`).
@@ -1311,7 +1289,8 @@ class ExprEmitter extends Emitter {
           FStatic(_.get() => {module: 'js.Syntax'}, _.get() => {name: name})),
         args
       ]:
-        emitSyntax(name, args);
+        emitSyntax(name, args,
+          callExpression == null ? e.pos : callExpression.pos);
       case [TIdent("__resources__"), []]:
         emitResources(e);
       case [TIdent("__new__"), args]:
@@ -1697,8 +1676,20 @@ class ExprEmitter extends Emitter {
     }
   }
 
-  function emitSyntax(method: String, args: Array<TypedExpr>)
+  function emitSyntax(method: String, args: Array<TypedExpr>,
+      ?callPos: Position)
     switch method {
+      case 'plainCode':
+        if (args.length != 1)
+          CompilerDiagnostic.fail('Unknown js.Syntax method `plainCode` with ${args.length} arguments',
+            callPos == null ? Context.currentPos() : callPos);
+        switch args[0].expr {
+          case TConst(TString(code)):
+            write(code);
+          default:
+            CompilerDiagnostic.fail('The `code` argument for js.Syntax.plainCode must be a string constant',
+              args[0].pos);
+        }
       case 'construct':
         write('new ');
         emitValue(args[0]);
