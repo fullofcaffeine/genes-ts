@@ -332,6 +332,20 @@ typedef ShadowReport = {
    */
   final replayedBodyReads: Int;
 
+  /**
+   * Clean modules in the pass with stored edges whose `Module` value was
+   * skipped during inventory and never materialized before publication
+   * (Stage 3, slice S3; report format 7).
+   */
+  final skippedCleanModules: Int;
+
+  /**
+   * Replayed modules for which a `Module` value was constructed outside the
+   * rolling replay audit (for example when a late member was added or a dirty
+   * module resolved a module function on it; report format 7).
+   */
+  final replayedModulesBuilt: Int;
+
   /** Why the checks before emission made the request generate in full, or `null`. */
   final planFallback: Null<String>;
 
@@ -501,9 +515,10 @@ class IncrementalShadow {
    * The report format. Format 2 added `mode` and `refusal`; format 3 added
    * the replay counts, `planFallback` and `sameObjectFailures`; format 4
    * added `walk`; format 5 added `audit`; format 6 added
-   * `replayedBodyReads`.
+   * `replayedBodyReads`; format 7 added `skippedCleanModules` and
+   * `replayedModulesBuilt`.
    */
-  static inline final REPORT_FORMAT = 6;
+  static inline final REPORT_FORMAT = 7;
 
   static inline final LINE_LIMIT = 240;
   static inline final MISMATCH_LIMIT = 200;
@@ -570,6 +585,21 @@ class IncrementalShadow {
 
   /** Internal runtime requests of each module printed in this request. */
   var runtimeRequestLists = new Map<String, Array<String>>();
+
+  /** Plain-data initial facts recorded after `new Module` in inventory (slice S3). */
+  var initialModules = new Map<String, CachedInitialModule>();
+
+  /** React Fast Refresh split component names recorded after printing (slice S3). */
+  var reactRefreshLists = new Map<String, Null<Array<String>>>();
+
+  /** Modules whose `Module` was built during the stored pass outside the audit. */
+  final builtInStoredPass = new Map<String, Bool>();
+
+  /** Clean modules that skipped eager `Module` construction during inventory. */
+  var unbuiltCleanCount = 0;
+
+  /** Skipped clean modules that were later materialized lazily outside the audit. */
+  var lazyCleanBuilt = 0;
 
   /** `GenerationChangeSet.stampOf` answers of this request, by declaration key. */
   final stamps = new Map<String, String>();
@@ -1333,22 +1363,19 @@ class IncrementalShadow {
 
   /**
    * Gives the result of one walk: the sorted reachable modules and the final
-   * member list of every module of the map. In the pass with stored edges it
+   * member list of every module of the table. In the pass with stored edges it
    * is kept; in the live pass after it, any difference is a compare failure.
    */
   public static function walkResult(names: Array<String>,
-      modules: Map<String, genes.Module>): Void {
+      allModules: Array<String>, membersOf: String->String): Void {
     final shadow = current;
     if (shadow == null || !shadow.active)
       return;
-    final all = [for (name in modules.keys()) name];
+    final all = allModules.copy();
     all.sort(compareStrings);
     final lines = ['reachable ${names.join(' ')}'];
     for (name in all)
-      lines.push('$name: '
-        + ModuleFingerprint.members(modules.get(name).members, listed)
-          .split('\n')
-          .join(' | '));
+      lines.push('$name: ' + membersOf(name).split('\n').join(' | '));
     if (shadow.storedPass) {
       shadow.storedWalkResult = lines.join('\n');
       return;
@@ -1383,6 +1410,123 @@ class IncrementalShadow {
       return null;
     final stored = GenerationCache.entry(module);
     return stored == null ? null : stored.runtimeRequests;
+  }
+
+  /**
+   * Returns the stored initial facts of a clean module during a pass with
+   * stored edges (Stage 3, slice S3) when every recorded concrete-type check
+   * still holds for `concrete`, or `null` when the generator must build a
+   * `Module` eagerly.
+   */
+  public static function storedInitialModule(module: String,
+      concrete: Map<String, Bool>): Null<CachedInitialModule> {
+    final shadow = current;
+    if (shadow == null || !shadow.active || !shadow.storedPass)
+      return null;
+    final clean = switch shadow.decision {
+      case Rules(clean, _): clean;
+      default: null;
+    }
+    if (clean == null || !clean.exists(module))
+      return null;
+    final stored = GenerationCache.entry(module);
+    if (stored == null || stored.initial == null)
+      return null;
+    for (check in stored.initial.concreteChecks) {
+      final sep = check.lastIndexOf('=');
+      if (sep <= 0)
+        return null;
+      final name = check.substr(0, sep);
+      final expected = check.substr(sep + 1) == '1';
+      if (concrete.exists(name) != expected)
+        return null;
+    }
+    shadow.unbuiltCleanCount++;
+    return stored.initial;
+  }
+
+  /**
+   * Returns the stored React Fast Refresh component names of a clean module in
+   * a pass with stored edges (slice S3), wrapped so `null` means "not stored /
+   * not clean" while `{names: null}` means "known not split".
+   */
+  public static function storedReactRefreshComponents(module: String): Null<{
+    names: Null<Array<String>>
+  }> {
+    final shadow = current;
+    if (shadow == null || !shadow.active || !shadow.storedPass)
+      return null;
+    final clean = switch shadow.decision {
+      case Rules(clean, _): clean;
+      default: null;
+    }
+    if (clean == null || !clean.exists(module))
+      return null;
+    final stored = GenerationCache.entry(module);
+    if (stored == null)
+      return null;
+    return {
+      names: stored.reactRefreshComponents == null ? null : stored.reactRefreshComponents.copy()
+    };
+  }
+
+  /** Records the initial inventory facts of one module (slice S3). */
+  public static function recordInitialModule(module: String,
+      initial: CachedInitialModule): Void {
+    final shadow = current;
+    if (shadow == null || !shadow.active || shadow.auditRunning)
+      return;
+    shadow.initialModules.set(module, initial);
+  }
+
+  /** Records the React Fast Refresh split components of a printed module (slice S3). */
+  public static function recordReactRefreshComponents(module: String,
+      names: Null<Array<String>>): Void {
+    final shadow = current;
+    if (shadow == null || !shadow.active || shadow.auditRunning)
+      return;
+    shadow.reactRefreshLists.set(module, names == null ? null : names.copy());
+  }
+
+  /**
+   * Records that a `Module` was built for `module` during the pass with stored
+   * edges outside the rolling replay audit (`lazyClean` is true when `module`
+   * had skipped eager inventory construction).
+   */
+  public static function recordBuiltModule(module: String,
+      lazyClean: Bool): Void {
+    final shadow = current;
+    if (shadow == null
+      || !shadow.active
+      || shadow.auditRunning
+      || !shadow.storedPass)
+      return;
+    shadow.builtInStoredPass.set(module, true);
+    if (lazyClean)
+      shadow.lazyCleanBuilt++;
+  }
+
+  /**
+   * Runs `build` while attributing inventory witnesses and timing to `module`,
+   * then restores the caller's previous clock, asker and owner. During the
+   * rolling replay audit the audit phase stays active.
+   */
+  public static function withInventory<T>(module: String, build: Void->T): T {
+    final shadow = current;
+    if (shadow == null || !shadow.active || shadow.auditRunning)
+      return build();
+    final prevModule = shadow.clockModule;
+    final prevPhase = shadow.clockPhase;
+    final prevOwner = shadow.owner;
+    enter(module, Inventory);
+    final result = try build() catch (error:haxe.Exception) {
+      enter(prevModule, prevPhase);
+      shadow.owner = prevOwner;
+      throw error;
+    }
+    enter(prevModule, prevPhase);
+    shadow.owner = prevOwner;
+    return result;
   }
 
   /** Records the internal runtime requests of a module that this request printed. */
@@ -2126,6 +2270,8 @@ class IncrementalShadow {
     rerun = true;
     answers = new Map();
     visits = new Map();
+    initialModules = new Map();
+    reactRefreshLists = new Map();
     memberLists = new Map();
     rootFlagTexts = new Map();
     replayable = new Map();
@@ -2385,6 +2531,11 @@ class IncrementalShadow {
           if (replayed.exists(module)) count
       ],
         (count, sum) -> sum + count, 0),
+      skippedCleanModules: unbuiltCleanCount - lazyCleanBuilt,
+      replayedModulesBuilt: [
+        for (module in replayed.keys())
+          if (builtInStoredPass.exists(module)) 1
+      ].length,
       planFallback: planFallback,
       sameObjectFailures: active ? GenerationChangeSet.sameObjectFailures()
         .length : 0,
@@ -2529,6 +2680,27 @@ class IncrementalShadow {
     compareText(mismatches, module, 'runtime requests differ',
       storedRequests == null ? '<none>' : storedRequests.join(' '),
       printedRequests == null ? '<none>' : printedRequests.join(' '));
+    compareText(mismatches, module, 'initial summary differs',
+      initialText(stored.initial), initialText(initialModules.get(module)));
+    final storedRefresh = stored.reactRefreshComponents;
+    final printedRefresh = reactRefreshLists.get(module);
+    compareText(mismatches, module, 'react refresh split differs',
+      storedRefresh == null ? '-' : storedRefresh.join(','),
+      printedRefresh == null ? '-' : printedRefresh.join(','));
+  }
+
+  /** Returns one `CachedInitialModule` as a comparable text. */
+  static function initialText(initial: Null<CachedInitialModule>): String {
+    if (initial == null)
+      return '<none>';
+    return [
+      initial.members.split('\n').join(' | '),
+      'names=' + initial.memberNames.join(','),
+      'concrete=' + initial.concreteChecks.join(','),
+      'nonType=' + GenerationCache.flag(initial.hasNonType),
+      'emits=' + GenerationCache.flag(initial.emits),
+      'pubFn=' + GenerationCache.flag(initial.hasPublicModuleFunction)
+    ].join('\n');
   }
 
   /**
@@ -2727,7 +2899,9 @@ class IncrementalShadow {
         final list = visits.get(module);
         list == null ? [] : list;
       },
-      runtimeRequests: earlier != null ? earlier.runtimeRequests : runtimeRequestLists.get(module)
+      runtimeRequests: earlier != null ? earlier.runtimeRequests : runtimeRequestLists.get(module),
+      initial: earlier != null ? earlier.initial : initialModules.get(module),
+      reactRefreshComponents: earlier != null ? earlier.reactRefreshComponents : reactRefreshLists.get(module)
     };
   }
 

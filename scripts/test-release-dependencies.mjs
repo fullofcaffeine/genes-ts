@@ -142,7 +142,7 @@ console.log('Dependency compatibility passed: installed URI resolution, both HTT
 for (const consumer of ['eslint', '@eslint/config-array', '@eslint/eslintrc', 'rimraf', 'cacache', '@npmcli/map-workspaces']) {
   const fromConsumer = createRequire(require.resolve(consumer));
   assert.equal(fromConsumer('minimatch/package.json').version, '11.0.1', consumer);
-  assert.equal(fromConsumer('glob/package.json').version, '14.0.2', consumer);
+  assert.equal(fromConsumer('glob/package.json').version, '14.0.6', consumer);
 }
 const {Minimatch} = createRequire(require.resolve('eslint'))('minimatch');
 assert.equal(new Minimatch('src/**/*.js', {dot:true}).match('src/a/.b.js'), true);

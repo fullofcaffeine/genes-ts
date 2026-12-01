@@ -19,6 +19,7 @@ import genes.ReactRefreshModulePlan;
 import genes.DependencyPlan.DependencyEdgeKind;
 import genes.DependencyPlan.DependencyImportSpec;
 import genes.JsxPlan.JsxCapabilityPolicy;
+import genes.incremental.GenerationCache.CachedInitialModule;
 import genes.incremental.IncrementalShadow;
 import genes.incremental.ModuleRequest;
 import genes.incremental.RequestMeasure;
@@ -345,44 +346,6 @@ class Generator {
       expose: expose,
       concrete: concrete.copy()
     };
-    #if genes.compile_stage_profile
-    endInventoryExportsTimer();
-    final endInventoryModulesTimer = planTimer('genes.plan.inventory.modules');
-    #end
-    final context: genes.Module.ModuleContext = {
-      concrete: concrete,
-      modules: modules,
-      hasFeature: api.hasFeature,
-      // One catalog for this request only; see JsxProviderSchemaCatalog.
-      jsxProviderSchemas: new genes.JsxTypeChecker.JsxProviderSchemaCatalog(),
-      // One catalog for this request only; see the class comment.
-      explicitTypeArgumentDeclarations: new genes.ExplicitTypeArguments.ExplicitTypeArgumentDeclarations(),
-      // One set of answers for this request only; see the class comment.
-      jsonTypeDefinitions: new genes.JsonTypeSupport.JsonTypeDefinitionAnswers()
-    }
-    function addModule(module: String, types: Array<Type>,
-        ?main: Null<TypedExpr>, ?expose: Array<ModuleExport>)
-      modules.set(module, new Module(context, module, types, main, expose));
-    // Inventory queries made while a module is built count as that module's
-    // witnesses (incremental shadow only; otherwise this does nothing).
-    function addInventoryModule(module: String, types: Array<Type>,
-        ?main: Null<TypedExpr>, ?expose: Array<ModuleExport>) {
-      IncrementalShadow.enter(module, Inventory);
-      addModule(module, types, main, expose);
-      IncrementalShadow.enter(null, Inventory);
-    }
-
-    addInventoryModule(output, switch toGenerate.get(output) {
-      case null: [];
-      case v: v;
-    }, api.main, [for (t in expose) t]);
-
-    for (module => types in toGenerate) {
-      if (module.toLowerCase() == output.toLowerCase())
-        CompilerDiagnostic.fail('Genes: Module name "${module}" is the same as the output file name "${output}".',
-          Context.currentPos());
-      addInventoryModule(module, types);
-    }
     final tsMode = Context.defined('genes.ts');
     final exposedByModule = new Map<String, Array<String>>();
     for (item in expose) {
@@ -392,13 +355,169 @@ class Generator {
       else
         names.push(item.name);
     }
+    for (module => _ in toGenerate)
+      if (module.toLowerCase() == output.toLowerCase())
+        CompilerDiagnostic.fail('Genes: Module name "${module}" is the same as the output file name "${output}".',
+          Context.currentPos());
     #if genes.compile_stage_profile
-    endInventoryModulesTimer();
+    endInventoryExportsTimer();
     final endInventoryShadowTimer = planTimer('genes.plan.inventory.shadow');
     #end
     IncrementalShadow.inventory(api.types, exposedByModule, output);
     #if genes.compile_stage_profile
     endInventoryShadowTimer();
+    final endInventoryModulesTimer = planTimer('genes.plan.inventory.modules');
+    #end
+    // Stage 3, slices S2 and S3. In a pass with stored edges
+    // (`IncrementalShadow.storedWalk`: `generation` "compare" or "reuse"
+    // with a usable cache), clean modules skip building a `Module` value
+    // during inventory (slice S3) and walk using stored steps (slice S2).
+    // Any clean module is materialized lazily only if a step adds a late
+    // declaration to it, a dirty module resolves a module function on it, or
+    // the rolling replay audit prints it again.
+    final storedPass = IncrementalShadow.storedWalk();
+    final unbuiltClean = new Map<String, CachedInitialModule>();
+    final unbuiltMemberNames = new Map<String, Map<String, Bool>>();
+    final concreteSet = new Map<String, Bool>();
+    if (storedPass && tsMode)
+      for (name in concrete)
+        concreteSet.set(name, true);
+    var recordingConcreteModule: Null<String> = null;
+    var recordedConcreteChecks = new Map<String, Bool>();
+    function hasModule(name: String): Bool {
+      return modules.exists(name) || unbuiltClean.exists(name);
+    }
+    function hasUnbuiltMember(moduleName: String,
+        initial: CachedInitialModule, memberName: String): Bool {
+      var names = unbuiltMemberNames.get(moduleName);
+      if (names == null) {
+        names = new Map();
+        for (existing in initial.memberNames)
+          names.set(existing, true);
+        unbuiltMemberNames.set(moduleName, names);
+      }
+      return names.exists(memberName);
+    }
+    var context: genes.Module.ModuleContext = null;
+    function getModule(name: String): Null<Module> {
+      final existing = modules.get(name);
+      if (existing != null)
+        return existing;
+      if (!unbuiltClean.exists(name))
+        return null;
+      unbuiltClean.remove(name);
+      unbuiltMemberNames.remove(name);
+      final types = switch toGenerate.get(name) {
+        case null: [];
+        case v: v;
+      };
+      final built = IncrementalShadow.withInventory(name, () -> {
+        // Materialize with the inventory-time concrete set so initial typedef
+        // filtering matches eager inventory construction even if earlier
+        // reachability steps added late concrete declarations.
+        final savedConcrete = context.concrete;
+        context.concrete = programFacts.concrete.copy();
+        final m = try new Module(context, name,
+          types) catch (error:haxe.Exception) {
+          context.concrete = savedConcrete;
+          throw error;
+        };
+        context.concrete = savedConcrete;
+        final requests = IncrementalShadow.storedRuntimeRequests(name);
+        if (requests != null)
+          m.replayRuntimeRequests(requests);
+        m;
+      });
+      modules.set(name, built);
+      IncrementalShadow.recordBuiltModule(name, true);
+      return built;
+    }
+    function runtimeRequestsOf(name: String): Null<Array<String>> {
+      final built = modules.get(name);
+      if (built != null)
+        return built.internalRuntimeRequests();
+      if (!unbuiltClean.exists(name))
+        return null;
+      final stored = IncrementalShadow.storedRuntimeRequests(name);
+      if (stored != null)
+        return stored;
+      final materialized = getModule(name);
+      return
+        materialized == null ? null : materialized.internalRuntimeRequests();
+    }
+    function reactRefreshSplitOf(name: String): Null<Array<String>> {
+      final built = modules.get(name);
+      if (built != null)
+        return built.reactRefreshComponents();
+      if (!unbuiltClean.exists(name))
+        return null;
+      final stored = IncrementalShadow.storedReactRefreshComponents(name);
+      if (stored != null)
+        return stored.names;
+      final materialized = getModule(name);
+      return
+        materialized == null ? null : materialized.reactRefreshComponents();
+    }
+    context = {
+      concrete: concrete,
+      modules: modules,
+      hasFeature: api.hasFeature,
+      // One catalog for this request only; see JsxProviderSchemaCatalog.
+      jsxProviderSchemas: new genes.JsxTypeChecker.JsxProviderSchemaCatalog(),
+      // One catalog for this request only; see the class comment.
+      explicitTypeArgumentDeclarations: new genes.ExplicitTypeArguments.ExplicitTypeArgumentDeclarations(),
+      // One set of answers for this request only; see the class comment.
+      jsonTypeDefinitions: new genes.JsonTypeSupport.JsonTypeDefinitionAnswers(),
+      hasModule: hasModule,
+      getModule: getModule,
+      runtimeRequestsOf: runtimeRequestsOf,
+      reactRefreshSplitOf: reactRefreshSplitOf,
+      recordConcreteCheck: (moduleName, concreteName, present) -> {
+        if (recordingConcreteModule == moduleName)
+          recordedConcreteChecks.set('$concreteName=${present ? 1 : 0}', true);
+      }
+    };
+    function addModule(module: String, types: Array<Type>,
+        ?main: Null<TypedExpr>, ?expose: Array<ModuleExport>)
+      modules.set(module, new Module(context, module, types, main, expose));
+    // Inventory queries made while a module is built count as that module's
+    // witnesses (incremental shadow only; otherwise this does nothing).
+    function addInventoryModule(module: String, types: Array<Type>,
+        ?main: Null<TypedExpr>, ?expose: Array<ModuleExport>) {
+      IncrementalShadow.enter(module, Inventory);
+      final record = IncrementalShadow.recording();
+      if (record) {
+        recordingConcreteModule = module;
+        recordedConcreteChecks = new Map();
+      }
+      addModule(module, types, main, expose);
+      recordingConcreteModule = null;
+      IncrementalShadow.recordBuiltModule(module, false);
+      if (record) {
+        final checks = [for (entry in recordedConcreteChecks.keys()) entry];
+        checks.sort(Reflect.compare);
+        IncrementalShadow.recordInitialModule(module,
+          initialModuleSummary(modules.get(module), checks));
+      }
+      IncrementalShadow.enter(null, Inventory);
+    }
+
+    addInventoryModule(output, switch toGenerate.get(output) {
+      case null: [];
+      case v: v;
+    }, api.main, [for (t in expose) t]);
+
+    for (module => types in toGenerate) {
+      final storedInitial = storedPass
+        && tsMode ? IncrementalShadow.storedInitialModule(module,
+          concreteSet) : null;
+      if (storedInitial != null)
+        unbuiltClean.set(module, storedInitial);
+      else
+        addInventoryModule(module, types);
+    }
+    #if genes.compile_stage_profile
+    endInventoryModulesTimer();
     #end
     endInventoryTimer();
     if (tsMode && Genes.outExtension == '.jsx')
@@ -457,9 +576,28 @@ class Generator {
         var target = modules.get(step.module);
         var changed = false;
         if (target == null) {
-          addModule(step.module, [resolve()]);
-          target = modules.get(step.module);
-          changed = true;
+          final pendingInitial = unbuiltClean.get(step.module);
+          if (pendingInitial != null) {
+            if (hasUnbuiltMember(step.module, pendingInitial, step.name)) {
+              if (!reachable.exists(step.module))
+                enqueue(step.module);
+              return false;
+            }
+            final secondName = typeName();
+            if (hasUnbuiltMember(step.module, pendingInitial, secondName)) {
+              if (!reachable.exists(step.module))
+                enqueue(step.module);
+              return false;
+            }
+            target = getModule(step.module);
+            changed = target.addDeclaration(step.name, () -> secondName,
+              resolve);
+          } else {
+            addModule(step.module, [resolve()]);
+            IncrementalShadow.recordBuiltModule(step.module, false);
+            target = modules.get(step.module);
+            changed = true;
+          }
         } else {
           changed = target.addDeclaration(step.name, typeName, resolve);
         }
@@ -483,7 +621,25 @@ class Generator {
       while (index < pending.length) {
         final moduleName = pending[index++];
         IncrementalShadow.enter(moduleName, Reachability);
-        final sourceModule = modules.get(moduleName);
+        final unbuilt = unbuiltClean.get(moduleName);
+        if (unbuilt != null && recorded) {
+          final stored = IncrementalShadow.storedSteps(moduleName,
+            unbuilt.members);
+          if (stored != null) {
+            for (position => step in stored.steps) {
+              IncrementalShadow.checkStoredTarget(moduleName, step,
+                stored.targets == null ? null : stored.targets[position]);
+              final resolve = () -> IncrementalShadow.resolveStoredStep(step,
+                stored.stamps[position]);
+              takeStep(step,
+                () ->
+                  step.typeName.length > 0 ? step.typeName : TypeUtil.baseTypeName(TypeUtil.typeToBaseType(resolve())),
+                resolve, IncrementalShadow.leaveRecordedPath);
+            }
+            continue;
+          }
+        }
+        final sourceModule = getModule(moduleName);
         if (sourceModule == null)
           CompilerDiagnostic.fail('Genes DependencyPlan ($profile): missing source module '
             + moduleName,
@@ -609,17 +765,24 @@ class Generator {
     final endReachabilityRootsTimer = planTimer('genes.plan.reachability.roots');
     #end
     final initialNames = [for (name in modules.keys()) name];
+    for (name in unbuiltClean.keys())
+      initialNames.push(name);
     initialNames.sort(Reflect.compare);
     final explicitlyExposedModules = new Map<String, Bool>();
     for (item in expose)
       explicitlyExposedModules.set(item.module, true);
-    final hasPublicModuleFunctions = initialNames.exists(name ->
-      hasPublicModuleFunctionCandidate(modules.get(name)));
+    final hasPublicModuleFunctions = initialNames.exists(name -> {
+      final initial = unbuiltClean.get(name);
+      initial != null ? initial.hasPublicModuleFunction : hasPublicModuleFunctionCandidate(modules.get(name));
+    });
     final implementationRoots = if (tsMode) [
       for (name in initialNames)
-        if (isTypedImplementationRoot(modules.get(name),
-          explicitlyExposedModules.exists(name))
-          || (name == output && hasPublicModuleFunctions)) name
+        if ({
+          final exposed = explicitlyExposedModules.exists(name);
+          final initial = unbuiltClean.get(name);
+          (initial != null ? (exposed || initial.hasNonType) : isTypedImplementationRoot(modules.get(name),
+            exposed)) || (name == output && hasPublicModuleFunctions);
+        }) name
     ] else [
       for (name in initialNames)
         if (needsGen(modules.get(name))
@@ -632,18 +795,6 @@ class Generator {
     endReachabilityRootsTimer();
     final endReachabilityExpandTimer = planTimer('genes.plan.reachability.expand');
     #end
-    // Stage 3, slice S2. In a pass with stored edges
-    // (`IncrementalShadow.storedWalk`: `generation` "compare" or "reuse"
-    // with a usable cache), each clean module takes the steps that were
-    // recorded for its member list instead of building its dependency plan,
-    // and answers the import-cycle questions of other modules from its
-    // stored runtime requests. When a stored step cannot be taken exactly as
-    // recorded, or a check of `planReplay` fails, the generator leaves this
-    // pass before any `api.addFeature` and generates again with live edges
-    // and no clean module: `generateTransactional` runs once more from the
-    // start, with new `Module` values. "compare" always runs that second,
-    // live pass and compares the two walks.
-    final storedPass = IncrementalShadow.storedWalk();
     var reachabilityTimersOpen = true;
     function endReachabilityTimers(): Void {
       if (!reachabilityTimersOpen)
@@ -665,13 +816,24 @@ class Generator {
       ];
       implementationNames.sort(Reflect.compare);
       endReachabilityTimers();
-      if (IncrementalShadow.comparesWalks())
-        IncrementalShadow.walkResult(implementationNames, modules);
+      if (IncrementalShadow.comparesWalks()) {
+        final allNames = [for (name in modules.keys()) name];
+        for (name in unbuiltClean.keys())
+          allNames.push(name);
+        IncrementalShadow.walkResult(implementationNames, allNames, name -> {
+          final unbuilt = unbuiltClean.get(name);
+          unbuilt != null ? unbuilt.members : genes.incremental.ModuleFingerprint.members(modules.get(name)
+            .members, IncrementalShadow.listed);
+        });
+      }
       if (storedPass)
         for (name in implementationNames) {
-          final requests = IncrementalShadow.storedRuntimeRequests(name);
-          if (requests != null)
-            modules.get(name).replayRuntimeRequests(requests);
+          final built = modules.get(name);
+          if (built != null) {
+            final requests = IncrementalShadow.storedRuntimeRequests(name);
+            if (requests != null)
+              built.replayRuntimeRequests(requests);
+          }
         }
 
       // Stage 3, slice S1. With `generation: "reuse"` this returns the clean
@@ -680,32 +842,40 @@ class Generator {
       // checks run here, after the walk and before the first module is
       // printed, so a fallback is decided before any `api.addFeature`.
       replayed = IncrementalShadow.planReplay(implementationNames, name -> {
-        final module = modules.get(name);
-        final implementation = (tsMode && module.path != 'StdTypes'
-          && hasImplementation(module))
-          || (!tsMode && hasClassicImplementation(module));
-        final exposed = explicitlyExposedModules.exists(name);
-        {
-          emits: implementation,
-          members: genes.incremental.ModuleFingerprint.members(module.members,
-            IncrementalShadow.listed),
-          rootFlags: IncrementalShadow.rootFlags(tsMode ? isTypedImplementationRoot(module,
-            exposed) : needsGen(module),
-            exposed, module.expose.length, implementation)
-        };
+        final unbuilt = unbuiltClean.get(name);
+        if (unbuilt != null) {
+          final implementation = tsMode && name != 'StdTypes' && unbuilt.emits;
+          final exposed = explicitlyExposedModules.exists(name);
+          {
+            emits: implementation,
+            members: unbuilt.members,
+            rootFlags: IncrementalShadow.rootFlags(exposed
+              || unbuilt.hasNonType, exposed, 0, implementation)
+          };
+        } else {
+          final module = modules.get(name);
+          final implementation = (tsMode && module.path != 'StdTypes'
+            && hasImplementation(module))
+            || (!tsMode && hasClassicImplementation(module));
+          final exposed = explicitlyExposedModules.exists(name);
+          {
+            emits: implementation,
+            members: genes.incremental.ModuleFingerprint.members(module.members,
+              IncrementalShadow.listed),
+            rootFlags: IncrementalShadow.rootFlags(tsMode ? isTypedImplementationRoot(module,
+              exposed) : needsGen(module),
+              exposed, module.expose.length, implementation)
+          };
+        }
       }, {
         feature: api.hasFeature,
-        moduleExists: name -> modules.exists(name),
-        cycle: (asker, test) -> {
-          final module = modules.get(asker);
-          module != null
-          && module.isCyclic(test);
-        },
+        moduleExists: hasModule,
+        cycle: (asker,
+          test) -> hasModule(asker)
+            && Module.reachesAtRuntime(asker, test, runtimeRequestsOf),
         signatureFact: genes.ts.SignatureCache.factAnswer,
-        reactRefreshSplit: (name, _) -> {
-          final module = modules.get(name);
-          ReactRefreshModulePlan.answerText(module == null ? null : module.reactRefreshComponents());
-        }
+        reactRefreshSplit: (name,
+          _) -> ReactRefreshModulePlan.answerText(reactRefreshSplitOf(name))
       });
     } catch (error:haxe.Exception) {
       endReachabilityTimers();
@@ -737,7 +907,7 @@ class Generator {
       if (replayed.exists(name))
         continue;
       IncrementalShadow.enter(name, Validation);
-      final module = modules.get(name);
+      final module = getModule(name);
       jsxCapability.validate(module.jsxPlan);
       // Resolve the edge here as well as in emitters so alias/capability
       // failures are diagnosed before any module writer is opened.
@@ -751,7 +921,7 @@ class Generator {
     // diagnostic. Once every reachable module has passed those checks, collect
     // validated public bindings before any emitter opens a staged writer.
     final endDirectBindingValidationTimer = timer('genes.validate.directBindings');
-    final outputModule = modules.get(output);
+    final outputModule = getModule(output);
     for (moduleName in implementationNames) {
       if (replayed.exists(moduleName)) {
         // The stored entries, in their stored order: the root module's export
@@ -769,7 +939,7 @@ class Generator {
         continue;
       }
       IncrementalShadow.enter(moduleName, Validation);
-      final module = modules.get(moduleName);
+      final module = getModule(moduleName);
       for (entry in module.moduleFunctionPlan.rootPublicEntries()) {
         final publicName = entry.publicExportName;
         if (publicName == null)
@@ -792,7 +962,17 @@ class Generator {
 
     final endImplementationTimer = timer('genes.emit.implementation');
     for (name in implementationNames) {
-      final module = modules.get(name);
+      if (replayed.exists(name)) {
+        // Stage the stored files, report the stored warnings and add the
+        // stored features at this module's place in the sorted order.
+        IncrementalShadow.replay(name, outputDir, outputTransaction,
+          api.hasFeature, api.addFeature);
+        continue;
+      }
+      final unbuilt = unbuiltClean.get(name);
+      if (unbuilt != null && (!tsMode || name == 'StdTypes' || !unbuilt.emits))
+        continue;
+      final module = getModule(name);
       // `StdTypesEmitter` owns the canonical TS support module. The ordinary
       // typed module used to be emitted first and then overwritten, leaving an
       // orphan source map for text that no longer existed.
@@ -800,21 +980,18 @@ class Generator {
         continue;
       if ((tsMode && hasImplementation(module))
         || (!tsMode && hasClassicImplementation(module))) {
-        if (replayed.exists(name)) {
-          // Stage the stored files, report the stored warnings and add the
-          // stored features at this module's place in the sorted order.
-          IncrementalShadow.replay(name, outputDir, outputTransaction,
-            api.hasFeature, api.addFeature);
-          continue;
-        }
         IncrementalShadow.enter(name, Emit);
         generateImplementation(api, module, outputDir, outputTransaction);
-        // Stage 3, slice S2: the runtime requests of the printed module. A
-        // later request with stored edges answers import-cycle questions
-        // about the module from them while it is clean (`Module.isCyclic`).
-        if (IncrementalShadow.recording())
+        // Stage 3, slices S2 and S3: the runtime requests and React Fast
+        // Refresh split of the printed module. A later request with stored
+        // edges answers cycle and split questions about the clean module from
+        // them without building its `Module` or dependency plan.
+        if (IncrementalShadow.recording()) {
           IncrementalShadow.recordRuntimeRequests(name,
             module.internalRuntimeRequests());
+          IncrementalShadow.recordReactRefreshComponents(name,
+            ReactRefreshModulePlan.enabled() ? module.reactRefreshComponents() : null);
+        }
       }
     }
     IncrementalShadow.enter(null, Emit);
@@ -847,7 +1024,7 @@ class Generator {
     endDeclarationPlanTimer();
     final endDeclarationTimer = timer('genes.emit.declarations');
     for (name in declarationNames)
-      generateDefinition(api, modules.get(name), outputDir, outputTransaction);
+      generateDefinition(api, getModule(name), outputDir, outputTransaction);
     endDeclarationTimer();
     #end
 
@@ -896,8 +1073,8 @@ class Generator {
       final scratch = OutputTransaction.scratch(outputDir,
         Path.withoutDirectory(Path.normalize(outputFile)));
       for (name in audited) {
-        final module = modules.get(name);
         IncrementalShadow.auditModule(name, scratch, () -> {
+          final module = getModule(name);
           // The same checks and the same print as for a module that is not
           // replayed (the two validation loops and the emission loop above).
           jsxCapability.validate(module.jsxPlan);
@@ -995,13 +1172,19 @@ class Generator {
         default:
       }
     final modules = new Map<String, Module>();
+    var recordingPreviewConcrete = false;
+    final previewConcreteChecks = new Map<String, Bool>();
     final context: genes.Module.ModuleContext = {
       concrete: concrete,
       modules: modules,
       hasFeature: api.hasFeature,
       jsxProviderSchemas: new genes.JsxTypeChecker.JsxProviderSchemaCatalog(),
       explicitTypeArgumentDeclarations: new genes.ExplicitTypeArguments.ExplicitTypeArgumentDeclarations(),
-      jsonTypeDefinitions: new genes.JsonTypeSupport.JsonTypeDefinitionAnswers()
+      jsonTypeDefinitions: new genes.JsonTypeSupport.JsonTypeDefinitionAnswers(),
+      recordConcreteCheck: (moduleName, concreteName, present) -> {
+        if (recordingPreviewConcrete && moduleName == target)
+          previewConcreteChecks.set('$concreteName=${present ? 1 : 0}', true);
+      }
     }
     function typesOf(name: String): Array<Type>
       return switch toGenerate.get(name) {
@@ -1035,7 +1218,15 @@ class Generator {
       modules.set(output,
         new Module(context, output, typesOf(output), api.main, []));
       IncrementalShadow.enter(target, Inventory);
+      recordingPreviewConcrete = IncrementalShadow.recording();
       final planned = new Module(context, target, own);
+      recordingPreviewConcrete = false;
+      if (IncrementalShadow.recording()) {
+        final checks = [for (entry in previewConcreteChecks.keys()) entry];
+        checks.sort(Reflect.compare);
+        IncrementalShadow.recordInitialModule(target,
+          initialModuleSummary(planned, checks));
+      }
       modules.set(target, planned);
       // A full request has a `Module` for every module of the program before
       // planning starts, and planning asks whether a module is in that map
@@ -1171,9 +1362,12 @@ class Generator {
         generateImplementation(api, module, outputDir, outputTransaction);
         // As in a full request: the runtime requests of the printed module,
         // for the cache entry that an accepted preview stores.
-        if (IncrementalShadow.recording())
+        if (IncrementalShadow.recording()) {
           IncrementalShadow.recordRuntimeRequests(target,
             module.internalRuntimeRequests());
+          IncrementalShadow.recordReactRefreshComponents(target,
+            ReactRefreshModulePlan.enabled() ? module.reactRefreshComponents() : null);
+        }
         IncrementalShadow.enter(null, Emit);
         endImplementationTimer();
       }
@@ -1382,6 +1576,48 @@ class Generator {
       if (Module.memberProjection(member).emitImplementation)
         return true;
     return false;
+  }
+
+  /**
+   * Builds the plain-data initial summary of `module` immediately after
+   * inventory construction (Stage 3, slice S3).
+   */
+  static function initialModuleSummary(module: Module,
+      concreteChecks: Array<String>): CachedInitialModule {
+    final memberNames: Array<String> = [];
+    final seen = new Map<String, Bool>();
+    var hasNonType = false;
+    var emits = module.expose.length > 0;
+    for (member in module.members) {
+      final name: Null<String> = switch member {
+        case MClass({name: n}, _, _):
+          hasNonType = true;
+          n;
+        case MEnum({name: n}, _):
+          hasNonType = true;
+          n;
+        case MType({name: n}, _):
+          n;
+        case MMain(_):
+          hasNonType = true;
+          null;
+      };
+      if (name != null && !seen.exists(name)) {
+        seen.set(name, true);
+        memberNames.push(name);
+      }
+      if (!emits && Module.memberProjection(member).emitImplementation)
+        emits = true;
+    }
+    return {
+      members: genes.incremental.ModuleFingerprint.members(module.members,
+        IncrementalShadow.listed),
+      memberNames: memberNames,
+      concreteChecks: concreteChecks,
+      hasNonType: hasNonType,
+      emits: emits,
+      hasPublicModuleFunction: hasPublicModuleFunctionCandidate(module)
+    };
   }
 
   static function typesPerModule(types: Array<Type>) {

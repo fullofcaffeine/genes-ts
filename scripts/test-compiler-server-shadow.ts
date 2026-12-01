@@ -192,6 +192,17 @@ type ShadowReport = {
    * replay audit (report format 6). It does not depend on host speed.
    */
   readonly replayedBodyReads: number;
+  /**
+   * Clean modules in the stored pass whose `Module` was skipped during
+   * inventory and never materialized before publication (slice S3; report
+   * format 7).
+   */
+  readonly skippedCleanModules: number;
+  /**
+   * Replayed modules for which a `Module` was constructed outside the rolling
+   * replay audit (slice S3; report format 7).
+   */
+  readonly replayedModulesBuilt: number;
   readonly replayMs: number;
   readonly planFallback: string | null;
   readonly haxePrinterModuleNames: ReadonlyArray<string>;
@@ -314,6 +325,17 @@ type Edit = {
    * must not hold, after the edit; checked only with `--react-refresh`.
    */
   readonly refreshFiles?: { readonly present: ReadonlyArray<string>; readonly absent: ReadonlyArray<string> };
+  /**
+   * True when a dirty module resolves a `@:genes.moduleFunction` on a clean
+   * owner, which legitimately materializes that owner and reads its function
+   * bodies for the shape check (Stage 3, slice S3).
+   */
+  readonly allowReplayedBodyReads?: boolean;
+  /**
+   * True when reuse must materialize at least one clean module lazily while
+   * keeping other clean modules unbuilt (Stage 3, slice S3).
+   */
+  readonly expectLazyCleanBuild?: boolean;
 };
 
 /** Program arguments that an edit can change, as a session would. */
@@ -671,6 +693,30 @@ const edits: ReadonlyArray<Edit> = [
       addModule("inc.RefreshDceUser");
       addModule("inc.RefreshDceLabel");
     },
+    refreshFiles: { present: ["inc/RefreshDce.fields.tsx"], absent: [] }
+  },
+  {
+    // Stage 3, slice S3: settle the React split module and its function
+    // importer so `inc.RefreshDce` is clean on the next edit.
+    id: "S3 no edit with React split module and function importer",
+    apply: () => {},
+    results: ["incremental"],
+    settled: true,
+    walk: "on-path",
+    refreshFiles: { present: ["inc/RefreshDce.fields.tsx"], absent: [] }
+  },
+  {
+    // Stage 3, slice S3: `inc.RefreshDceLabel` is edited (dirty) while calling
+    // `@:genes.moduleFunction` `inc.RefreshDce.dceLabel()` on clean owner
+    // `inc.RefreshDce`. `Module.resolveModuleFunction` materializes only the
+    // clean owner on demand while other clean modules stay unbuilt; with
+    // `--react-refresh`, the split import from `RefreshDce.fields.tsx` stays
+    // byte-identical to cold.
+    id: "S3 dirty importer edits body while calling a clean module function owner",
+    apply: () => edit("inc/RefreshDceLabel.hx", '"!"', '"!!"'),
+    results: ["incremental"],
+    allowReplayedBodyReads: true,
+    expectLazyCleanBuild: true,
     refreshFiles: { present: ["inc/RefreshDce.fields.tsx"], absent: [] }
   },
   {
@@ -2777,10 +2823,16 @@ async function runPass(
       // genes-wcd0: a replayed module is not printed, so no stage needs its
       // typed bodies. Reading them was most of the inventory stage of a warm
       // Caffeine edit. The count does not depend on host speed.
-      if (measured) {
+      if (measured && step.allowReplayedBodyReads !== true) {
         strictEqual(report.replayedBodyReads, 0,
           `${label}: Genes read ${report.replayedBodyReads} typed bodies of `
           + `the ${report.replayed} replayed modules`);
+      }
+      if (mode === "reuse" && step.expectLazyCleanBuild === true) {
+        ok(report.skippedCleanModules > 0 && report.replayedModulesBuilt > 0,
+          `${label}: expected lazy materialization of clean owner while `
+          + `other clean modules stay unbuilt (skipped=${report.skippedCleanModules}, `
+          + `built=${report.replayedModulesBuilt})`);
       }
       const emittedModules: ShadowReport["modules"] = report.modules;
       for (const name of step.dirtyModules ?? []) {
@@ -2812,6 +2864,23 @@ async function runPass(
           ok(report.replayed > 0, `${label}: nothing was replayed with no edit`);
           strictEqual(report.replayed, report.clean,
             `${label}: a clean module was not replayed`);
+          // Slice S3: clean modules skip constructing `Module` during inventory.
+          ok(report.skippedCleanModules > 0,
+            `${label}: reuse built every clean Module instead of skipping clean `
+            + `inventory (skipped ${report.skippedCleanModules} of ${report.replayed})`);
+          strictEqual(report.skippedCleanModules + report.replayedModulesBuilt,
+            report.replayed,
+            `${label}: skippedCleanModules (${report.skippedCleanModules}) + `
+            + `replayedModulesBuilt (${report.replayedModulesBuilt}) must equal `
+            + `replayed (${report.replayed})`);
+          ok(report.replayedModulesBuilt < report.replayed,
+            `${label}: reuse materialized all ${report.replayedModulesBuilt} `
+            + `of ${report.replayed} replayed modules`);
+        }
+        if (mode === "compare") {
+          ok(report.skippedCleanModules > 0,
+            `${label}: compare stored pass built every clean Module `
+            + `(skipped ${report.skippedCleanModules})`);
         }
         // Slice S2: with no edit the walk with stored edges stays on the
         // recorded path; reuse keeps it and builds no plan of a clean module.

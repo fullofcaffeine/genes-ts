@@ -36,7 +36,7 @@ export class Store extends Register.inherits() {
 			const t: Todo = _g1[_g]!;
 			++_g;
 			if (t.id == id) {
-				return Register.unsafeCast<Todo | null>(t);
+				return t;
 			};
 		};
 		return null;
