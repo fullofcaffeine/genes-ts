@@ -152,7 +152,41 @@ typedef ModuleContext = {
    * `Generator` supplies one for each `generate` call. A context without it
    * is valid: each module then searches every declaration itself.
    */
-  ?jsonTypeDefinitions: genes.JsonTypeSupport.JsonTypeDefinitionAnswers
+  ?jsonTypeDefinitions: genes.JsonTypeSupport.JsonTypeDefinitionAnswers,
+
+  /**
+   * Returns whether `name` is in this generation's module table, including
+   * clean modules whose `Module` value has not been built yet (Stage 3,
+   * slice S3). When absent, callers read `modules.exists(name)`.
+   */
+  ?hasModule: (name: String) -> Bool,
+
+  /**
+   * Returns the `Module` for `name`, materializing a clean module lazily when
+   * needed (Stage 3, slice S3). When absent, callers read `modules.get(name)`.
+   */
+  ?getModule: (name: String) -> Null<Module>,
+
+  /**
+   * Returns the internal runtime import paths of `name`, reading stored
+   * requests for unbuilt clean modules (Stage 3, slice S3). When absent,
+   * callers read `modules.get(name).internalRuntimeRequests()`.
+   */
+  ?runtimeRequestsOf: (name: String) -> Null<Array<String>>,
+
+  /**
+   * Returns the React Fast Refresh component names of `name`, reading stored
+   * names for unbuilt clean modules (Stage 3, slice S3). When absent, callers
+   * read `modules.get(name).reactRefreshComponents()`.
+   */
+  ?reactRefreshSplitOf: (name: String) -> Null<Array<String>>,
+
+  /**
+   * Optional observer called when `addTypes` tests whether a typedef's
+   * followed concrete type name is in `concrete`. Used during inventory to
+   * record the concrete checks of `CachedInitialModule` (Stage 3, slice S3).
+   */
+  ?recordConcreteCheck: (module: String, name: String, present: Bool) -> Void
 }
 
 typedef ModuleExport = {
@@ -475,14 +509,17 @@ class Module {
     // Read the owner only for a marked field: almost no static field has the
     // marker, and `ref.get()` copies the complete class.
     final owner = ownerRef.get();
-    final target = context.modules.get(owner.module);
+    final exists = context.hasModule != null ? context.hasModule(owner.module) : context.modules.exists(owner.module);
     genes.incremental.IncrementalShadow.recordModuleExists(module,
-      owner.module, target != null);
-    if (target == null || owner.isExtern || owner.isInterface) {
+      owner.module, exists);
+    if (!exists || owner.isExtern || owner.isInterface) {
       return ModuleFunctionRequestPlan.fromTypedField(ownerRef, fieldRef);
     }
     if (!ModuleFunctionPlan.isModuleFieldsOwner(owner))
       return null;
+    final target = context.getModule != null ? context.getModule(owner.module) : context.modules.get(owner.module);
+    if (target == null)
+      return ModuleFunctionRequestPlan.fromTypedField(ownerRef, fieldRef);
     final origin = new StaticFieldOriginKey(owner.module, owner.name,
       field.name);
     final entry = target.moduleFunctionRequestPlan.entryForOrigin(origin);
@@ -594,7 +631,10 @@ class Module {
         case TType(_.get() => definition, params):
           function addIfConcrete(concreteType: BaseType): Void {
             final name = TypeUtil.baseTypeFullName(concreteType);
-            if (context.concrete.indexOf(name) > -1) {
+            final present = context.concrete.indexOf(name) > -1;
+            if (context.recordConcreteCheck != null)
+              context.recordConcreteCheck(module, name, present);
+            if (present) {
               members.push(MType(definition, params));
               changed = true;
             }
@@ -728,8 +768,11 @@ class Module {
   public function reactRefreshSplitOf(target: String): Null<Array<String>> {
     if (!ReactRefreshModulePlan.enabled())
       return null;
-    final other = context.modules.get(target);
-    final names = other == null ? null : other.reactRefreshComponents();
+    final names = if (context.reactRefreshSplitOf != null)
+      context.reactRefreshSplitOf(target) else {
+      final other = context.modules.get(target);
+      other == null ? null : other.reactRefreshComponents();
+    };
     genes.incremental.IncrementalShadow.recordReactRefreshSplit(module,
       target, ReactRefreshModulePlan.answerText(names));
     return names;
@@ -739,13 +782,48 @@ class Module {
     return genes.util.PathUtil.relative(path, from.replace('.', '/'));
   }
 
+  /**
+   * Returns true when `test` reaches `asker` through internal runtime imports,
+   * reading each visited module's requests through `runtimeRequestsOf`.
+   *
+   * Why: both `Module.isCyclic` and `IncrementalShadow.planReplay` share this
+   * traversal without materializing clean `Module` values whose stored runtime
+   * requests are already known (Stage 3, slice S3).
+   */
+  public static function reachesAtRuntime(asker: String, test: String,
+      runtimeRequestsOf: String->Null<Array<String>>): Bool {
+    final seen = new Set<String>();
+    seen.add(asker);
+    function walk(current: String): Bool {
+      seen.add(current);
+      final requests = runtimeRequestsOf(current);
+      if (requests == null)
+        return false;
+      for (dependency in requests) {
+        if (seen.exists(dependency)) {
+          if (dependency == asker)
+            return true;
+          else
+            continue;
+        }
+        if (walk(dependency))
+          return true;
+      }
+      return false;
+    }
+    return walk(test);
+  }
+
   public function isCyclic(test: String): Bool {
     final answer = switch cycleCache.get(test) {
       case null:
         final endTimer = timer('isCyclic');
-        final seen = new Set();
-        seen.add(module);
-        final res = testCycles(test, seen);
+        final lookup = context.runtimeRequestsOf != null ? context.runtimeRequestsOf : (name: String) ->
+        {
+          final v = context.modules.get(name);
+          v == null ? null : v.internalRuntimeRequests();
+        };
+        final res = reachesAtRuntime(module, test, lookup);
         cycleCache.set(test, res);
         endTimer();
         res;
@@ -756,26 +834,6 @@ class Module {
     // (`IncrementalShadow.recordCycle`); without it this does nothing.
     genes.incremental.IncrementalShadow.recordCycle(module, test, answer);
     return answer;
-  }
-
-  function testCycles(test: String, seen: Set<String>) {
-    seen.add(test);
-    switch context.modules[test] {
-      case null:
-        return false;
-      case v:
-        for (dependency in v.internalRuntimeRequests()) {
-          if (seen.exists(dependency)) {
-            if (dependency == module)
-              return true;
-            else
-              continue;
-          }
-          if (testCycles(dependency, seen))
-            return true;
-        }
-        return false;
-    }
   }
 
   function get_typeDependencies(): Dependencies {
