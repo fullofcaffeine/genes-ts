@@ -15,10 +15,21 @@ typedef PackedCardProps = {
  */
 class PackedHxxMain {
   static function Card(props: PackedCardProps): Element {
-    return <article className="packed-card"><h1>{props.title}</h1>{props.children}</article>;
+    return
+      <article className="packed-card"><h1>{props.title}</h1>{props.children}</article>;
   }
 
   static function main(): Void {
-    final view = <Card title="Packaged"><span>typed HXX</span></Card>;
+    final view = <Card title="Packaged">
+      <span>typed HXX</span>
+      <button
+        type="button"
+        autoFocus
+        ref={element -> {
+          if (element != null)
+            element.focus();
+        }}
+      ><span>Go</span></button>
+    </Card>;
   }
 }

@@ -1,4 +1,21 @@
-import { createElement, type ReactNode } from "react";
+import { createElement, type ReactElement, type ReactNode } from "react";
+
+interface FakeButton {
+  readonly disabled: boolean;
+  focus(): void;
+}
+
+type ButtonRefCallback = (element: FakeButton | null) => void;
+
+interface ButtonRefObject {
+  current: FakeButton | null;
+}
+
+type ButtonRefValue = ButtonRefCallback | ButtonRefObject | null | undefined;
+
+interface ButtonElementProps {
+  readonly ref?: ButtonRefValue;
+}
 
 const order: string[] = [];
 
@@ -14,6 +31,27 @@ export function recordCarrierChild(value: string): string {
 
 export function carrierTranscript(): string {
   return order.join(",");
+}
+
+export function observeButtonRefFocus(element: ReactElement<ButtonElementProps>): boolean {
+  const ref = element.props.ref;
+  let focused = false;
+  const fakeButton: FakeButton = {
+    disabled: false,
+    focus(): void {
+      focused = true;
+    }
+  };
+  if (typeof ref === "function") {
+    ref(fakeButton);
+    return focused;
+  }
+  if (ref != null && typeof ref === "object" && "current" in ref) {
+    ref.current = fakeButton;
+    fakeButton.focus();
+    return focused && ref.current === fakeButton;
+  }
+  return false;
 }
 
 function Child(): ReactNode {

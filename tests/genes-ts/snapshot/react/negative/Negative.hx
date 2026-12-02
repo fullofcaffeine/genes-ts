@@ -271,6 +271,8 @@ class Negative {
 
   static function wrongSvgRefTarget(element: Null<DomElement>): Void {}
 
+  static function wrongButtonRefTarget(element: Null<InputElement>): Void {}
+
   static function wrongFormActionParameter(value: Int): Void {}
 
   static function tooManyFormActionArguments(data: js.html.FormData,
@@ -331,6 +333,22 @@ class Negative {
     final value = <input ref={anchorRef} />;
     #elseif hxx_negative_svg_ref_target
     final value = <svg ref={wrongSvgRefTarget} />;
+    #elseif hxx_negative_button_ref_target
+    final value = <button ref={wrongButtonRefTarget}>Wrong ref</button>;
+    #elseif hxx_negative_button_ref_object_target
+    final createRef: Void->
+      RefObject<InputElement> = Imports.namedImport("react", "createRef");
+    final inputRef = createRef();
+    final value = <button ref={inputRef}>Wrong object ref</button>;
+    #elseif hxx_negative_button_ref_member
+    final value = <button ref={element -> {
+      if (element != null)
+        element.select();
+    }}>Invalid member</button>;
+    #elseif hxx_negative_button_autofocus_type
+    final value = <button autoFocus="yes">Invalid autofocus</button>;
+    #elseif hxx_negative_svg_autofocus
+    final value = <svg autoFocus />;
     #elseif hxx_negative_svg_dash_type
     final value = <circle strokeDashoffset={false} />;
     #elseif hxx_negative_intrinsic_null

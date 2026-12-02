@@ -16,6 +16,30 @@ export function carrierTranscript() {
   return order.join(",");
 }
 
+export function observeButtonRefFocus(element) {
+  if (element == null || typeof element !== "object") {
+    return false;
+  }
+  const ref = element.props?.ref;
+  let focused = false;
+  const fakeButton = {
+    disabled: false,
+    focus() {
+      focused = true;
+    }
+  };
+  if (typeof ref === "function") {
+    ref(fakeButton);
+    return focused;
+  }
+  if (ref != null && typeof ref === "object" && "current" in ref) {
+    ref.current = fakeButton;
+    fakeButton.focus();
+    return focused && ref.current === fakeButton;
+  }
+  return false;
+}
+
 function Child() {
   order.push("child-render");
   return createElement("span", null, "child");

@@ -141,7 +141,7 @@ export class Main {
 		const summary: StringAccessor = createMemo(function () {
 			return "items:" + count.get();
 		});
-		const statusEl = {"label": "Count", "value": summary()};
+		const statusEl = {"label": "Count" as const, "value": summary()};
 		const statusEl1: string = count.get();
 		const statusEl2: JSX.Element = <Status label={statusEl.label} value={statusEl.value}><span>{statusEl1}</span></Status>;
 		const statusHtml: string = renderToStaticMarkup(statusEl2);
@@ -247,7 +247,7 @@ export class Main {
 		if (fragHtml != "<span>A</span><span>B</span>") {
 			throw Exception.thrown("Unexpected fragment HTML: " + fragHtml);
 		};
-		const contextualClick: JSX.Element = <button onClick={function (event: import('react').MouseEvent<HTMLElement>) {
+		const contextualClick: JSX.Element = <button onClick={function (event: import('react').MouseEvent<HTMLButtonElement>) {
 			event.preventDefault();
 		}}>Contextual</button>;
 		renderToStaticMarkup(contextualClick);

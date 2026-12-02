@@ -122,6 +122,30 @@ const cases: ReadonlyArray<DiagnosticRangeCase> = [
     rangeMarker: "wrongSvgRefTarget"
   },
   {
+    name: "button ref target",
+    define: "hxx_negative_button_ref_target",
+    diagnostic: "GTS-HXX-PROP-002",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/Negative.hx",
+    lineMarker: "final value = <button ref={wrongButtonRefTarget}>Wrong ref</button>;",
+    rangeMarker: "wrongButtonRefTarget"
+  },
+  {
+    name: "button ref object target",
+    define: "hxx_negative_button_ref_object_target",
+    diagnostic: "GTS-HXX-PROP-002",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/Negative.hx",
+    lineMarker: "final value = <button ref={inputRef}>Wrong object ref</button>;",
+    rangeMarker: "inputRef"
+  },
+  {
+    name: "button autoFocus value",
+    define: "hxx_negative_button_autofocus_type",
+    diagnostic: "GTS-HXX-PROP-002",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/Negative.hx",
+    lineMarker: 'final value = <button autoFocus="yes">Invalid autofocus</button>;',
+    rangeMarker: 'autoFocus="yes"'
+  },
+  {
     name: "spread expression",
     define: "hxx_negative_spread_wrong",
     diagnostic: "GTS-HXX-SPREAD-002",
