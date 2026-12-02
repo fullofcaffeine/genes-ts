@@ -533,6 +533,14 @@ Haxe's accepted static relationship into TypeScript. If Haxe source first
 checks `value != null`, TypeScript understands the same guard and Genes emits
 the direct call without an assertion.
 
+The reverse conversion needs no assertion: a present `T` already fits
+`T | null`. For a named record, the widening check preserves its typedef
+identity before following the anonymous representation. The existing boundary
+comparator checks the exact declaration and generic arguments; this does not
+authorize arbitrary structural conversions or changes inside generic arguments.
+The paired runtime and strict-consumer regression is
+[`nullable-record-widening`](../tests/genes-ts/repros/nullable-record-widening/README.md).
+
 Inline expansion can expose the same principle at a single local-variable
 read. For example, Haxe may preserve evaluation order for an inline receiver
 call by introducing a nullable temporary:
@@ -592,6 +600,22 @@ method cannot specialize an unrelated callback. This does not recover source
 signatures for arbitrary anonymous callbacks or invent new inference facts.
 
 ### Enum payload reads after Haxe erases a match
+
+An enum match or throwing branch can also survive as a static field's value
+expression (for example `static final selected = switch choose(true) { case Selected(v): v; case Rejected(m): throw m; };`).
+The shared expression emitter lowers `TThrow` as a statement inside the value
+wrapper instead of rejecting it with `GENES-VALUE-STATEMENT-001` or feeding
+the same throw back into `emitValue`, while keeping `GENES-VALUE-STATEMENT-001`
+for genuine non-value statements (`TVar`, `TFor`, `TWhile`, `TReturn`, `TBreak`,
+`TContinue`). TypeScript's value wrapper (`TsModuleEmitter.asValue`) uses a
+lexical arrow IIFE with direct returns, direct `throw` leaves, and an
+exhaustive-switch `default: { throw "unreachable"; }` guard, preserving
+inferred branch types and lexical `this` without an untyped `$this` parameter
+or result variable while still validating `TempPlan.loweredValue`. Classic
+JavaScript keeps its existing result wrapper with direct `throw` leaves. The
+`enum-payload-narrowing` fixture independently checks initialization order,
+single evaluation per initializer, exhaustive enum-abstract switches, ternary
+throws, and startup failure when a selected branch throws.
 
 Haxe can also prove that generic parameters make every enum constructor except
 one impossible. It may then erase an authored one-case match:

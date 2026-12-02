@@ -370,7 +370,7 @@ class ModuleEmitter extends ExprEmitter {
     emitIdent(TypeUtil.className(cl));
     emitField(staticName(cl, field));
     write(' = ');
-    emitValue(field.expr);
+    emitValueWithExpectedType(field.type, field.expr);
   }
 
   function emitDeferredStatic(cl: ClassType, field: Field) {

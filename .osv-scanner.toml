@@ -2,22 +2,109 @@
 #
 # Keep exceptions narrow and time-bounded. Prefer upgrading dependencies over
 # ignoring vulnerabilities.
-
-[[PackageOverrides]]
-name = "lix"
-ecosystem = "npm"
-vulnerability.ignore = true
-effectiveUntil = 2026-04-30
-reason = "lix is required for Haxe toolchain management in this repo. GHSA-q8xg-8xwf-m598 reports a MITM risk due to accepting http + redirects; upstream currently provides no fixed version. Keep this exception time-bounded and revisit regularly."
-
-[[PackageOverrides]]
-name = "npm"
-ecosystem = "npm"
-vulnerability.ignore = true
-effectiveUntil = 2026-03-31
-reason = "Pulled in transitively via semantic-release (semantic-release -> @semantic-release/npm -> npm). We do not publish to npm and do not execute the npm CLI as part of our test pipeline; this package is only present in the devDependency tree and is scanned in CI via `yarn test:vulns`. OSV currently reports no fixed version for the flagged advisory (CVE-2026-0775), so we allowlist it temporarily while monitoring for upstream updates."
+#
+# Removal and re-evaluation owner for all tar@7.5.24 exceptions below:
+# genes-x6hg, due before 2026-12-31.
+#
+# Why tar@7.5.24 remains in yarn.lock:
+# - Direct genes-ts scripts (scripts/release/complete-tooling-github-release.cjs,
+#   scripts/test-tooling-package.ts) use patched tar@8.0.5 (tar.listSync), which
+#   fixes all 18 tar advisories (including GHSA-ph3c-p786-j4rp, also patched in
+#   tar@7.5.24).
+# - tar@7.5.24 exists in yarn.lock only under transitive devDependency
+#   semantic-release -> @semantic-release/npm -> npm -> {pacote, node-gyp,
+#   libnpmdiff}, which all require tar@^7.x (forcing breaking major tar@8 breaks
+#   pacote/lib/dir.js with TypeError: tar.c(...).on is not a function).
+# - genes-ts has no runtime npm dependencies, ships none of these packages, and
+#   release.config.cjs explicitly configures plugins without @semantic-release/npm
+#   (verified by scripts/test-release-dependencies.mjs), so the @semantic-release/npm
+#   / tar@7.5.24 subtree is never loaded by any build, test, or release workflow.
+# - Remove all exceptions and drop the scoped tar@7.5.24 resolutions once upstream
+#   npm/pacote/node-gyp/libnpmdiff adopt tar@^8 or semantic-release stops pulling
+#   @semantic-release/npm. These are reachability and upstream-compatibility
+#   exceptions, not a claim that tar@7.5.24 is fixed.
 
 [[IgnoredVulns]]
-id = "GHSA-fc5q-39xc-vjpf"
-ignoreUntil = 2026-12-17
-reason = "picomatch ReDoS through single-branch repeated extglob patterns such as +(*) (CVE-2026-112366). Every picomatch release through the latest, 4.0.7, is affected and none is fixed yet. picomatch 4.0.4 is only in release and native-build tooling: semantic-release and @semantic-release/commit-analyzer -> micromatch -> picomatch; @semantic-release/github and npm -> @npmcli/run-script -> node-gyp -> tinyglobby (and fdir) -> picomatch. genes-ts has no runtime dependencies and ships none of these packages. The only glob patterns they compile come from this repository (release.config.cjs: branch 'main', scope 'tooling', two fixed asset paths) and contain no extglob, so no untrusted pattern reaches the vulnerable parser. Upgrade the picomatch resolution and remove this entry when a fixed release exists."
+id = "GHSA-25mm-r35j-6hgm"
+ignoreUntil = 2026-12-31
+reason = "node-tar UnpackSync sync-stream hang (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use tar@8.0.5; tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-3wwj-8j6r-q339"
+ignoreUntil = 2026-12-31
+reason = "node-tar tar.x() chained symlink containment bypass (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use tar@8.0.5 (listSync only); tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-4pf9-5fpx-xmr6"
+ignoreUntil = 2026-12-31
+reason = "node-tar tar.x() in-archive symlink chain escape (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use tar@8.0.5 (listSync only); tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-6wwr-g865-f46r"
+ignoreUntil = 2026-12-31
+reason = "node-tar nested symlink target extraction escape (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use tar@8.0.5 (listSync only); tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-72fp-85cc-g945"
+ignoreUntil = 2026-12-31
+reason = "node-tar async file API zstd magic crash on Node runtimes lacking native zstd (fixed in breaking major tar@8.0.0). genes-ts pins Node ^26.1.0 (native zstd), direct scripts use tar@8.0.5 listSync, and tar@7.5.24 is isolated to unused transitive @semantic-release/npm -> npm subtree. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-7c32-79xj-j3jp"
+ignoreUntil = 2026-12-31
+reason = "node-tar extraction path-reservation memory/CPU exhaustion (fixed in breaking major tar@8.0.2). Direct genes-ts scripts use tar@8.0.5 (listSync only); tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-98v3-7xjr-fg83"
+ignoreUntil = 2026-12-31
+reason = "node-tar async extraction deadlock on hierarchical linkpath (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use tar@8.0.5 (listSync only); tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-ffhw-4r4q-5cwv"
+ignoreUntil = 2026-12-31
+reason = "node-tar Global PAX header linkpath injection into tar.Parser (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use patched tar@8.0.5; tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-gvrf-jx37-rjv5"
+ignoreUntil = 2026-12-31
+reason = "node-tar lexical symlink linkpath escape during extraction (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use tar@8.0.5 (listSync only); tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-hqgx-p3r3-2cfg"
+ignoreUntil = 2026-12-31
+reason = "node-tar SymbolicLink extraction backslash separator escape on non-Windows hosts (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use tar@8.0.5 (listSync only); tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-jmj2-9c5q-vw73"
+ignoreUntil = 2026-12-31
+reason = "node-tar symlink linkpath containment bypass via trailing '/.' path (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use tar@8.0.5 (listSync only); tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-mhqm-9wj8-w7r4"
+ignoreUntil = 2026-12-31
+reason = "node-tar nested symlink + '..' lexical linkpath containment bypass (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use tar@8.0.5 (listSync only); tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-mpg7-vg3p-wc3m"
+ignoreUntil = 2026-12-31
+reason = "node-tar PAX extended-header newline injection entry-attribute forgery (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use patched tar@8.0.5; tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-p96f-8xj2-g85p"
+ignoreUntil = 2026-12-31
+reason = "node-tar ReadEntry pending PAX size reapplication file smuggling (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use patched tar@8.0.5; tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-qv2w-fc3h-pm27"
+ignoreUntil = 2026-12-31
+reason = "node-tar ReadEntry PAX size framing differential on meta entries (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use patched tar@8.0.5; tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-rgjp-p5j7-w36x"
+ignoreUntil = 2026-12-31
+reason = "node-tar PAX extended-header newline-splitting record dropping and field injection (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use patched tar@8.0.5; tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-wpwg-r92p-fjjh"
+ignoreUntil = 2026-12-31
+reason = "node-tar incomplete NUL-byte truncation in ustar/GNU/PAX names (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use patched tar@8.0.5; tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."

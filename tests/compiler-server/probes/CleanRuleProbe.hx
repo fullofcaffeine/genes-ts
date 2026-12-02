@@ -62,6 +62,7 @@ class CleanRuleProbe {
     checkBodyHolderReads();
     checkMetadataFingerprint();
     checkDeclarationOrder();
+    checkS3Helpers();
     checkStepInputs();
     Sys.println('clean-rule-probe:ok ($cases cases)');
   }
@@ -415,6 +416,60 @@ class CleanRuleProbe {
     expectDifferent('declaration order: the member list keeps its order',
       genes.incremental.ModuleFingerprint.members([first, second], _ -> true),
       genes.incremental.ModuleFingerprint.members([second, first], _ -> true));
+  }
+
+  /**
+   * Stage 3, slice S3: cycle checks without building clean `Module` values
+   * (`Module.reachesAtRuntime`) and deterministic plain-data entry text for
+   * `CachedInitialModule` and `reactRefreshComponents`.
+   */
+  static function checkS3Helpers(): Void {
+    final graph: Map<String,
+      Array<String>> = ['a.A' => ['a.B'], 'a.B' => ['a.C'], 'a.C' => ['a.A'], 'a.Leaf' => []];
+    final lookup = (name: String) -> graph.get(name);
+    expectBool('S3 cycle: 3-hop cycle reaches asker', true,
+      genes.Module.reachesAtRuntime('a.A', 'a.B', lookup));
+    expectBool('S3 cycle: acyclic leaf does not reach asker', false,
+      genes.Module.reachesAtRuntime('a.A', 'a.Leaf', lookup));
+    expectBool('S3 cycle: unknown module does not reach asker', false,
+      genes.Module.reachesAtRuntime('a.A', 'a.Missing', lookup));
+    final initial: genes.incremental.GenerationCache.CachedInitialModule = {
+      members: 'class a.A 0',
+      memberNames: ['A'],
+      concreteChecks: ['a.Base=1'],
+      hasNonType: true,
+      emits: true,
+      hasPublicModuleFunction: false
+    };
+    final modules = new Map<String, CachedModule>();
+    modules.set('a.A', {
+      epochs: 'class:a.A@1',
+      fingerprint: 'fp',
+      witnesses: [],
+      usedHaxePrinter: false,
+      files: [],
+      warnings: [],
+      proofs: proofOf('a.A'),
+      members: 'class a.A 0',
+      rootFlags: 'root=1 exposed=0 exports=0 implementation=1',
+      answers: [],
+      additions: [],
+      publicEntries: [],
+      mapSources: [],
+      visits: [],
+      runtimeRequests: ['a.B'],
+      initial: initial,
+      reactRefreshComponents: ['Panel']
+    });
+    GenerationCache.commit(KEY, DIGEST, [], modules, new Map(), OUTPUT, true);
+    final text = GenerationCache.entryText('a.A');
+    expectBool('S3 entryText holds initial members', true,
+      text.indexOf('  initial-members class a.A 0\n') >= 0);
+    expectBool('S3 entryText holds initial concrete checks', true,
+      text.indexOf('  initial-concrete a.Base=1\n') >= 0);
+    expectBool('S3 entryText holds react refresh components', true,
+      text.indexOf('  react-refresh Panel\n') >= 0);
+    GenerationCache.drop();
   }
 
   /**
@@ -1157,7 +1212,9 @@ class CleanRuleProbe {
         mapSources: options != null
         && options.mapSources != null ? options.mapSources : [],
         visits: [],
-        runtimeRequests: null
+        runtimeRequests: null,
+        initial: null,
+        reactRefreshComponents: null
       });
     }
     GenerationCache.commit(KEY, DIGEST, [

@@ -103,6 +103,45 @@ typedef CachedWitness = {
 }
 
 /**
+ * The plain-data facts of a module immediately after `new Module(...)` runs
+ * in the inventory stage, before the reachability walk (Stage 3, slice S3).
+ *
+ * Why: in a pass with stored edges (`IncrementalShadow.storedWalk`), a clean
+ * module skips constructing its `Module` value during inventory (avoiding
+ * `Module.fieldsOf` and eager constructor-body reads). Instead, the generator
+ * reads these facts from the cache and materializes the `Module` lazily only
+ * when a step adds a new declaration to it, a dirty module resolves a module
+ * function on it, or the rolling replay audit prints it again.
+ */
+typedef CachedInitialModule = {
+  /** `ModuleFingerprint.members` of the module's initial members after `new Module`. */
+  final members: String;
+
+  /**
+   * Member names (`MClass`, `MEnum`, `MType` `name`, unique in member order)
+   * present initially: `takeStep` checks these before calling `addTypes`.
+   */
+  final memberNames: Array<String>;
+
+  /**
+   * Concrete-type checks made by `Module.addTypes` for initial `TType` members
+   * (`<fullName>=<0|1>`), sorted. If any check differs from the current
+   * request's `concrete` set, the clean module cannot reuse this summary and
+   * builds its `Module` eagerly instead.
+   */
+  final concreteChecks: Array<String>;
+
+  /** True when the initial members include at least one non-`MType` member. */
+  final hasNonType: Bool;
+
+  /** True when initial members include a member with `emitImplementation`. */
+  final emits: Bool;
+
+  /** True when `Generator.hasPublicModuleFunctionCandidate` holds initially. */
+  final hasPublicModuleFunction: Bool;
+}
+
+/**
  * The stored result of one emitted module. Plain data only: no `Type`,
  * `TypedExpr`, `Ref`, `Position`, `Module`, plan or emitter.
  */
@@ -196,6 +235,20 @@ typedef CachedModule = {
    * clean module from them (slice S2).
    */
   final runtimeRequests: Null<Array<String>>;
+
+  /**
+   * Plain-data initial facts of the module right after inventory construction
+   * (slice S3), or `null` when the module entered only through a late
+   * reachability step.
+   */
+  final initial: Null<CachedInitialModule>;
+
+  /**
+   * The component names of the module when `-D genes.react_refresh_modules`
+   * splits it (`Module.reactRefreshComponents`), or `null` when it stays one
+   * file or the define is off (slice S3).
+   */
+  final reactRefreshComponents: Null<Array<String>>;
 }
 
 /** What the clean rules decide for one request, before generation starts. */
@@ -329,7 +382,7 @@ typedef CacheRequestFacts = {
  */
 class GenerationCache {
   /** The entry format. A new field or meaning needs a new number. */
-  public static inline final FORMAT = 7;
+  public static inline final FORMAT = 8;
 
   /**
    * The features that emission can add while Genes prints modules, so that
@@ -717,6 +770,16 @@ class GenerationCache {
     if (module.runtimeRequests != null)
       for (request in module.runtimeRequests)
         size += request.length;
+    if (module.initial != null) {
+      size += module.initial.members.length + 3;
+      for (memberName in module.initial.memberNames)
+        size += memberName.length;
+      for (check in module.initial.concreteChecks)
+        size += check.length;
+    }
+    if (module.reactRefreshComponents != null)
+      for (component in module.reactRefreshComponents)
+        size += component.length;
     return {size: size, answers: answers};
   }
 
@@ -820,6 +883,19 @@ class GenerationCache {
     }
     final requests = stored.runtimeRequests;
     buffer.add('  runtime-requests ${requests == null ? '-' : requests.join(' ')}\n');
+    final initial = stored.initial;
+    if (initial == null) {
+      buffer.add('  initial -\n');
+    } else {
+      buffer.add('  initial-members ${initial.members.split('\n').join(' | ')}\n');
+      buffer.add('  initial-names ${initial.memberNames.join(' ')}\n');
+      buffer.add('  initial-concrete ${initial.concreteChecks.join(' ')}\n');
+      buffer.add('  initial-flags nonType=${flag(initial.hasNonType)} '
+        + 'emits=${flag(initial.emits)} '
+        + 'pubFn=${flag(initial.hasPublicModuleFunction)}\n');
+    }
+    final refresh = stored.reactRefreshComponents;
+    buffer.add('  react-refresh ${refresh == null ? '-' : refresh.join(',')}\n');
     return buffer.toString();
   }
 

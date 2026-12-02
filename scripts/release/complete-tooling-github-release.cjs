@@ -100,11 +100,10 @@ function sha512(file) {
  */
 function readArchiveFiles(tarball) {
   const files = [];
-  tar.list({
+  tar.listSync({
     file: tarball,
-    sync: true,
     strict: true,
-    onReadEntry(entry) {
+    onEntry(entry) {
       if (entry.type !== "File") {
         fail(`tooling archive contains ${entry.type}: ${entry.path}`);
       }
