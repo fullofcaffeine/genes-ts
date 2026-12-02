@@ -46,6 +46,10 @@ class Main {
     #elseif (syntax_code_invalid == "legacy_continue_value")
     while (template == "")
       untyped __js__("void {0}", continue);
+    #elseif (syntax_code_invalid == "value_placeholder")
+    js.Syntax.code("globalThis.x = {1}", 1);
+    #elseif (syntax_code_invalid == "plain_template")
+    js.Syntax.plainCode(template);
     #end
   }
 }

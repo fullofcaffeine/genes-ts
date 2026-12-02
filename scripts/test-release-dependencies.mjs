@@ -141,13 +141,16 @@ console.log('Dependency compatibility passed: installed URI resolution, both HTT
 // eslint and its config loaders call Minimatch; rimraf and the npm tooling call glob.
 for (const consumer of ['eslint', '@eslint/config-array', '@eslint/eslintrc', 'rimraf', 'cacache', '@npmcli/map-workspaces']) {
   const fromConsumer = createRequire(require.resolve(consumer));
-  assert.equal(fromConsumer('minimatch/package.json').version, '11.0.1', consumer);
+  assert.equal(fromConsumer('minimatch/package.json').version, '11.0.10', consumer);
   assert.equal(fromConsumer('glob/package.json').version, '14.0.6', consumer);
 }
-const {Minimatch} = createRequire(require.resolve('eslint'))('minimatch');
+const minimatch = createRequire(require.resolve('eslint'))('minimatch');
+const {Minimatch} = minimatch;
 assert.equal(new Minimatch('src/**/*.js', {dot:true}).match('src/a/.b.js'), true);
 assert.equal(new Minimatch('*.js', {matchBase:true}).match('src/a/b.js'), true);
 assert.equal(new Minimatch('src/**/*.js').match('test/a.js'), false);
+assert.equal(new Minimatch(minimatch.escape('src/[a-b].js')).match('src/[a-b].js'), true);
+assert.equal(new Minimatch(minimatch.escape('src/[a-b].js')).match('src/a.js'), false);
 const fixtureRoot = mkdtempSync(join(tmpdir(), 'genes-glob-'));
 try {
   mkdirSync(join(fixtureRoot, 'a/b'), {recursive:true});
@@ -168,4 +171,41 @@ assert.equal(fromExpress('qs/package.json').version, '6.16.1');
 assert.deepEqual(qs.parse('a[b]=1&c=2'), {a:{b:'1'}, c:'2'});
 assert.equal(qs.stringify({a:['b','c']}, {arrayFormat:'comma'}), 'a=b%2Cc');
 assert.doesNotThrow(() => qs.stringify({a:[{toString:'x'}]}, {arrayFormat:'comma'}));
-console.log('Dependency compatibility passed: eslint Minimatch, rimraf and glob traversal on the patched majors, and Express query parsing with the patched comma serializer.');
+
+// Direct genes-ts scripts run on patched tar@8.0.5 (listSync). Transitive
+// tar@7.5.24 exists only under semantic-release -> @semantic-release/npm -> npm
+// (pacote, node-gyp, libnpmdiff), which release.config.cjs never loads.
+assert.equal(require('tar/package.json').version, '8.0.5', 'direct root tar');
+const releaseConfig = require('../release.config.cjs');
+assert.ok(Array.isArray(releaseConfig.plugins) && releaseConfig.plugins.length > 0, 'release.config.cjs plugins');
+for (const plugin of releaseConfig.plugins) {
+  const pluginName = Array.isArray(plugin) ? plugin[0] : plugin;
+  assert.notEqual(pluginName, '@semantic-release/npm', 'release.config.cjs must not load @semantic-release/npm');
+}
+for (const consumer of ['pacote', 'node-gyp', 'libnpmdiff']) {
+  const fromConsumer = createRequire(require.resolve(consumer));
+  assert.equal(fromConsumer('tar/package.json').version, '7.5.24', consumer);
+}
+const tar = require('tar');
+const pacote = require('pacote');
+const Arborist = require('@npmcli/arborist');
+const tarFixtureRoot = mkdtempSync(join(tmpdir(), 'genes-tar-'));
+try {
+  const pkgDir = join(tarFixtureRoot, 'pkg');
+  const outDir = join(tarFixtureRoot, 'out');
+  mkdirSync(pkgDir, {recursive:true});
+  mkdirSync(outDir, {recursive:true});
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({name:'probe-pkg', version:'1.0.0'}));
+  writeFileSync(join(pkgDir, 'index.js'), 'module.exports = 1;\n');
+  const packed = await pacote.tarball(pkgDir, {Arborist});
+  const tgzPath = join(tarFixtureRoot, 'probe.tgz');
+  writeFileSync(tgzPath, packed);
+  const listed = [];
+  tar.listSync({file:tgzPath, strict:true, onEntry:entry => listed.push(entry.path)});
+  assert.deepEqual(listed.sort(), ['package/index.js', 'package/package.json']);
+  await pacote.extract(tgzPath, outDir);
+  assert.equal(existsSync(join(outDir, 'index.js')), true);
+} finally {
+  rmSync(tarFixtureRoot, {recursive:true, force:true});
+}
+console.log('Dependency compatibility passed: eslint Minimatch, rimraf and glob traversal on the patched majors, Express query parsing with the patched comma serializer, direct tar@8.0.5 listSync, unused @semantic-release/npm exclusion, and transitive tar@7.5.24 compatibility.');

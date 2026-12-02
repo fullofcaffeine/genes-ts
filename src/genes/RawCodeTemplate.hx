@@ -29,16 +29,17 @@ enum RawCodePart {
 /**
  * Splits a raw code template by the rules of Haxe's own JavaScript printer.
  *
- * Why: `js.Syntax.code("...")` without value arguments, and every legacy
- * `__js__(...)` call, used to be printed by Haxe (`Codegen.interpolate_code`
- * in the Haxe compiler). Genes now prints them itself, and the text must stay
- * byte-identical. The rules are small but not obvious, so they live in one
- * pure function instead of in the printer.
+ * Why: `js.Syntax.code("...")` (with or without value arguments) and legacy
+ * `__js__(...)` calls follow Haxe's interpolation rules (`Codegen.interpolate_code`
+ * in the Haxe compiler). Genes prints them itself, and the rules are small but
+ * not obvious, so they live in one pure function instead of in the printer.
  *
  * What: the rules, applied from left to right:
  *
  * - `{{` prints one `{`, and `}}` prints one `}`. So
- *   `js.Syntax.code("[{{a: 1}}]")` prints `[{a: 1}]`.
+ *   `js.Syntax.code("[{{a: 1}}]")` prints `[{a: 1}]`, and
+ *   `js.Syntax.code("({{a: {0}, b: '{{0}}'}})", a + b)` prints
+ *   `({a: (a + b), b: '{0}'})`.
  * - `{text}`, where `text` holds no brace and is an integer in OCaml's
  *   notation, is a placeholder: `{0}`, `{12}`, but also `{+1}`, `{0x1}` and
  *   `{1_0}`.
@@ -51,9 +52,8 @@ enum RawCodePart {
  * reports a placeholder that has no value. It is a module-level function:
  * call it as `genes.RawCodeTemplate.parts(template)`.
  *
- * Not used for `js.Syntax.code` WITH value arguments. That form has always
- * been printed by Genes with a simpler rule (`ExprEmitter.emitSyntaxCodeWithArgs`:
- * only `{digits}`, no `{{` rule), and existing programs depend on its output.
+ * Not used for `js.Syntax.plainCode("...")`: that form prints its literal text
+ * verbatim with no brace unescaping or placeholder interpolation.
  *
  * See also: `tests/syntax-code-forms/README.md` for the forms and their
  * expected output.
