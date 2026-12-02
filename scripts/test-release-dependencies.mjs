@@ -172,11 +172,19 @@ assert.deepEqual(qs.parse('a[b]=1&c=2'), {a:{b:'1'}, c:'2'});
 assert.equal(qs.stringify({a:['b','c']}, {arrayFormat:'comma'}), 'a=b%2Cc');
 assert.doesNotThrow(() => qs.stringify({a:[{toString:'x'}]}, {arrayFormat:'comma'}));
 
-// Verify tar@7.5.22 remains compatible across its actual release/build consumers
-// (pacote, node-gyp, libnpmdiff) and direct tooling list verification.
+// Direct genes-ts scripts run on patched tar@8.0.5 (listSync). Transitive
+// tar@7.5.24 exists only under semantic-release -> @semantic-release/npm -> npm
+// (pacote, node-gyp, libnpmdiff), which release.config.cjs never loads.
+assert.equal(require('tar/package.json').version, '8.0.5', 'direct root tar');
+const releaseConfig = require('../release.config.cjs');
+assert.ok(Array.isArray(releaseConfig.plugins) && releaseConfig.plugins.length > 0, 'release.config.cjs plugins');
+for (const plugin of releaseConfig.plugins) {
+  const pluginName = Array.isArray(plugin) ? plugin[0] : plugin;
+  assert.notEqual(pluginName, '@semantic-release/npm', 'release.config.cjs must not load @semantic-release/npm');
+}
 for (const consumer of ['pacote', 'node-gyp', 'libnpmdiff']) {
   const fromConsumer = createRequire(require.resolve(consumer));
-  assert.equal(fromConsumer('tar/package.json').version, '7.5.22', consumer);
+  assert.equal(fromConsumer('tar/package.json').version, '7.5.24', consumer);
 }
 const tar = require('tar');
 const pacote = require('pacote');
@@ -193,11 +201,11 @@ try {
   const tgzPath = join(tarFixtureRoot, 'probe.tgz');
   writeFileSync(tgzPath, packed);
   const listed = [];
-  tar.list({file:tgzPath, sync:true, strict:true, onReadEntry:entry => listed.push(entry.path)});
+  tar.listSync({file:tgzPath, strict:true, onEntry:entry => listed.push(entry.path)});
   assert.deepEqual(listed.sort(), ['package/index.js', 'package/package.json']);
   await pacote.extract(tgzPath, outDir);
   assert.equal(existsSync(join(outDir, 'index.js')), true);
 } finally {
   rmSync(tarFixtureRoot, {recursive:true, force:true});
 }
-console.log('Dependency compatibility passed: eslint Minimatch, rimraf and glob traversal on the patched majors, Express query parsing with the patched comma serializer, and tar@7.5.22 pacote/list/extract compatibility.');
+console.log('Dependency compatibility passed: eslint Minimatch, rimraf and glob traversal on the patched majors, Express query parsing with the patched comma serializer, direct tar@8.0.5 listSync, unused @semantic-release/npm exclusion, and transitive tar@7.5.24 compatibility.');

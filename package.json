@@ -169,7 +169,7 @@
     "semantic-release": "25.0.6",
     "semver": "7.8.5",
     "source-map": "0.6.1",
-    "tar": "7.5.22",
+    "tar": "8.0.5",
     "typescript": "npm:@typescript/typescript6@6.0.2"
   },
   "resolutions": {
@@ -193,7 +193,10 @@
     "qs": "6.16.1",
     "@sigstore/core": "3.2.1",
     "sigstore": "4.1.1",
-    "tar": "7.5.22",
+    "**/npm/tar": "7.5.24",
+    "**/pacote/tar": "7.5.24",
+    "**/node-gyp/tar": "7.5.24",
+    "**/libnpmdiff/tar": "7.5.24",
     "postcss-selector-parser": "7.1.6",
     "source-map-js": "1.2.2",
     "proxy-addr": "2.0.8",
