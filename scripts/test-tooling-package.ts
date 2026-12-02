@@ -48,9 +48,8 @@ interface TarballEntry {
 
 interface TarballListOptions {
   readonly file: string;
-  readonly onReadEntry: (entry: TarballEntry) => void;
+  readonly onEntry: (entry: TarballEntry) => void;
   readonly strict: boolean;
-  readonly sync: boolean;
 }
 
 function assert(condition: boolean, message: string): asserts condition {
@@ -77,19 +76,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /**
  * Loads the pinned tar parser through a narrow checked boundary.
  *
- * `tar` 7 exposes a much broader archive and compression API than this package
+ * `tar` 8 exposes a much broader archive and compression API than this package
  * verifier needs. Keep that dependency at one checked boundary and expose only
  * the small synchronous-listing shape used to inspect the packed artifact.
  */
 function loadTarballList(): (options: TarballListOptions) => void {
   const loaded: unknown = createRequire(import.meta.url)("tar");
   assert(
-    isRecord(loaded) && typeof loaded.list === "function",
-    "pinned tar package does not expose list()"
+    isRecord(loaded) && typeof loaded.listSync === "function",
+    "pinned tar package does not expose listSync()"
   );
-  const list = loaded.list;
+  const listSync = loaded.listSync;
   return (options) => {
-    Reflect.apply(list, loaded, [options]);
+    Reflect.apply(listSync, loaded, [options]);
   };
 }
 
@@ -177,9 +176,8 @@ function readTarballInventory(tarball: string): readonly PackedFile[] {
   const files: PackedFile[] = [];
   loadTarballList()({
     file: tarball,
-    sync: true,
     strict: true,
-    onReadEntry: (entry) => {
+    onEntry: (entry) => {
       assert(entry.type === "File", `tarball contains ${entry.type}: ${entry.path}`);
       assert(
         entry.path.startsWith("package/"),
