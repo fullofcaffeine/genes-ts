@@ -265,16 +265,23 @@ resources:
 
 It does not measure build time, and it does not prove incremental generation.
 
-## Seen while writing this fixture, not changed here
+## `js.Syntax.code` with values and `js.Syntax.plainCode`
 
-`js.Syntax.code` WITH values has always been printed by Genes, with a simpler
-rule than Haxe's. Programs depend on its output, so this work did not touch
-it. Two differences from stock Haxe exist there:
+`js.Syntax.code` with value arguments now uses the same Haxe interpolation
+rules (`RawCodeTemplate.parts`) and operator grouping (`rawCodeValueNeedsParens`)
+as argument-free `js.Syntax.code` and legacy `__js__`:
 
-- A binary value gets no parentheses: `js.Syntax.code("{0} * 2", a + b)`
-  prints `a + b * 2`. Stock Haxe prints `(a + b) * 2`.
-- `{{` and `}}` are not joined: `js.Syntax.code("{{0}}", x)` prints `{x}`.
-  Stock Haxe prints `{0}`.
+- Operator-expression values (`TBinop`, `TUnop`, `TIf`) are wrapped in
+  parentheses so `js.Syntax.code("{0} * 2", a + b)` prints `(a + b) * 2` and
+  matches stock Haxe at runtime in both profiles.
+- `{{` and `}}` are unescaped to `{` and `}`, and OCaml integer placeholder
+  forms (`{0x0}`, `{+1}`) resolve identically to stock Haxe.
+- Out-of-bounds placeholders fail with Haxe's `Out-of-bounds special parameter`
+  diagnostic at the shifted template offset and publish no output.
 
-`js.Syntax.plainCode` is not supported by Genes at all (the build stops with
-"Unknown js.Syntax method").
+`js.Syntax.plainCode(code)` is also supported in both profiles: it writes its
+string-constant argument verbatim (no brace unescaping or placeholder
+interpolation) in statement and value positions, and rejects non-constant
+arguments with Haxe's exact diagnostic (`The \`code\` argument for
+js.Syntax.plainCode must be a string constant`). `SyntaxCodeValues.hx` proves
+both forms against stock Haxe (`-D genes.disable`).

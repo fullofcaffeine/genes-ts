@@ -109,6 +109,21 @@ const legacyValuesTranscripts: Record<Profile, string> = {
 // with a throwing right side (twice), `try` with a catch of everything
 // (twice), `try` with a typed catch (no exception, caught, rethrown), `while`,
 // `do`/`while`, `for`, a block, `var`, and two function expressions.
+// Expected transcript for `SyntaxCodeValues.run()`: operator parentheses,
+// `{{`/`}}` brace unescaping with values, and `js.Syntax.plainCode` verbatim.
+const syntaxValuesTranscript = "syntax-values:" + [
+  "6",
+  "false",
+  "6",
+  "-5",
+  "6",
+  '[{"a":3},{},"{0}"]',
+  "v:{0}",
+  '{"x":3,"y":6}',
+  "{{0}} {0}",
+  "{{0}} {0}",
+  "inline-{{0}}-{0}"
+].join("|");
 const legacyStatementsTranscript = "legacy-statements:" + [
   "thrown",
   "5",
@@ -259,6 +274,7 @@ function expectedTranscript(
     legacyTranscript,
     legacyValuesTranscripts[profile],
     legacyStatementsTranscript,
+    syntaxValuesTranscript,
     resourceTranscripts[variant]
   ].join("\n");
 }
@@ -332,6 +348,28 @@ for (const profile of ["classic", "ts"] as const) {
         `${profile} ${variant.name}: LegacyJsValues lost ${reviewed}`
       );
     }
+
+    const syntaxValues = read(
+      path.join(output, `syntaxcodeforms/SyntaxCodeValues.${extension}`)
+    );
+    for (const expectedSnippet of [
+      "(a + b) * 2",
+      "!(truth || falsity)",
+      "((truth) ? a + b : c) * 2",
+      "(-c).toString()",
+      "JSON.stringify([{a: (a + b)}, {}, '{0}'])",
+      '"v" + \':{0}\'',
+      "JSON.stringify({x: (a + b), y: (b * 3)})",
+      "Reflect.set(globalThis, '__syntaxPlainCode', '{{0}} {0}')",
+      "Reflect.get(globalThis, '__syntaxPlainCode')",
+      "'{{0}} {0}'",
+      "'inline-{{0}}-{0}'"
+    ]) {
+      ok(
+        syntaxValues.includes(expectedSnippet),
+        `${profile} ${variant.name}: SyntaxCodeValues missing ${expectedSnippet}\n${syntaxValues}`
+      );
+    }
   }
 }
 
@@ -348,6 +386,26 @@ strictEqual(
   transcript(path.join(outRoot, "ts-dist/index.js")),
   expectedTranscript("ts", "none"),
   "TypeScript transcript"
+);
+
+// Compare `SyntaxCodeValues` runtime output directly against stock Haxe
+// (`-D genes.disable`) so operator parentheses, escaped braces, and
+// `js.Syntax.plainCode` match stock Haxe in both Genes profiles.
+const stockOut = path.join(outRoot, "stock-syntax-values.js");
+const stockBuild = haxe([
+  "-lib", "genes-ts",
+  "-D", "genes.disable",
+  "-cp", `${fixture}/src`,
+  "--main", "syntaxcodeforms.SyntaxCodeValues",
+  "-D", "js-es=6",
+  "-dce", "full",
+  "-js", stockOut
+]);
+strictEqual(stockBuild.code, 0, `stock Haxe build failed\n${stockBuild.output}`);
+strictEqual(
+  transcript(stockOut),
+  syntaxValuesTranscript,
+  "SyntaxCodeValues runtime transcript must match stock Haxe"
 );
 
 // 3. Invalid calls: Haxe's message and position, and no published output.
@@ -437,6 +495,18 @@ const invalidCases: ReadonlyArray<{
     characters: "34-42",
     message: "This expression cannot be compiled to Javascript",
     raisedByHaxe: true
+  },
+  {
+    name: "value_placeholder",
+    line: 50,
+    characters: "35-40",
+    message: "Out-of-bounds special parameter: 1"
+  },
+  {
+    name: "plain_template",
+    line: 52,
+    characters: "25-33",
+    message: "The `code` argument for js.Syntax.plainCode must be a string constant"
   }
 ];
 for (const profile of ["classic", "ts"] as const) {

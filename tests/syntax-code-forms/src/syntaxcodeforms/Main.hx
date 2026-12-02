@@ -8,6 +8,7 @@ class Main {
       "legacy:" + LegacyJs.run().join("|"),
       "legacy-values:" + LegacyJsValues.run().join("|"),
       "legacy-statements:" + LegacyJsStatements.run().join("|"),
+      "syntax-values:" + SyntaxCodeValues.run().join("|"),
       "resources:" + Resources.run().join("|")
     ];
     js.Syntax.code("console.log({0})", lines.join("\n"));
