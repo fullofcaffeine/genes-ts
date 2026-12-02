@@ -1743,6 +1743,22 @@ class ExprEmitter extends Emitter {
         throw 'Unknown js.Syntax method "$method"';
     }
 
+  /**
+   * Returns the innermost `TThrow` when `e` only terminates by throwing (through
+   * inert wrappers) and therefore has no value to assign or return.
+   */
+  public static function unwrapThrowingValueLeaf(e: TypedExpr): Null<TypedExpr> {
+    return switch e.expr {
+      case TThrow(_):
+        e;
+      case TMeta(_, inner) | TParenthesis(inner) | TBlock([inner]) |
+        TCast(inner, null):
+        unwrapThrowingValueLeaf(inner);
+      default:
+        null;
+    }
+  }
+
   function asValue(expression: TypedExpr,
       assigner: (assign: TypedExpr->Void)->Void) {
     final result = requireTempPlan().loweredValue(expression).result;
@@ -1751,6 +1767,11 @@ class ExprEmitter extends Emitter {
     this.valueIifeDepth++;
     this.inLoop = false;
     function assign(e: TypedExpr) {
+      final thrown = unwrapThrowingValueLeaf(e);
+      if (thrown != null) {
+        emitExpr(thrown);
+        return;
+      }
       write('${result.name} = ');
       emitValue(e);
     }
@@ -1846,7 +1867,11 @@ class ExprEmitter extends Emitter {
         spr(ctx, " , ");
         spr(ctx, (ctx.type_accessor(t)));
         spr(ctx, ")"); */
-      case TVar(_), TFor(_, _, _), TWhile(_, _, _), TThrow(_):
+      case TThrow(_):
+        // A throw has no result to assign. Emit its statement once inside a
+        // value wrapper; feeding it back into `emitValue` would recurse forever.
+        asValue(e, _ -> emitExpr(e));
+      case TVar(_), TFor(_, _, _), TWhile(_, _, _):
         failStatementAsValue(e);
       case TBlock([]): // Todo: hm?
         write('null');
@@ -1875,16 +1900,24 @@ class ExprEmitter extends Emitter {
         }
       case TSwitch(cond, cases, def):
         asValue(e, assign -> {
-          emitSwitch(cond, cases, def, assign, false);
+          emitSwitch(cond, cases, def, assign, false, true);
         });
       case TTry(etry, [{v: v, expr: ecatch}]):
         asValue(e, assign -> {
           write('try {');
-          assign(block(etry));
+          increaseIndent();
+          writeNewline();
+          assign(etry);
+          decreaseIndent();
+          writeNewline();
           write('} catch (');
           emitLocalVar(v);
           write(') {');
-          assign(block(ecatch));
+          increaseIndent();
+          writeNewline();
+          assign(ecatch);
+          decreaseIndent();
+          writeNewline();
           write('}');
         });
       default:
@@ -1938,7 +1971,7 @@ class ExprEmitter extends Emitter {
   function emitSwitch(cond: TypedExpr,
       cases: Array<{values: Array<TypedExpr>, expr: TypedExpr}>,
       def: Null<TypedExpr>, leaf: TypedExpr->Void,
-      ?leafStartsWithNewline: Bool = true) {
+      ?leafStartsWithNewline: Bool = true, ?isValueSwitch: Bool = false) {
     write('switch ');
     emitValue(cond);
     write(' {');
