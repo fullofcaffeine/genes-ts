@@ -17,13 +17,15 @@ import genes.ts.Undefinable;
  * How: `@:genes.compilerInternal` keeps the schemas available through typing
  * and hides them from public output. `@:genes.semanticOnly` additionally says
  * generated code never names these aliases, so their local TypeScript
- * declarations may also be omitted. `HtmlPropsOf` carries the schema's element
- * boundary into React events and refs. Anchor, dialog, and input schemas use
- * exact focused identities; ordinary HTML and SVG schemas use their safe
- * browser-family base. `JsxContext` projects those facades to Haxe's complete
- * standard DOM externs when typing inline callbacks. Type-only reachability treats
- * compiler-loaded aliases as dependencies rather than roots, so contextual
- * typing does not publish the browser extern's unrelated support graph.
+ * declarations may also be omitted. `DomPropsOf` holds properties shared by
+ * HTML and SVG elements, while `HtmlPropsOf` adds HTML-only properties such as
+ * `autoFocus` and carries the schema's element boundary into React events and
+ * refs. Anchor, button, dialog, and input schemas use exact focused identities;
+ * ordinary HTML and SVG schemas use their safe browser-family base. `JsxContext`
+ * projects those facades to Haxe's complete standard DOM externs when typing
+ * inline callbacks. Type-only reachability treats compiler-loaded aliases as
+ * dependencies rather than roots, so contextual typing does not publish the
+ * browser extern's unrelated support graph.
  */
 @:genes.compilerInternal
 @:genes.semanticOnly
@@ -120,10 +122,13 @@ typedef InnerHtml = {
 @:genes.semanticOnly
 typedef HtmlProps = HtmlPropsOf<DomElement>;
 
-/** Shared properties with the concrete event-target element preserved. */
+/**
+ * Shared DOM properties common to HTML and SVG elements, with the concrete
+ * event-target and ref element preserved.
+ */
 @:genes.compilerInternal
 @:genes.semanticOnly
-typedef HtmlPropsOf<T> = {
+typedef DomPropsOf<T> = {
   @:optional var children: Node;
   @:optional var key: Key;
 
@@ -169,6 +174,17 @@ typedef HtmlPropsOf<T> = {
   @:optional var onError: SyntheticEvent<T>->Void;
 }
 
+/**
+ * Shared HTML properties with HTML-only attributes such as `autoFocus`
+ * (matching React's `HTMLAttributes<T>`, excluded from `SVGAttributes<T>`).
+ */
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef HtmlPropsOf<T> = {
+  > DomPropsOf<T>,
+  @:optional var autoFocus: Bool;
+}
+
 @:genes.compilerInternal
 @:genes.semanticOnly
 typedef AnchorProps = {
@@ -187,7 +203,7 @@ typedef AnchorProps = {
 @:genes.compilerInternal
 @:genes.semanticOnly
 typedef ButtonProps = {
-  > HtmlProps,
+  > HtmlPropsOf<ButtonElement>,
   @:optional var disabled: Bool;
   @:optional var form: String;
   @:optional var formAction: FormActionValue;
@@ -253,7 +269,6 @@ typedef InputProps = {
   @:optional var accept: String;
   @:optional var alt: String;
   @:optional var autoComplete: String;
-  @:optional var autoFocus: Bool;
   @:optional var capture: AttributeValue;
   @:optional var checked: Bool;
   @:optional var defaultChecked: Bool;
@@ -286,7 +301,6 @@ typedef InputProps = {
 typedef SelectProps = {
   > HtmlProps,
   @:optional var autoComplete: String;
-  @:optional var autoFocus: Bool;
   @:optional var defaultValue: FormValue;
   @:optional var disabled: Bool;
   @:optional var form: String;
@@ -302,7 +316,6 @@ typedef SelectProps = {
 typedef TextareaProps = {
   > HtmlProps,
   @:optional var autoComplete: String;
-  @:optional var autoFocus: Bool;
   @:optional var cols: Int;
   @:optional var defaultValue: String;
   @:optional var disabled: Bool;
@@ -441,7 +454,7 @@ typedef IframeProps = {
 @:genes.compilerInternal
 @:genes.semanticOnly
 typedef SvgProps = {
-  > HtmlPropsOf<SvgElement>,
+  > DomPropsOf<SvgElement>,
   @:optional var fill: String;
   @:optional var stroke: String;
 

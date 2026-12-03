@@ -789,22 +789,37 @@ requires an unrelated target such as `InputElement`.
 
 Intrinsic refs use the same Haxe-first contract. A callback receives the
 mounted element or `null`. Tags with a focused schema—currently anchors,
-dialogs, and inputs—carry that exact element identity:
+buttons, dialogs, and inputs—carry that exact element identity:
 
 ```haxe
-final field = <input ref={element -> {
-  if (element != null)
-    element.select();
-}} />;
+final action = <button
+  type="button"
+  autoFocus
+  ref={element -> {
+    if (element != null)
+      element.focus();
+  }}
+  onClick={event -> {
+    if (event.currentTarget.disabled)
+      event.currentTarget.focus();
+  }}
+>Save</button>;
 ```
 
-Here Haxe checks `element` as `Null<js.html.InputElement>` before output.
-Passing a string, an anchor-only callback, or another incompatible target
-fails with `GTS-HXX-PROP-002` at the `ref` value. The closed schema also models
-React ref objects, an explicit `ref={null}`, and React 19's optional callback
-cleanup result. Omission, JavaScript `undefined`, and an authored `null` remain
-separate facts even though Haxe normally represents optional fields with an
-outer `Null`.
+Here Haxe checks `element` as `Null<js.html.ButtonElement>` (and `<input>`
+callbacks as `Null<js.html.InputElement>`) before output, while `autoFocus`
+lives on the HTML-only `HtmlPropsOf<T>` contract matching `HTMLAttributes<T>`
+(and is excluded from `SvgProps`, which extends `DomPropsOf<SvgElement>` to
+match `SVGAttributes<T>`).
+When Haxe lifts a props carrier into a temporary before an effectful nested
+child, TypeScript output preserves string literal carrier values with
+`as const` so closed React literal unions such as `type="button"` do not widen
+to `string`. Passing a string, an anchor-only callback, a non-button member
+such as `element.select()`, or another incompatible target fails during Haxe
+checking before output. The closed schema also models React ref objects, an
+explicit `ref={null}`, and React 19's optional callback cleanup result.
+Omission, JavaScript `undefined`, and an authored `null` remain separate facts
+even though Haxe normally represents optional fields with an outer `Null`.
 
 The remaining HTML tags use the safe common `HTMLElement` boundary, while SVG
 tags use the separate `SVGElement` boundary. A callback accepting one of these

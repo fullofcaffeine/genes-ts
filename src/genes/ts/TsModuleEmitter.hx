@@ -67,6 +67,7 @@ typedef PrivateMethodCall = {
  */
 class TsModuleEmitter extends JsModuleEmitter {
   var emitTsMemberSourcePositions = true;
+  var inJsxCarrierLiteral = false;
 
   /**
    * Which part of a module this emitter writes (`ReactRefreshModulePlan`).
@@ -1197,6 +1198,27 @@ class TsModuleEmitter extends JsModuleEmitter {
     super.emitJsxValue(expression, source);
     currentExpectedValueType = previousExpected;
     suppressOptionalFieldNullNormalization = previous;
+  }
+
+  override function emitSourceJsxPropValue(value: TypedExpr): Void {
+    emitJsxValue(value, DirectValue);
+    if (isDirectStringLiteral(value)) {
+      // A lifted source-props local has no contextual JSX attribute type.
+      // Preserve direct string literal types so union attributes such as
+      // `type="button"` do not widen to `string` when read from the temp.
+      write(' as const');
+    }
+  }
+
+  static function isDirectStringLiteral(expr: TypedExpr): Bool {
+    return switch expr.expr {
+      case TParenthesis(inner) | TMeta(_, inner):
+        isDirectStringLiteral(inner);
+      case TConst(TString(_)):
+        true;
+      default:
+        false;
+    }
   }
 
   function emitCreateElement(runtime: String, tag: JsxTagIntent,
@@ -2734,7 +2756,10 @@ class TsModuleEmitter extends JsModuleEmitter {
       write('${localDeclaration(v, true)} ');
       emitLocalVar(v);
       write(' = ');
+      final previousCarrier = inJsxCarrierLiteral;
+      inJsxCarrierLiteral = true;
       emitValue(eo);
+      inJsxCarrierLiteral = previousCarrier;
       return;
     }
     // Haxe often creates `_g` temporaries while lowering loops. If such a temp
@@ -4249,8 +4274,20 @@ class TsModuleEmitter extends JsModuleEmitter {
       emitPos(field.expr.pos);
       emitString(anonymousField == null ? field.name : TypeUtil.classFieldName(anonymousField));
       write(': ');
-      emitObjectDeclFieldValue(anonymousField,
-        TypeUtil.anonymousFieldType(objectType, field.name), field.expr);
+      if (inJsxCarrierLiteral) {
+        final previousCarrier = inJsxCarrierLiteral;
+        inJsxCarrierLiteral = field.name == '__genesJsxPropNext';
+        emitObjectDeclFieldValue(anonymousField,
+          TypeUtil.anonymousFieldType(objectType, field.name), field.expr);
+        if (field.name == '__genesJsxPropValue'
+          && isDirectStringLiteral(field.expr) && !typeAllowsNull(field.expr.t)) {
+          write(' as const');
+        }
+        inJsxCarrierLiteral = previousCarrier;
+      } else {
+        emitObjectDeclFieldValue(anonymousField,
+          TypeUtil.anonymousFieldType(objectType, field.name), field.expr);
+      }
     }
     write('}');
   }

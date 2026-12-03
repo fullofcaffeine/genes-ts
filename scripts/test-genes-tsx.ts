@@ -377,6 +377,10 @@ async function assertHaxeHxxNegatives(rangeDiagnostics: ReadonlyMap<string, stri
     ["hxx_negative_ref_result", "GTS-HXX-PROP-002"],
     ["hxx_negative_ref_object_target", "GTS-HXX-PROP-002", "final value ="],
     ["hxx_negative_svg_ref_target", "GTS-HXX-PROP-002"],
+    ["hxx_negative_button_ref_target", "GTS-HXX-PROP-002"],
+    ["hxx_negative_button_ref_object_target", "GTS-HXX-PROP-002", "final value ="],
+    ["hxx_negative_button_autofocus_type", "GTS-HXX-PROP-002"],
+    ["hxx_negative_svg_autofocus", "GTS-HXX-PROP-001"],
     ["hxx_negative_svg_dash_type", "GTS-HXX-PROP-002"],
     ["hxx_negative_intrinsic_null", "GTS-HXX-PROP-002"],
     ["hxx_negative_handler", "GTS-HXX-PROP-002"],
@@ -506,6 +510,26 @@ async function assertHaxeHxxNegatives(rangeDiagnostics: ReadonlyMap<string, stri
     );
     console.log(`genes-tsx:negative:passed ${define} durationMs=${Math.round(performance.now() - startedAt)}`);
   });
+  {
+    const define = "hxx_negative_button_ref_member";
+    const caseOutput = `tests/genes-ts/snapshot/react/out/negative/${define}`;
+    rmrf(caseOutput);
+    const result = await compileHxxNegative(
+      repoRoot,
+      ["tests/genes-ts/snapshot/react/build-negative.hxml", "-D", define,
+        "-D", `genes.output=${caseOutput}/index.tsx`]
+    );
+    strictEqual(result.status === 0, false, `${define} unexpectedly compiled`);
+    if (existsSync(path.join(repoRoot, caseOutput))) {
+      deepStrictEqual(captureGeneratedTree(caseOutput), [],
+        `${define} published output after a failed HXX check`);
+    }
+    const output = `${result.stdout}${result.stderr}`;
+    ok(
+      output.includes("has no field select"),
+      `${define} did not reject non-button member select() during Haxe typing:\n${output}`
+    );
+  }
 
   const duplicateProvider = readFileSync(
     path.join(
@@ -996,6 +1020,7 @@ try {
   ]);
   for (const packagedSource of [
     "src/genes/JsxTypeChecker.hx",
+    "src/genes/react/ButtonElement.hx",
     "src/genes/react/DialogElement.hx",
     "src/genes/react/IntrinsicElements.hx",
     "src/genes/react/ReactProps.hx",
@@ -1128,7 +1153,7 @@ const importedStatusTree = sourceSection(
   "const GenericInt:"
 );
 ok(importedStatusTree.includes(
-  'const statusEl = {"label": "Count", "value": summary()}'
+  'const statusEl = {"label": "Count" as const, "value": summary()}'
 ) && importedStatusTree.includes(
   '<Status label={statusEl.label} value={statusEl.value}>'
 ), "an imported HXX component keeps prop evaluation in a readable ordinary object");
@@ -1420,7 +1445,7 @@ const retainedImportedStatusTsx = readFileSync(
   "utf8"
 );
 const retainedTsxProps = retainedImportedStatusTsx.indexOf(
-  'const tmp = {"label": "Nested", "value": recordCarrierProp(props.value)}'
+  'const tmp = {"label": "Nested" as const, "value": recordCarrierProp(props.value)}'
 );
 const retainedTsxChild = retainedImportedStatusTsx.indexOf(
   "const tmp1: JSX.Element = <RetainedObservableComponents.Child />"
@@ -1579,6 +1604,18 @@ ok(dualTsxSource.includes(
 ok(dualTsxSource.includes(
   '<svg aria-label="SVG ref" ref={function (element: SVGElement | null)'
 ), "TSX gives SVG refs their own browser element family");
+ok(dualTsxSource.includes(
+  '<button type="button" autoFocus ref={function (element: HTMLButtonElement | null)'
+), "TSX preserves button autoFocus and the exact HTMLButtonElement callback ref");
+ok(dualTsxSource.includes(
+  "onClick={function (event: import('react').MouseEvent<HTMLButtonElement>)"
+), "TSX preserves the exact HTMLButtonElement click event target");
+ok(dualTsxSource.includes(
+  '{"type": "button" as const, "ref": buttonRefObject, "className": DualJsxMain.buttonClass()}'
+), "TSX keeps string literal union attributes narrow on lifted prop carriers");
+ok(dualTsxSource.includes(
+  'ref={DualJsxMain.handleButtonRef}'
+), "TSX preserves a reusable named button ref without an adapter");
 runGeneratedTypeScriptMatrix(
   "tests/genes-ts/snapshot/react/tsconfig.dual-tsx.json"
 );
@@ -1682,6 +1719,18 @@ ok(dualTsSource.includes(
 ok(dualTsSource.includes(
   'createElement("svg", ({"aria-label": "SVG ref", ref: function (element: SVGElement | null)'
 ), "typed createElement keeps SVG refs out of the HTMLElement family");
+ok(dualTsSource.includes(
+  'createElement("button", ({type: "button", autoFocus: true, ref: function (element: HTMLButtonElement | null)'
+), "typed createElement preserves button autoFocus and HTMLButtonElement callback ref");
+ok(dualTsSource.includes(
+  'onClick: function (event: import(\'react\').MouseEvent<HTMLButtonElement>)'
+), "typed createElement preserves HTMLButtonElement click target");
+ok(dualTsSource.includes(
+  '"__genesJsxPropValue": "button" as const'
+), "typed createElement keeps lifted carrier string literals narrow");
+ok(dualTsSource.includes(
+  'ref: DualJsxMain.handleButtonRef'
+), "typed createElement preserves a reusable named button ref");
 runGeneratedTypeScriptMatrix(
   "tests/genes-ts/snapshot/react/tsconfig.dual-ts.json"
 );
@@ -1767,6 +1816,12 @@ ok(dualClassicSource.includes(
 ok(dualClassicSource.includes(
   'createElement("svg", {"aria-label": "SVG ref", "ref": function (element)'
 ), "classic createElement preserves the same SVG callback");
+ok(dualClassicSource.includes(
+  'createElement("button", {"type": "button", "autoFocus": true, "ref": function (element)'
+), "classic createElement preserves button autoFocus and callback ref");
+ok(dualClassicSource.includes(
+  '"ref": DualJsxMain.handleButtonRef'
+), "classic createElement preserves the named button ref callback");
 strictEqual(dualClassicSource.includes("Jsx.__jsx"), false);
 strictEqual(dualClassicSource.includes("__hxx"), false);
 
@@ -1852,6 +1907,12 @@ ok(dualJsxSource.includes(
 ok(dualJsxSource.includes(
   '<svg aria-label="SVG ref" ref={function (element)'
 ), "type-erased JSX preserves the SVG callback without type syntax");
+ok(dualJsxSource.includes(
+  '<button type="button" autoFocus ref={function (element)'
+), "type-erased JSX preserves button autoFocus and callback ref without type syntax");
+ok(dualJsxSource.includes(
+  'ref={DualJsxMain.handleButtonRef}'
+), "type-erased JSX preserves the named button ref callback");
 strictEqual(dualJsxSource.includes("Jsx.__jsx"), false);
 strictEqual(dualJsxSource.includes("__hxx"), false);
 strictEqual(dualJsxSource.includes(": JSX.Element"), false);
@@ -1893,6 +1954,11 @@ const expectedTranscript = {
   objectRefHtml: '<input aria-label="Object ref"/>',
   nullRefHtml: '<input aria-label="Null ref"/>',
   svgRefHtml: '<svg aria-label="SVG ref"></svg>',
+  buttonRefHtml: '<button type="button" autofocus="">Focus button</button>',
+  buttonObjectRefHtml: '<button type="button">Object button</button>',
+  buttonLiftedTypeRefHtml: '<button type="button" class="palette-action"><span>Run action</span></button>',
+  buttonAutoFocusHtml: '<button type="button" autofocus="">Auto focus</button>',
+  buttonFocusObserved: true,
   focusedChangeHtml: '<input aria-label="Focused change"/>',
   dynamicHtml: '<aside data-mode="dynamic">D</aside>',
   privateDynamicHtml: '<aside data-private="evaluated-once">Q</aside>',

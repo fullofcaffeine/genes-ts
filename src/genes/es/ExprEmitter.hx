@@ -167,10 +167,14 @@ class ExprEmitter extends Emitter {
     for (prop in join(props, write.bind(', '))) {
       emitString(prop.name);
       write(': ');
-      emitJsxValue(prop.value, DirectValue);
+      emitSourceJsxPropValue(prop.value);
     }
     write('}');
     return true;
+  }
+
+  function emitSourceJsxPropValue(value: TypedExpr): Void {
+    emitJsxValue(value, DirectValue);
   }
 
   /** Validates exact source-inline consumption before the writer is closed. */

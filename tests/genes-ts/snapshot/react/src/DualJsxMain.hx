@@ -1,6 +1,8 @@
+import genes.react.ButtonElement;
 import genes.react.DomElement;
 import genes.react.Element;
 import genes.react.JSX.*;
+import genes.react.MouseEvent;
 import genes.react.SyntheticEvent;
 import genes.react.internal.Jsx;
 import genes.react.InputElement;
@@ -41,6 +43,11 @@ typedef DualJsxTranscript = {
   final objectRefHtml: String;
   final nullRefHtml: String;
   final svgRefHtml: String;
+  final buttonRefHtml: String;
+  final buttonObjectRefHtml: String;
+  final buttonLiftedTypeRefHtml: String;
+  final buttonAutoFocusHtml: String;
+  final buttonFocusObserved: Bool;
   final focusedChangeHtml: String;
   final dynamicHtml: String;
   final privateDynamicHtml: String;
@@ -163,11 +170,33 @@ class DualJsxMain {
       element.select();
   }
 
+  static function handleButtonRef(element: Null<ButtonElement>): Void {
+    if (element != null) {
+      element.focus();
+      if (element.disabled)
+        return;
+    }
+  }
+
+  static function handleButtonClick(event: MouseEvent<DomElement>): Void {
+    event.preventDefault();
+  }
+
+  static function buttonClass(): String {
+    return "palette-action";
+  }
+
+  static function buttonLabel(): String {
+    return "Run action";
+  }
+
   static function main(): Void {
     final renderToStaticMarkup: Element->String = Imports.namedImport(
       "react-dom/server", "renderToStaticMarkup");
     final carrierTranscript: Void->String = Imports.namedImport(
       "./retained-carrier-components.js", "carrierTranscript");
+    final observeButtonRefFocus: Element->Bool = Imports.namedImport(
+      "./retained-carrier-components.js", "observeButtonRefFocus");
     final heading = "dual";
     final rootProps = {className: "shared", id: "root"};
     final fragment = jsx('<><span>A</span><span>B</span></>');
@@ -257,6 +286,48 @@ class DualJsxMain {
       if (element != null)
         element.focus();
     }} />;
+    // Buttons carry the concrete `ButtonElement` contract for refs and events,
+    // accept React's shared `autoFocus`, and keep literal `type="button"` exact
+    // even when Haxe lifts the props carrier before an effectful nested child.
+    final buttonRefElement = <button
+      type="button"
+      autoFocus
+      ref={element -> {
+        if (element != null) {
+          element.focus();
+          if (element.disabled)
+            return;
+        }
+      }}
+      onClick={event -> {
+        if (event.currentTarget.disabled)
+          event.currentTarget.focus();
+      }}
+    >Focus button</button>;
+    final createButtonRef: Void->RefObject<ButtonElement> = Imports.namedImport(
+      "react", "createRef");
+    final buttonRefObject = createButtonRef();
+    final buttonObjectRefElement = <button
+      type="button"
+      ref={buttonRefObject}
+      onClick={handleButtonClick}
+    >Object button</button>;
+    final buttonLiftedTypeRefElement = <button
+      type="button"
+      ref={buttonRefObject}
+      className={buttonClass()}
+    ><span>{buttonLabel()}</span></button>;
+    final buttonAutoFocusElement = <button
+      type="button"
+      autoFocus={true}
+      ref={handleButtonRef}
+    >Auto focus</button>;
+    final buttonFocusObserved = observeButtonRefFocus(buttonRefElement)
+      && observeButtonRefFocus(buttonAutoFocusElement)
+      && observeButtonRefFocus(buttonObjectRefElement)
+      && observeButtonRefFocus(buttonLiftedTypeRefElement);
+    if (buttonRefObject.current != null)
+      buttonRefObject.current.focus();
     // A direct browser-identity relation for refs must not make existing,
     // deliberately focused structural event handlers nominal-only.
     final focusedChangeElement = <input aria-label="Focused change"
@@ -439,6 +510,11 @@ class DualJsxMain {
       objectRefHtml: renderToStaticMarkup(objectRefElement),
       nullRefHtml: renderToStaticMarkup(nullRefElement),
       svgRefHtml: renderToStaticMarkup(svgRefElement),
+      buttonRefHtml: renderToStaticMarkup(buttonRefElement),
+      buttonObjectRefHtml: renderToStaticMarkup(buttonObjectRefElement),
+      buttonLiftedTypeRefHtml: renderToStaticMarkup(buttonLiftedTypeRefElement),
+      buttonAutoFocusHtml: renderToStaticMarkup(buttonAutoFocusElement),
+      buttonFocusObserved: buttonFocusObserved,
       focusedChangeHtml: renderToStaticMarkup(focusedChangeElement),
       dynamicHtml: renderToStaticMarkup(dynamicElement),
       privateDynamicHtml: renderToStaticMarkup(privateDynamicElement),
