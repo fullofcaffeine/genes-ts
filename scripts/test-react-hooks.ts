@@ -309,10 +309,31 @@ ok(projectionNativeCollision.includes(
   && projectionNativeCollision.includes("new setState()"),
 "a projected dispatcher cannot shadow a direct host-global constructor");
 ok(projectionCases.includes(
-  "StateRuntime_Fields_.replaceCallable(setState, replacement)"
+  "StateRuntime_Fields_.replaceCallable<Value>(setState, replacement)"
 ) && projectionCases.includes(
-  "StateRuntime_Fields_.replaceCallable(setState, next)"
+  "StateRuntime_Fields_.replaceCallable<(() => void)>(setState, next)"
 ), "generic and callable state preserve constant-updater replacement semantics");
+// React's own `SetStateAction<T>` lets TypeScript infer `T` from the updater
+// member when `T` is a function, so a projected dispatcher must name `T`.
+// Strict tsc on this output above is the failing check without the argument.
+const callableReplacement = source(
+  "out/ts/src-gen/react_hooks/CallableStateReplacement.ts"
+);
+ok(callableReplacement.includes(
+  "const [formatter, setFormatter] = useState<LabelFormatter>(function ()"
+) && callableReplacement.includes(
+  "StateRuntime_Fields_.replaceCallable<LabelFormatter>(setFormatter, next)"
+), "function-valued state replacement names the stored function type");
+ok(callableReplacement.includes(
+  "StateRuntime_Fields_.replaceCallable<LabelFormatter | null>(setFormatter, next)"
+), "nullable function-valued state replacement names the nullable type");
+const classicCallableReplacement = source(
+  "out/classic/react_hooks/CallableStateReplacement.js"
+);
+ok(classicCallableReplacement.includes(
+  "StateRuntime_Fields_.replaceCallable(setFormatter, next)"
+) && !classicCallableReplacement.includes("replaceCallable<"),
+"classic JavaScript keeps the same call without type syntax");
 strictEqual(
   projectionCases.match(
     /StateProjectionCases_Fields_\.makeCallback\(seed\)/g

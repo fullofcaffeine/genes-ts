@@ -47,6 +47,40 @@ React would execute it as a lazy initializer. Use
 `useStateLazy(() -> value)` for deliberate lazy initialization and use
 the semantic `State.set` method to store a callable value safely.
 
+React calls any function given to its state setter as an updater. So when the
+new value may be a function, `State.set(next)` wraps it in a constant updater
+through the internal `StateRuntime.replaceCallable` helper:
+
+```haxe
+typedef LabelFormatter = String->String;
+
+final formatter = useStateLazy(() -> initial);
+formatter.set(next); // next: LabelFormatter
+```
+
+```ts
+const [formatter, setFormatter] = useState<LabelFormatter>(function () {
+	return initial;
+});
+StateRuntime_Fields_.replaceCallable<LabelFormatter>(setFormatter, next);
+```
+
+The explicit `<LabelFormatter>` is required. `setFormatter` has React's own
+`Dispatch<SetStateAction<LabelFormatter>>` type, and `SetStateAction<T>` is
+`T | ((prevState: T) => T)`. When `T` is a function type with one or more
+parameters, also when it is nullable, TypeScript can match the updater member
+and infer `string`, and strict TypeScript then rejects the call with TS2345.
+Zero-parameter function types such as `() => void` infer correctly. Genes prints the same State type that it prints on
+`useState<T>`, so TypeScript does not have to infer it. A State local that
+stays a tuple (for example, one passed to another function) keeps the call
+`replaceCallable(state[1], next)` without a type argument. That dispatcher has
+genes' own `SetStateAction` alias, from which TypeScript reads `T` when the
+State and the replacement have the same type. A nullable function-valued State
+on that path is not covered by a fixture yet (genes-igbu).
+Classic JavaScript and JSX output emit the same call without type syntax. The
+React Hooks fixture checks strict `tsc` and runs the stored function through
+React's server renderer to prove that React never calls it as an updater.
+
 `deps(...)` is compile-time packaging. It must appear directly in
 `useMemo`, `useCallback`, or `useEffect`; genes emits one inline,
 constant-length dependency array. Every dependency must have a closed,
