@@ -16,7 +16,9 @@ class Phases {
  * No module imports this one; the after-typing gate names it on the command
  * line. Its methods exercise Haxe's post-typing `Filters.inline_constructors`
  * local scalarization on an inline constructor (`phases_all`), an object
- * literal (`obj_items`), and an array literal (`lit_0` / `lit_1`).
+ * literal (`obj_items`), a `TBlock` object initializer (`blockObj_items`), a
+ * bare inline object access (`inlobj_items`), a bare indexed array literal
+ * (`picked`), and an array literal (`lit_0` / `lit_1`).
  *
  * `SignatureCache.onGenerateTypes` captures those post-filter locals before
  * Haxe saves class state or runs DCE, so cold and warm builds (`plain`,

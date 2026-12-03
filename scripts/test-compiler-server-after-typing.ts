@@ -1099,6 +1099,7 @@ const holderUserBinds = 'if (~/https?:\\/\\//.match("http://")) {\n'
 const holderUserAliasBinds = "AliasHolder.items.push(Phase.Done);\n"
   + "    return 1; // holder-user-body";
 const holderUserQualifiedBinds = "return kepttypes.extra.NewConsumer.bind(); // holder-user-body";
+const holderUserSubAliasBinds = "return kepttypes.subalias.SubConsumer.bind(); // holder-user-body";
 const phaseMakerBody = "return GenericOwner.plain(); // phase-maker-body";
 const phaseMakerUses = "return GenericOwner.plain()"
   + " + GenericOwner.make(Phase.Draft).length; // phase-maker-body";
@@ -1302,7 +1303,43 @@ const lateFacts: LaneConfig = {
         ["kepttypes/Holder.ts", 'declare static items: ("done" | "draft")[];']
       ]
     },
-    { id: "no edit after package-qualified consumer", settled: true }
+    { id: "no edit after package-qualified consumer", settled: true },
+    {
+      id: "F1 remove package-qualified consumer",
+      apply: (lane) => lane.edit("kepttypes/HolderUser.hx",
+        holderUserQualifiedBinds, holderUserBody),
+      typesAgain: ["Holder", "HolderUser"],
+      coldContains: [
+        ["kepttypes/Holder.ts", "declare static items: any[];"]
+      ]
+    },
+    { id: "no edit after package-qualified consumer removed", settled: true },
+    {
+      id: "F1 newly created subpackage import.hx + consumer binds Holder via alias",
+      apply: (lane) => {
+        const subImport = lane.sourceFile("kepttypes/subalias/import.hx");
+        const subConsumer = lane.sourceFile("kepttypes/subalias/SubConsumer.hx");
+        mkdirSync(path.dirname(subConsumer), { recursive: true });
+        writeFileSync(subImport, "import kepttypes.Holder as SubAlias;\n");
+        lane.touch(subImport);
+        writeFileSync(subConsumer,
+          "package kepttypes.subalias;\n"
+          + "class SubConsumer {\n"
+          + "  public static function bind(): Int {\n"
+          + "    SubAlias.items.push(kepttypes.Phase.Done);\n"
+          + "    return 1;\n"
+          + "  }\n"
+          + "}\n");
+        lane.touch(subConsumer);
+        lane.edit("kepttypes/HolderUser.hx", holderUserBody,
+          holderUserSubAliasBinds);
+      },
+      typesAgain: ["Holder", "HolderUser", "subalias.SubConsumer"],
+      coldContains: [
+        ["kepttypes/Holder.ts", 'declare static items: ("done" | "draft")[];']
+      ]
+    },
+    { id: "no edit after subpackage import.hx alias consumer", settled: true }
   ]
 };
 

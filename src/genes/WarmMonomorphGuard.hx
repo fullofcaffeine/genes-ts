@@ -339,30 +339,38 @@ class WarmMonomorphGuard {
     }
 
     for (owner in scope.owners) {
-      if (fullRescanOwners.exists(owner.file)) {
+      if (fullRescanOwners.exists(owner.file) || hasEntries(filesToRefresh)) {
+        // Recompute direct consumers plus transitive reverse consumers (so if
+        // `User` stops referencing `Helper`, which bound `Holder`, editing
+        // `User` still invalidates `Holder`).
+        for (k in [for (key in owner.consumers.keys()) key])
+          owner.consumers.remove(k);
+        final queue: Array<String> = [];
         for (file => snap in nextTracked) {
           if (!snap.exists || file == owner.file)
             continue;
           final text = readSanitized(file);
-          if (text != null && mentionsAnySymbol(text, owner.symbols))
+          if (text != null && mentionsAnySymbol(text, owner.symbols)) {
             owner.consumers.set(file, true);
-          else
-            owner.consumers.remove(file);
-        }
-      } else if (hasEntries(filesToRefresh)) {
-        for (file in filesToRefresh.keys()) {
-          if (file == owner.file)
-            continue;
-          final snap = nextTracked.get(file);
-          if (snap == null || !snap.exists) {
-            owner.consumers.remove(file);
-            continue;
+            queue.push(file);
           }
-          final text = readSanitized(file);
-          if (text != null && mentionsAnySymbol(text, owner.symbols))
-            owner.consumers.set(file, true);
-          else
-            owner.consumers.remove(file);
+        }
+        var qIndex = 0;
+        while (qIndex < queue.length) {
+          final consumerFile = queue[qIndex++];
+          final base = Path.withoutExtension(Path.withoutDirectory(consumerFile));
+          if (base.length == 0 || base == 'import')
+            continue;
+          for (file => snap in nextTracked) {
+            if (!snap.exists || file == owner.file
+              || owner.consumers.exists(file))
+              continue;
+            final text = readSanitized(file);
+            if (text != null && containsIdentifier(text, base)) {
+              owner.consumers.set(file, true);
+              queue.push(file);
+            }
+          }
         }
       }
     }
@@ -401,6 +409,23 @@ class WarmMonomorphGuard {
       }
     }
 
+    function checkUntrackedAncestorImportHx(filePath: String): Void {
+      var cur = stripTrailingSlash(Path.directory(filePath));
+      while (cur.length > 0 && isUnderAnyRoot(cur, projectRoots)) {
+        final importHx = PathUtil.normalize(Path.join([cur, 'import.hx']));
+        final trackedSnap = scope.trackedFiles.get(importHx);
+        if ((trackedSnap == null || !trackedSnap.exists)
+          && FileSystem.exists(importHx) && !FileSystem.isDirectory(importHx)) {
+          hasImportHxChange = true;
+          return;
+        }
+        final parent = stripTrailingSlash(Path.directory(cur));
+        if (parent == cur)
+          break;
+        cur = parent;
+      }
+    }
+
     function enqueueUntracked(abs: String): Void {
       if (newScannedCount >= MAX_NEW_FILES_SCANNED)
         return;
@@ -413,6 +438,8 @@ class WarmMonomorphGuard {
         return;
       visitedNew.set(abs, true);
       newScannedCount++;
+      if (!hasImportHxChange)
+        checkUntrackedAncestorImportHx(abs);
       final text = readSanitizedSource(abs);
       if (text != null) {
         inspectedTexts.push(text);
@@ -548,9 +575,9 @@ class WarmMonomorphGuard {
     final roots: Array<String> = [];
     final seen = new Map<String, Bool>();
     for (cp in Context.getClassPath()) {
-      if (cp == null || cp.length == 0)
+      if (cp == null)
         continue;
-      final abs = stripTrailingSlash(normalizeFile(cp));
+      final abs = stripTrailingSlash(normalizeFile(cp.length == 0 ? '.' : cp));
       if (abs.length == 0 || seen.exists(abs))
         continue;
       seen.set(abs, true);
@@ -833,7 +860,10 @@ class WarmMonomorphGuard {
 
   static function computeScopeKey(): String {
     final cwd = normalizeFile(Sys.getCwd());
-    final cps = [for (cp in Context.getClassPath()) normalizeFile(cp)];
+    final cps = [
+      for (cp in Context.getClassPath())
+        normalizeFile(cp.length == 0 ? '.' : cp)
+    ];
     return cwd + '\n' + cps.join('\n');
   }
 
