@@ -117,25 +117,27 @@ for the `SignatureCache` bucket:
 
 Two more lanes use `templates/kept-types` with other command-line modules:
 
-- `explained`: `Looper` has an inline object with an `Array<Phase>` field.
-  Haxe replaces the object after the after-typing callbacks and saves the
-  changed body, so each later request reads a local `phases_all` that the
-  first request and a cold build do not read. In `compare` the gate requires
-  explained differences of `Looper` with "kept none". This also shows a
-  difference of today: the plain warm tree prints `("done" | "draft")[]` for
-  that local and the cold tree prints `string[]`. The rows require exactly
-  that difference in `plain`, `measure` and `compare`, and `reuse` equal to
-  cold, because the kept bucket is the first read.
+- `explained`: `Looper` exercises Haxe's post-typing `Filters.inline_constructors`
+  local scalarization on an inline constructor (`phases_all`), an object literal
+  (`obj_items`), and an array literal (`lit_0` / `lit_1`) carrying `Phase`.
+  `SignatureCache.onGenerateTypes` captures those post-filter locals before Haxe
+  saves class state or runs DCE and appends them to the class's kept bucket, so
+  cold, `plain`, `measure`, `reuse`, and `compare` all emit the same closed
+  `("done" | "draft")[]` / `"done" | "draft"` annotations byte for byte with
+  zero compare failures and zero explained differences (`genes-f8vc.15`).
+  `KeepRuleProbe` still proves the `SignatureComparison` explained-difference
+  rules directly.
 - `late-facts`, case F2: the first use of `GenericOwner.make` with `Phase`
   comes in a request that fails with a type error in `Lone`. That request
   still writes a new bucket for `GenericOwner` (`membersChanged`). The
   repaired request must drop it (`uncommitted` in the report, the commit
-  step of `KeptRecords`), and every tree equals cold. Case F1: an edit of
-  `HolderUser` fixes the open types of `Holder` from another module. The
-  warm build of today prints `any` for them and a cold build prints the
-  `Phase` literals; the rows require that difference in `plain` and every
-  other mode equal to the plain warm tree, so the bucket adds no
-  difference. F1 is the last case of the lane, because the difference stays.
+  step of `KeptRecords`), and every tree equals cold without retyping `Holder`.
+  Case F1 (`genes-f8vc.15`): an edit of `HolderUser` fixes the open types
+  (`items`, `cache`, `keep`) of `Holder` from another module, and a later edit
+  removes those calls again. `WarmMonomorphGuard` invalidates `Holder.hx` on
+  consumer edits (and skips no-edit and unrelated edits), so every warm mode
+  (`plain`, `measure`, `reuse`, `compare`) equals cold byte for byte in both
+  directions while keeping no-edit requests settled (`typedAgain == 0`).
 
 The same gate has a lane `diagnostic-order`, also for builds without the
 define. Haxe ends an after-typing callback at its first `Context.error` and

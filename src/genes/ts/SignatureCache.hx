@@ -42,6 +42,24 @@ typedef AnonOwner = {
 }
 
 /**
+ * One field or class initializer whose pre-filter body can cause Haxe's
+ * `Filters.inline_constructors` pass to synthesize new local variables
+ * between `onAfterTyping` and `onGenerate` (before save), for example
+ * scalarizing `new Phases(...)`, `{ a: [Draft] }`, or `[Draft, Done]`
+ * (genes-f8vc.15). Request-local only.
+ */
+private typedef PendingPostFilterBody = {
+  final owner: String;
+  final fieldKey: String;
+  final stamp: Null<StampedDeclaration>;
+  var bucketLog: Null<Array<SignatureFact>>;
+  final field: Null<ClassField>;
+  final classRef: Null<Ref<ClassType>>;
+  final seenLocalIds: Map<Int, Bool>;
+  final holdersOnly: Bool;
+}
+
+/**
  * Saves source-level TypeScript typing facts before Haxe simplifies them for
  * JavaScript runtime output.
  *
@@ -113,6 +131,22 @@ class SignatureCache {
 
   /** The key of the declaration that is captured now, for the compare mode. */
   static var capturing: Null<String> = null;
+
+  /** The stamp of the declaration currently being captured, or `null`. */
+  static var currentStamp: Null<StampedDeclaration> = null;
+
+  /**
+   * Fields captured in `onAfterTyping` whose pre-filter AST can trigger Haxe's
+   * post-typing local scalarization (`inline_constructors`); supplemented once
+   * in `onGenerateTypes` before Haxe saves class state or runs DCE.
+   */
+  static var pendingPostFilter: Array<PendingPostFilterBody> = [];
+
+  /** Request-local memo: whether a class declares an `inline function new`. */
+  static var inlineConstructorCache: Map<String, Bool> = new Map();
+
+  /** Guards `onGenerateTypes` so double `Generator.use()` runs it once. */
+  static var postFilterDone = false;
 
   /**
    * The owner key (`AfterTypingClass.ownerKey`) of the class whose bodies
@@ -776,17 +810,144 @@ class SignatureCache {
       put(LocalDeclaredType(owner, variable.id, variable.t));
   }
 
-  /** Finds declarations even when a warm typed tree has split their initializers. */
-  static function captureExpression(expression: TypedExpr): Void {
-    eachLocal(expression,
-      (variable, argument) -> captureLocal(variable, argument));
+  /** Unwraps transparent expression wrappers around a scalarizable initializer. */
+  static function unwrapInitExpr(expr: TypedExpr): TypedExpr {
+    var cur = expr;
+    while (true) {
+      switch cur.expr {
+        case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
+          cur = inner;
+        default:
+          return cur;
+      }
+    }
+  }
+
+  /** Returns true when `clsRef` declares an `inline` constructor. */
+  static function hasInlineConstructor(clsRef: Ref<ClassType>): Bool {
+    final key = clsRef.toString();
+    final cached = inlineConstructorCache.get(key);
+    if (cached != null)
+      return cached;
+    final ctor = clsRef.get().constructor;
+    final answer = ctor != null && ctor.get().kind.match(FMethod(MethInline));
+    inlineConstructorCache.set(key, answer);
+    return answer;
+  }
+
+  /**
+   * Returns true when scalarizing an object literal of type `type` into one
+   * local per field could produce a local carrying an enum abstract or (under
+   * `-D genes.dev_incremental`) a body-holder structure or type parameter.
+   */
+  static function objectScalarNeedsSupplement(type: Type,
+      holdersOnly: Bool): Bool {
+    return switch followTypedefs(unlazy(type)) {
+      case TAnonymous(ref):
+        var needed = false;
+        for (field in ref.get().fields) {
+          if ((!holdersOnly && sourceTypeWithEnumAbstract(field.type) != null)
+            || (keepBodyHolders
+              && (field.params.length > 0
+                || genes.incremental.ModuleFingerprint.holdsStructure(field.type)))) {
+            needed = true;
+            break;
+          }
+        }
+        needed;
+      default: (!holdersOnly
+          && sourceTypeWithEnumAbstract(type) != null) || (keepBodyHolders
+          && genes.incremental.ModuleFingerprint.holdsStructure(type));
+    }
+  }
+
+  /**
+   * Returns true when `initExpr`, assigned to a local of type `localType`, can
+   * be scalarized by Haxe 4.3.7's `Filters.inline_constructors` into new
+   * `TVar`s that `SignatureCache` needs to record.
+   */
+  static function initNeedsPostFilter(localType: Type, initExpr: TypedExpr,
+      holdersOnly: Bool): Bool {
+    return switch unwrapInitExpr(initExpr).expr {
+      case TNew(clsRef, _, _):
+        hasInlineConstructor(clsRef);
+      case TObjectDecl(_):
+        objectScalarNeedsSupplement(localType, holdersOnly);
+      case TArrayDecl(_): (!holdersOnly
+          && sourceTypeWithEnumAbstract(localType) != null) || (keepBodyHolders
+          && genes.incremental.ModuleFingerprint.holdsStructure(localType));
+      default:
+        false;
+    }
+  }
+
+  /**
+   * Captures local facts from `expression` and, when the pre-filter AST can
+   * trigger Haxe's `inline_constructors` local synthesis, queues the field or
+   * initializer for one post-filter pass in `onGenerateTypes` (genes-f8vc.15).
+   */
+  static function captureBodyExpression(owner: String, fieldKey: String,
+      field: Null<ClassField>, classRef: Null<Ref<ClassType>>,
+      expression: TypedExpr, holdersOnly: Bool): Void {
+    final seenIds: Array<Int> = [];
+    var needsSupplement = false;
+    function recordLocal(variable: TVar, argument: Bool): Void {
+      seenIds.push(variable.id);
+      if (holdersOnly)
+        captureBodyHolders(variable);
+      else
+        captureLocal(variable, argument);
+    }
+    function walk(e: TypedExpr): Void {
+      switch e.expr {
+        case TVar(variable, initExpr):
+          recordLocal(variable, false);
+          if (!needsSupplement
+            && !postFilterDone
+            && initExpr != null
+            && initNeedsPostFilter(variable.t, initExpr, holdersOnly))
+            needsSupplement = true;
+        case TBinop(OpAssign, {expr: TLocal(variable)}, rhs):
+          if (!needsSupplement && !postFilterDone
+            && initNeedsPostFilter(variable.t, rhs, holdersOnly))
+            needsSupplement = true;
+        case TNew(clsRef, _, _):
+          if (!needsSupplement && !postFilterDone
+            && hasInlineConstructor(clsRef))
+            needsSupplement = true;
+        case TFunction(fn):
+          for (arg in fn.args)
+            recordLocal(arg.v, true);
+        case TTry(_, catches):
+          for (entry in catches)
+            recordLocal(entry.v, false);
+        default:
+      }
+      genes.incremental.RequestMeasure.plannerNode();
+      haxe.macro.TypedExprTools.iter(e, walk);
+    }
+    walk(expression);
+    if (needsSupplement && (field != null || classRef != null)) {
+      final seenMap = new Map<Int, Bool>();
+      for (id in seenIds)
+        seenMap.set(id, true);
+      pendingPostFilter.push({
+        owner: owner,
+        fieldKey: fieldKey,
+        stamp: currentStamp,
+        bucketLog: recording,
+        field: field,
+        classRef: classRef,
+        seenLocalIds: seenMap,
+        holdersOnly: holdersOnly
+      });
+    }
   }
 
   /**
    * Calls `visit` for each local variable, function argument and catch
    * variable that `expression` declares, in walk order; the flag is `true`
-   * for a function argument. `captureExpression` and the body holders of a
-   * class initializer share this one walk.
+   * for a function argument.
    */
   static function eachLocal(expression: TypedExpr,
       visit: (variable: TVar, argument: Bool) -> Void): Void {
@@ -839,7 +1000,7 @@ class SignatureCache {
         final e = current.body(ctor, false);
         if (e != null) {
           storeSig(owner, false, 'new', e.t);
-          captureExpression(e);
+          captureBodyExpression(owner, '$owner::C:new', ctor, null, e, false);
         }
     }
 
@@ -852,7 +1013,8 @@ class SignatureCache {
       }
       final expression = current.body(f, false);
       if (expression != null)
-        captureExpression(expression);
+        captureBodyExpression(owner, '$owner::I:${f.name}', f, null,
+          expression, false);
     }
     for (f in current.statics()) {
       switch f.kind {
@@ -863,7 +1025,8 @@ class SignatureCache {
       }
       final expression = current.body(f, true);
       if (expression != null)
-        captureExpression(expression);
+        captureBodyExpression(owner, '$owner::S:${f.name}', f, null,
+          expression, false);
     }
     // The class initializer (`static function __init__`) is a body too: the
     // dependency walk visits it and the printer prints it, so its holders
@@ -871,8 +1034,13 @@ class SignatureCache {
     // holders: its locals never had source-type facts, and adding them would
     // change the printed types of a build without the define.
     final init = current.type.init;
-    if (keepBodyHolders && init != null)
-      eachLocal(init, (variable, _) -> captureBodyHolders(variable));
+    if (keepBodyHolders && init != null) {
+      final clsRef = switch current.declaration {
+        case TClassDecl(ref): ref;
+        default: null;
+      };
+      captureBodyExpression(owner, '$owner::init', null, clsRef, init, true);
+    }
     if (keepBodyHolders)
       captureClassImportAliases(current);
   }
@@ -1108,7 +1276,9 @@ class SignatureCache {
         return;
       }
       capturing = stamp.key;
+      currentStamp = stamp;
       capture();
+      currentStamp = null;
       capturing = null;
       counts.countWorked(haxe.Timer.stamp() - started);
       if (check != null)
@@ -1117,18 +1287,87 @@ class SignatureCache {
     }
     final log: Array<SignatureFact> = [];
     final eventsBefore = limitEvents;
+    final pendingStart = pendingPostFilter.length;
     recording = log;
     capturing = stamp.key;
+    currentStamp = stamp;
     capture();
+    currentStamp = null;
     capturing = null;
     recording = null;
     counts.countWorked(haxe.Timer.stamp() - started);
-    if (limitEvents != eventsBefore)
+    if (limitEvents != eventsBefore) {
       store.forget(stamp);
-    else
+      for (i in pendingStart...pendingPostFilter.length)
+        pendingPostFilter[i].bucketLog = null;
+    } else
       store.write(stamp, declaration, members(), log);
     if (check != null)
       check.replay(stamp.key, log, false);
+  }
+
+  /**
+   * Runs inside `Context.onGenerate(..., true)` (after Haxe's `Filters.run`
+   * including `inline_constructors`, before Haxe saves class state and before
+   * DCE) to capture any local variables synthesized after `onAfterTyping`
+   * (genes-f8vc.15).
+   *
+   * Because newly synthesized locals are added to both the request's `facts`
+   * and any `KeptBuckets` bucket written in this request (and replayed into
+   * `SignatureComparison.kept` in compare mode), cold builds and warm
+   * `plain`, `measure`, `reuse`, and `compare` requests all see the exact same
+   * local facts with zero extra reads on kept warm classes.
+   */
+  public static function onGenerateTypes(): Void {
+    if (postFilterDone)
+      return;
+    postFilterDone = true;
+    final pending = pendingPostFilter;
+    pendingPostFilter = [];
+    if (pending.length == 0)
+      return;
+    final check = comparison;
+    final supplemented = new Map<String, Bool>();
+    for (item in pending) {
+      if (supplemented.exists(item.fieldKey))
+        continue;
+      supplemented.set(item.fieldKey, true);
+      final expression = if (item.field != null) {
+        genes.incremental.RequestMeasure.bodyRead(item.field);
+        item.field.expr();
+      } else if (item.classRef != null) {
+        item.classRef.get().init;
+      } else {
+        null;
+      };
+      if (expression == null)
+        continue;
+      capturingOwner = item.owner;
+      final log = fullCapture ? null : item.bucketLog;
+      recording = log;
+      capturing = item.stamp == null ? null : item.stamp.key;
+      final eventsBefore = limitEvents;
+      final logBefore = log == null ? 0 : log.length;
+      eachLocal(expression, (variable, argument) -> {
+        if (!item.seenLocalIds.exists(variable.id)) {
+          item.seenLocalIds.set(variable.id, true);
+          if (item.holdersOnly)
+            captureBodyHolders(variable);
+          else
+            captureLocal(variable, argument);
+        }
+      });
+      recording = null;
+      capturing = null;
+      if (log != null && item.stamp != null) {
+        if (limitEvents != eventsBefore)
+          buckets().forget(item.stamp);
+        else if (check != null && log.length > logBefore)
+          check.replay(item.stamp.key, log.slice(logBefore), false);
+      }
+    }
+    if (usedBuckets && !fullCapture && replayed > 0 && limitEvents > 0)
+      captureEverything();
   }
 
   /** Returns the bucket store of this pass; makes it at the first call. */
@@ -1171,11 +1410,14 @@ class SignatureCache {
     facts = new SignatureFacts();
     foreignAnonFacts = new Map();
     declarationAnswers = new Map();
+    pendingPostFilter = [];
+    inlineConstructorCache = new Map();
+    currentStamp = null;
     for (types in requestLists) {
       for (type in types)
         switch type {
           case TClassDecl(reference):
-            readClass(new AfterTypingClass(reference.get()));
+            readClass(new AfterTypingClass(reference.get(), null, type));
           default:
         }
       for (type in types)
@@ -1209,6 +1451,10 @@ class SignatureCache {
     declarationAnswers = new Map();
     recording = null;
     capturing = null;
+    currentStamp = null;
+    pendingPostFilter = [];
+    inlineConstructorCache = new Map();
+    postFilterDone = false;
     capturingOwner = '';
     keepBodyHolders = Context.defined('genes.dev_incremental');
     comparison = null;

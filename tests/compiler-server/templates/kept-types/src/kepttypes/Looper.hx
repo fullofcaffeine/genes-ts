@@ -14,22 +14,30 @@ class Phases {
 
 /**
  * No module imports this one; the after-typing gate names it on the command
- * line. Its loop goes over the field of an inline object.
+ * line. Its methods exercise Haxe's post-typing `Filters.inline_constructors`
+ * local scalarization on an inline constructor (`phases_all`), an object
+ * literal (`obj_items`), and an array literal (`lit_0` / `lit_1`).
  *
- * Haxe replaces the inline object after the after-typing callbacks: the
- * local `phases` becomes the local `phases_all` of type `Array<Phase>`, and
- * Haxe saves that changed body. A capture in a later request reads
- * `phases_all`; the capture of the first request and a build in a new
- * process do not. In `compare` this gives explained differences.
+ * `SignatureCache.onGenerateTypes` captures those post-filter locals before
+ * Haxe saves class state or runs DCE, so cold and warm builds (`plain`,
+ * `measure`, `reuse`, and `compare`) emit the exact same closed literal types
+ * byte for byte (genes-f8vc.15).
  */
 @:keep
 class Looper {
   public static function done(): Int {
     final phases = new Phases([Draft, Done]);
+    final obj = {items: [Phase.Draft, Phase.Done]};
+    final lit = [Phase.Draft, Phase.Done];
     var count = 0;
     for (phase in phases.all)
       if (phase == Done)
         count++;
+    for (phase in obj.items)
+      if (phase == Done)
+        count++;
+    if (lit[0] == Phase.Draft && lit[1] == Phase.Done)
+      count++;
     return count;
   }
 }
