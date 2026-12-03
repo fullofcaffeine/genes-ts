@@ -44,8 +44,8 @@ function useFormatter(initial: LabelFormatter): FormatterModel {
  * Replaces a nullable function value through a setter-only State.
  *
  * `Null<LabelFormatter>` has the same TypeScript inference problem as
- * `LabelFormatter`: without an explicit type argument, TypeScript selects
- * `null` for the stored type.
+ * `LabelFormatter`: without an explicit type argument, TypeScript still infers
+ * `string` from the updater member.
  */
 @:genes.reactHook
 function useOptionalFormatter(initial: Null<LabelFormatter>): Null<LabelFormatter>->

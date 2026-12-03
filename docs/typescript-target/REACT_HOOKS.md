@@ -70,8 +70,9 @@ The explicit `<LabelFormatter>` is required. `setFormatter` has React's own
 `T | ((prevState: T) => T)`. When `T` is a function type with one or more
 parameters, also when it is nullable, TypeScript can match the updater member
 and infer `string`, and strict TypeScript then rejects the call with TS2345.
-Zero-parameter function types such as `() => void` infer correctly. Genes prints the same State type that it prints on
-`useState<T>`, so TypeScript does not have to infer it. A State local that
+Zero-parameter function types such as `() => void` infer correctly. Genes
+prints the same State type that it prints on `useState<T>`, so TypeScript does
+not have to infer it. A State local that
 stays a tuple (for example, one passed to another function) keeps the call
 `replaceCallable(state[1], next)` without a type argument. That dispatcher has
 genes' own `SetStateAction` alias, from which TypeScript reads `T` when the
