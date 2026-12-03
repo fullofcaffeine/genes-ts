@@ -25,9 +25,13 @@ class Phases {
  */
 @:keep
 class Looper {
-  public static function done(): Int {
+  public static function done(idx: Int = 0): Int {
     final phases = new Phases([Draft, Done]);
     final obj = {items: [Phase.Draft, Phase.Done]};
+    final blockObj = {
+      final dummy = 1;
+      {items: [Phase.Draft, Phase.Done]};
+    };
     final lit = [Phase.Draft, Phase.Done];
     var count = 0;
     for (phase in phases.all)
@@ -36,6 +40,15 @@ class Looper {
     for (phase in obj.items)
       if (phase == Done)
         count++;
+    for (phase in blockObj.items)
+      if (phase == Done)
+        count++;
+    for (phase in ({items: [Phase.Draft, Phase.Done]}).items)
+      if (phase == Done)
+        count++;
+    final picked = ([[Phase.Draft], [Phase.Done]])[idx];
+    if (picked != null && picked.length > 0 && picked[0] == Phase.Done)
+      count++;
     if (lit[0] == Phase.Draft && lit[1] == Phase.Done)
       count++;
     return count;

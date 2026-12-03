@@ -1091,23 +1091,33 @@ const keptTypes: LaneConfig = {
 };
 
 const holderUserBody = "return 0; // holder-user-body";
-const holderUserBinds = "Holder.items.push(Phase.Done);\n"
-  + '    Holder.cache.push("cached");\n'
+const holderUserBinds = 'if (~/https?:\\/\\//.match("http://")) {\n'
+  + "      Holder.items.push(Phase.Done);\n"
+  + '      Holder.cache.push("cached");\n'
+  + "    }\n"
   + "    return Holder.keep(Phase.Draft) == Phase.Done ? 1 : 0; // holder-user-body";
+const holderUserAliasBinds = "AliasHolder.items.push(Phase.Done);\n"
+  + "    return 1; // holder-user-body";
+const holderUserQualifiedBinds = "return kepttypes.extra.NewConsumer.bind(); // holder-user-body";
 const phaseMakerBody = "return GenericOwner.plain(); // phase-maker-body";
 const phaseMakerUses = "return GenericOwner.plain()"
   + " + GenericOwner.make(Phase.Draft).length; // phase-maker-body";
+
+const looperClassHead = "class Looper {\n";
+const looperDeepHead = `${looperClassHead}  public static var deep: ${deepType} = [];\n`;
 
 /**
  * Post-typing scalarized locals (`Looper`) on the kept-types fixture
  * (genes-f8vc.15).
  *
- * Haxe replaces `new Phases(...)`, `{ items: [Draft, Done] }`, and
- * `[Draft, Done]` in `Looper.done` during `Filters.inline_constructors`,
- * after `onAfterTyping` and before `onGenerate(..., true)`.
- * `SignatureCache.onGenerateTypes` captures those post-filter locals in both
- * cold and warm builds (and stores them into the class's `KeptBuckets` bucket),
- * so cold, `plain`, `measure`, `reuse`, and `compare` all print closed
+ * Haxe replaces `new Phases(...)`, `{ items: [Draft, Done] }`, `TBlock`
+ * object initializers, bare inline object/array accesses, and `[Draft, Done]`
+ * in `Looper.done` during `Filters.inline_constructors`, after `onAfterTyping`
+ * and before `onGenerate(..., true)`. `SignatureCache.onGenerateTypes` captures
+ * those post-filter locals in both cold and warm builds (and stores them into
+ * the class's `KeptBuckets` bucket, while mirroring fresh-capture post-filter
+ * facts into `SignatureComparison.kept` even when the class hits the depth
+ * limit), so cold, `plain`, `measure`, `reuse`, and `compare` all print closed
  * `("done" | "draft")[]` / `"done" | "draft"` annotations byte for byte with
  * zero compare failures and zero explained differences.
  */
@@ -1123,11 +1133,28 @@ const explained: LaneConfig = {
       coldContains: [
         ["kepttypes/Looper.ts", 'phases_all: ("done" | "draft")[]'],
         ["kepttypes/Looper.ts", 'obj_items: ("done" | "draft")[]'],
+        ["kepttypes/Looper.ts", 'blockObj_items: ("done" | "draft")[]'],
+        ["kepttypes/Looper.ts", 'inlobj_items: ("done" | "draft")[]'],
         ["kepttypes/Looper.ts", 'lit_0: "done" | "draft"']
       ]
     },
     { id: "no edit", settled: true },
-    { id: "no edit again", settled: true }
+    { id: "no edit again", settled: true },
+    {
+      id: "deep type plus post-filter locals on the same class",
+      apply: (lane) => lane.edit("kepttypes/Looper.hx", looperClassHead,
+        looperDeepHead),
+      typesAgain: ["Looper"],
+      deepType: true
+    },
+    { id: "no edit with deep type plus post-filter locals", settled: true, deepType: true },
+    {
+      id: "deep type removed from Looper",
+      apply: (lane) => lane.edit("kepttypes/Looper.hx", looperDeepHead,
+        looperClassHead),
+      typesAgain: ["Looper"]
+    },
+    { id: "no edit after deep type removed from Looper", settled: true }
   ]
 };
 
@@ -1221,7 +1248,61 @@ const lateFacts: LaneConfig = {
     {
       id: "no edit after F1 reverse",
       settled: true
-    }
+    },
+    {
+      id: "F1 ancestor import.hx defines alias for Holder",
+      apply: (lane) => {
+        const importFile = lane.sourceFile("import.hx");
+        writeFileSync(importFile, "import kepttypes.Holder as AliasHolder;\n");
+        lane.touch(importFile);
+      }
+    },
+    { id: "no edit after ancestor import.hx", settled: true },
+    {
+      id: "F1 unedited ancestor import.hx alias binds Holder",
+      apply: (lane) => lane.edit("kepttypes/HolderUser.hx", holderUserBody,
+        holderUserAliasBinds),
+      typesAgain: ["Holder", "HolderUser"],
+      coldContains: [
+        ["kepttypes/Holder.ts", 'declare static items: ("done" | "draft")[];']
+      ]
+    },
+    { id: "no edit after alias bind", settled: true },
+    {
+      id: "F1 alias unbind and ancestor import.hx removed",
+      apply: (lane) => {
+        lane.edit("kepttypes/HolderUser.hx", holderUserAliasBinds,
+          holderUserBody);
+        lane.remove("import.hx");
+      },
+      coldContains: [
+        ["kepttypes/Holder.ts", "declare static items: any[];"]
+      ]
+    },
+    { id: "no edit after alias unbind", settled: true },
+    {
+      id: "F1 package-qualified newly added consumer binds Holder",
+      apply: (lane) => {
+        const consumerFile = lane.sourceFile("kepttypes/extra/NewConsumer.hx");
+        mkdirSync(path.dirname(consumerFile), { recursive: true });
+        writeFileSync(consumerFile,
+          "package kepttypes.extra;\n"
+          + "class NewConsumer {\n"
+          + "  public static function bind(): Int {\n"
+          + "    kepttypes.Holder.items.push(kepttypes.Phase.Done);\n"
+          + "    return 1;\n"
+          + "  }\n"
+          + "}\n");
+        lane.touch(consumerFile);
+        lane.edit("kepttypes/HolderUser.hx", holderUserBody,
+          holderUserQualifiedBinds);
+      },
+      typesAgain: ["Holder", "HolderUser", "extra.NewConsumer"],
+      coldContains: [
+        ["kepttypes/Holder.ts", 'declare static items: ("done" | "draft")[];']
+      ]
+    },
+    { id: "no edit after package-qualified consumer", settled: true }
   ]
 };
 

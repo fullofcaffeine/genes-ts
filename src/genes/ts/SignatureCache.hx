@@ -52,6 +52,7 @@ private typedef PendingPostFilterBody = {
   final owner: String;
   final fieldKey: String;
   final stamp: Null<StampedDeclaration>;
+  final fromFreshCapture: Bool;
   var bucketLog: Null<Array<SignatureFact>>;
   final field: Null<ClassField>;
   final classRef: Null<Ref<ClassType>>;
@@ -134,6 +135,14 @@ class SignatureCache {
 
   /** The stamp of the declaration currently being captured, or `null`. */
   static var currentStamp: Null<StampedDeclaration> = null;
+
+  /**
+   * True while `visit()` captures a declaration without a kept bucket
+   * (`found == null`), so `onGenerateTypes()` also mirrors newly captured
+   * post-filter facts into `SignatureComparison.kept` even if `limitEvents`
+   * caused the bucket itself to be forgotten.
+   */
+  static var currentFromFreshCapture = false;
 
   /**
    * Fields captured in `onAfterTyping` whose pre-filter AST can trigger Haxe's
@@ -810,19 +819,6 @@ class SignatureCache {
       put(LocalDeclaredType(owner, variable.id, variable.t));
   }
 
-  /** Unwraps transparent expression wrappers around a scalarizable initializer. */
-  static function unwrapInitExpr(expr: TypedExpr): TypedExpr {
-    var cur = expr;
-    while (true) {
-      switch cur.expr {
-        case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
-          cur = inner;
-        default:
-          return cur;
-      }
-    }
-  }
-
   /** Returns true when `clsRef` declares an `inline` constructor. */
   static function hasInlineConstructor(clsRef: Ref<ClassType>): Bool {
     final key = clsRef.toString();
@@ -836,55 +832,64 @@ class SignatureCache {
   }
 
   /**
-   * Returns true when scalarizing an object literal of type `type` into one
-   * local per field could produce a local carrying an enum abstract or (under
+   * Returns true when scalarizing an object literal into one local per field
+   * could produce a local carrying an enum abstract or (under
    * `-D genes.dev_incremental`) a body-holder structure or type parameter.
    */
   static function objectScalarNeedsSupplement(type: Type,
-      holdersOnly: Bool): Bool {
-    return switch followTypedefs(unlazy(type)) {
+      fields: Array<{name: String, expr: TypedExpr}>, holdersOnly: Bool): Bool {
+    switch followTypedefs(unlazy(type)) {
       case TAnonymous(ref):
-        var needed = false;
         for (field in ref.get().fields) {
           if ((!holdersOnly && sourceTypeWithEnumAbstract(field.type) != null)
             || (keepBodyHolders
               && (field.params.length > 0
-                || genes.incremental.ModuleFingerprint.holdsStructure(field.type)))) {
-            needed = true;
-            break;
-          }
+                || genes.incremental.ModuleFingerprint.holdsStructure(field.type))))
+            return true;
         }
-        needed;
-      default: (!holdersOnly
-          && sourceTypeWithEnumAbstract(type) != null) || (keepBodyHolders
-          && genes.incremental.ModuleFingerprint.holdsStructure(type));
+        return false;
+      default:
     }
+    if ((!holdersOnly && sourceTypeWithEnumAbstract(type) != null)
+      || (keepBodyHolders
+        && genes.incremental.ModuleFingerprint.holdsStructure(type)))
+      return true;
+    for (entry in fields) {
+      if ((!holdersOnly && sourceTypeWithEnumAbstract(entry.expr.t) != null)
+        || (keepBodyHolders
+          && genes.incremental.ModuleFingerprint.holdsStructure(entry.expr.t)))
+        return true;
+    }
+    return false;
   }
 
   /**
-   * Returns true when `initExpr`, assigned to a local of type `localType`, can
-   * be scalarized by Haxe 4.3.7's `Filters.inline_constructors` into new
-   * `TVar`s that `SignatureCache` needs to record.
+   * Returns true when scalarizing an array literal into one local per element
+   * could produce a local carrying an enum abstract or (under
+   * `-D genes.dev_incremental`) a body-holder structure.
    */
-  static function initNeedsPostFilter(localType: Type, initExpr: TypedExpr,
-      holdersOnly: Bool): Bool {
-    return switch unwrapInitExpr(initExpr).expr {
-      case TNew(clsRef, _, _):
-        hasInlineConstructor(clsRef);
-      case TObjectDecl(_):
-        objectScalarNeedsSupplement(localType, holdersOnly);
-      case TArrayDecl(_): (!holdersOnly
-          && sourceTypeWithEnumAbstract(localType) != null) || (keepBodyHolders
-          && genes.incremental.ModuleFingerprint.holdsStructure(localType));
-      default:
-        false;
+  static function arrayScalarNeedsSupplement(type: Type,
+      elements: Array<TypedExpr>, holdersOnly: Bool): Bool {
+    if ((!holdersOnly && sourceTypeWithEnumAbstract(type) != null)
+      || (keepBodyHolders
+        && genes.incremental.ModuleFingerprint.holdsStructure(type)))
+      return true;
+    for (elem in elements) {
+      if ((!holdersOnly && sourceTypeWithEnumAbstract(elem.t) != null)
+        || (keepBodyHolders
+          && genes.incremental.ModuleFingerprint.holdsStructure(elem.t)))
+        return true;
     }
+    return false;
   }
 
   /**
    * Captures local facts from `expression` and, when the pre-filter AST can
-   * trigger Haxe's `inline_constructors` local synthesis, queues the field or
-   * initializer for one post-filter pass in `onGenerateTypes` (genes-f8vc.15).
+   * trigger Haxe's `inline_constructors` local synthesis (through `TNew` with
+   * an inline constructor, or any `TObjectDecl`/`TArrayDecl` including inside
+   * `TBlock` initializers or bare inline object/array accesses), queues the
+   * field or initializer for one post-filter pass in `onGenerateTypes`
+   * (genes-f8vc.15).
    */
   static function captureBodyExpression(owner: String, fieldKey: String,
       field: Null<ClassField>, classRef: Null<Ref<ClassType>>,
@@ -900,20 +905,19 @@ class SignatureCache {
     }
     function walk(e: TypedExpr): Void {
       switch e.expr {
-        case TVar(variable, initExpr):
+        case TVar(variable, _):
           recordLocal(variable, false);
-          if (!needsSupplement
-            && !postFilterDone
-            && initExpr != null
-            && initNeedsPostFilter(variable.t, initExpr, holdersOnly))
-            needsSupplement = true;
-        case TBinop(OpAssign, {expr: TLocal(variable)}, rhs):
-          if (!needsSupplement && !postFilterDone
-            && initNeedsPostFilter(variable.t, rhs, holdersOnly))
-            needsSupplement = true;
         case TNew(clsRef, _, _):
           if (!needsSupplement && !postFilterDone
             && hasInlineConstructor(clsRef))
+            needsSupplement = true;
+        case TObjectDecl(fields):
+          if (!needsSupplement && !postFilterDone
+            && objectScalarNeedsSupplement(e.t, fields, holdersOnly))
+            needsSupplement = true;
+        case TArrayDecl(elements):
+          if (!needsSupplement && !postFilterDone
+            && arrayScalarNeedsSupplement(e.t, elements, holdersOnly))
             needsSupplement = true;
         case TFunction(fn):
           for (arg in fn.args)
@@ -935,6 +939,7 @@ class SignatureCache {
         owner: owner,
         fieldKey: fieldKey,
         stamp: currentStamp,
+        fromFreshCapture: currentFromFreshCapture,
         bucketLog: recording,
         field: field,
         classRef: classRef,
@@ -1277,6 +1282,7 @@ class SignatureCache {
       }
       capturing = stamp.key;
       currentStamp = stamp;
+      currentFromFreshCapture = false;
       capture();
       currentStamp = null;
       capturing = null;
@@ -1291,7 +1297,9 @@ class SignatureCache {
     recording = log;
     capturing = stamp.key;
     currentStamp = stamp;
+    currentFromFreshCapture = true;
     capture();
+    currentFromFreshCapture = false;
     currentStamp = null;
     capturing = null;
     recording = null;
@@ -1314,7 +1322,8 @@ class SignatureCache {
    *
    * Because newly synthesized locals are added to both the request's `facts`
    * and any `KeptBuckets` bucket written in this request (and replayed into
-   * `SignatureComparison.kept` in compare mode), cold builds and warm
+   * `SignatureComparison.kept` for every fresh capture in compare mode, even
+   * when `limitEvents` prevented keeping a bucket), cold builds and warm
    * `plain`, `measure`, `reuse`, and `compare` requests all see the exact same
    * local facts with zero extra reads on kept warm classes.
    */
@@ -1344,10 +1353,10 @@ class SignatureCache {
         continue;
       capturingOwner = item.owner;
       final log = fullCapture ? null : item.bucketLog;
-      recording = log;
+      final added: Array<SignatureFact> = [];
+      recording = added;
       capturing = item.stamp == null ? null : item.stamp.key;
       final eventsBefore = limitEvents;
-      final logBefore = log == null ? 0 : log.length;
       eachLocal(expression, (variable, argument) -> {
         if (!item.seenLocalIds.exists(variable.id)) {
           item.seenLocalIds.set(variable.id, true);
@@ -1362,12 +1371,20 @@ class SignatureCache {
       if (log != null && item.stamp != null) {
         if (limitEvents != eventsBefore)
           buckets().forget(item.stamp);
-        else if (check != null && log.length > logBefore)
-          check.replay(item.stamp.key, log.slice(logBefore), false);
+        else
+          for (fact in added)
+            log.push(fact);
       }
+      if (check != null
+        && item.stamp != null
+        && item.fromFreshCapture
+        && added.length > 0)
+        check.replay(item.stamp.key, added, false);
     }
-    if (usedBuckets && !fullCapture && replayed > 0 && limitEvents > 0)
+    if (usedBuckets && !fullCapture && replayed > 0 && limitEvents > 0) {
       captureEverything();
+      GenerationChangeSet.writeReport();
+    }
   }
 
   /** Returns the bucket store of this pass; makes it at the first call. */
@@ -1413,6 +1430,7 @@ class SignatureCache {
     pendingPostFilter = [];
     inlineConstructorCache = new Map();
     currentStamp = null;
+    currentFromFreshCapture = false;
     for (types in requestLists) {
       for (type in types)
         switch type {
@@ -1452,6 +1470,7 @@ class SignatureCache {
     recording = null;
     capturing = null;
     currentStamp = null;
+    currentFromFreshCapture = false;
     pendingPostFilter = [];
     inlineConstructorCache = new Map();
     postFilterDone = false;

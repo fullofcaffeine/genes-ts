@@ -74,6 +74,7 @@ private typedef ScopeState = {
 class WarmMonomorphGuard {
   static inline final MAX_SCOPES = 16;
   static inline final MAX_TYPE_DEPTH = 32;
+  static inline final MAX_NEW_FILES_SCANNED = 64;
 
   @:persistent static var scopes: Map<String, ScopeState> = new Map();
   @:persistent static var scopeOrder: Array<String> = [];
@@ -124,6 +125,7 @@ class WarmMonomorphGuard {
     final scope = scopes.get(scopeKey);
     if (scope == null || !hasEntries(scope.owners))
       return;
+    touchScope(scopeKey);
 
     pruneMissingOwners(scope);
     if (!hasEntries(scope.owners)) {
@@ -219,6 +221,8 @@ class WarmMonomorphGuard {
         lastArgsKey: activeArgsKey
       };
       putScope(scopeKey, scope);
+    } else {
+      touchScope(scopeKey);
     }
 
     final newlyAddedOwners: Array<OpenMonomorphOwner> = [];
@@ -270,16 +274,30 @@ class WarmMonomorphGuard {
         }
       }
     }
+    final projectRoots = projectClassPathRoots();
+    final trackedImportHx: Array<String> = [];
+    final visitedImportDirs = new Map<String, Bool>();
     for (dir in trackedDirs.keys()) {
-      final importHx = PathUtil.normalize(Path.join([dir, 'import.hx']));
-      if (!nextTracked.exists(importHx) && FileSystem.exists(importHx)
-        && !FileSystem.isDirectory(importHx)) {
-        final snap = statFile(importHx);
-        if (snap.exists) {
+      var cur = stripTrailingSlash(dir);
+      while (cur.length > 0 && isUnderAnyRoot(cur, projectRoots)) {
+        if (visitedImportDirs.exists(cur))
+          break;
+        visitedImportDirs.set(cur, true);
+        final importHx = PathUtil.normalize(Path.join([cur, 'import.hx']));
+        if (!nextTracked.exists(importHx)) {
+          final snap = statFile(importHx);
           nextTracked.set(importHx, snap);
-          if (!prevTracked.exists(importHx))
-            addedFiles.push(importHx);
+          if (snap.exists) {
+            trackedImportHx.push(importHx);
+            final prev = prevTracked.get(importHx);
+            if (prev == null || !prev.exists)
+              addedFiles.push(importHx);
+          }
         }
+        final parent = stripTrailingSlash(Path.directory(cur));
+        if (parent == cur)
+          break;
+        cur = parent;
       }
     }
 
@@ -294,16 +312,6 @@ class WarmMonomorphGuard {
       return text;
     }
 
-    for (owner in newlyAddedOwners) {
-      for (file in nextTracked.keys()) {
-        if (file == owner.file)
-          continue;
-        final text = readSanitized(file);
-        if (text != null && mentionsAnySymbol(text, owner.symbols))
-          owner.consumers.set(file, true);
-      }
-    }
-
     final filesToRefresh = new Map<String, Bool>();
     for (file in requestChangedFiles)
       filesToRefresh.set(file, true);
@@ -313,14 +321,40 @@ class WarmMonomorphGuard {
       if (!nextTracked.exists(file))
         filesToRefresh.set(file, true);
 
-    if (hasEntries(filesToRefresh)) {
-      for (owner in scope.owners) {
-        if (newlyAddedOwners.indexOf(owner) >= 0)
+    // Harvest any `import ... as/in Alias` names from ancestor `import.hx`
+    // files BEFORE scanning consumers so unedited `import.hx` aliases still
+    // match consumer edits (and existing consumers using those aliases).
+    final fullRescanOwners = new Map<String, Bool>();
+    for (owner in newlyAddedOwners)
+      fullRescanOwners.set(owner.file, true);
+    for (owner in scope.owners) {
+      final isNewOwner = fullRescanOwners.exists(owner.file);
+      for (importFile in trackedImportHx) {
+        if (!isNewOwner && !filesToRefresh.exists(importFile))
           continue;
+        final text = readSanitized(importFile);
+        if (text != null && addImportAliasesForOwner(text, owner.symbols))
+          fullRescanOwners.set(owner.file, true);
+      }
+    }
+
+    for (owner in scope.owners) {
+      if (fullRescanOwners.exists(owner.file)) {
+        for (file => snap in nextTracked) {
+          if (!snap.exists || file == owner.file)
+            continue;
+          final text = readSanitized(file);
+          if (text != null && mentionsAnySymbol(text, owner.symbols))
+            owner.consumers.set(file, true);
+          else
+            owner.consumers.remove(file);
+        }
+      } else if (hasEntries(filesToRefresh)) {
         for (file in filesToRefresh.keys()) {
           if (file == owner.file)
             continue;
-          if (!nextTracked.exists(file)) {
+          final snap = nextTracked.get(file);
+          if (snap == null || !snap.exists) {
             owner.consumers.remove(file);
             continue;
           }
@@ -351,7 +385,10 @@ class WarmMonomorphGuard {
     final changedSet = new Map<String, Bool>();
     var hasImportHxChange = false;
     final inspectedTexts: Array<String> = [];
-    final visitedNewImports = new Map<String, Bool>();
+    final pendingToScan: Array<{file: String, text: String}> = [];
+    final visitedNew = new Map<String, Bool>();
+    final projectRoots = projectClassPathRoots();
+    var newScannedCount = 0;
 
     for (file in changedFiles) {
       changedSet.set(file, true);
@@ -360,11 +397,36 @@ class WarmMonomorphGuard {
       final text = readSanitizedSource(file);
       if (text != null) {
         inspectedTexts.push(text);
-        collectUntrackedImportedTexts(text, scope.trackedFiles,
-          visitedNewImports, inspectedTexts);
-        collectUntrackedSiblingTexts(file, text, scope.trackedFiles,
-          visitedNewImports, inspectedTexts);
+        pendingToScan.push({file: file, text: text});
       }
+    }
+
+    function enqueueUntracked(abs: String): Void {
+      if (newScannedCount >= MAX_NEW_FILES_SCANNED)
+        return;
+      final trackedSnap = scope.trackedFiles.get(abs);
+      if (trackedSnap != null && trackedSnap.exists)
+        return;
+      if (visitedNew.exists(abs) || isTransparentFile(abs))
+        return;
+      if (!FileSystem.exists(abs) || FileSystem.isDirectory(abs))
+        return;
+      visitedNew.set(abs, true);
+      newScannedCount++;
+      final text = readSanitizedSource(abs);
+      if (text != null) {
+        inspectedTexts.push(text);
+        pendingToScan.push({file: abs, text: text});
+      }
+    }
+
+    var scanIndex = 0;
+    while (scanIndex < pendingToScan.length
+      && newScannedCount < MAX_NEW_FILES_SCANNED) {
+      final item = pendingToScan[scanIndex++];
+      collectUntrackedImportedFiles(item.text, projectRoots, enqueueUntracked);
+      collectUntrackedQualifiedFiles(item.text, enqueueUntracked);
+      collectUntrackedSiblingFiles(item.file, item.text, enqueueUntracked);
     }
 
     for (owner in scope.owners) {
@@ -395,9 +457,27 @@ class WarmMonomorphGuard {
     return result;
   }
 
-  static function collectUntrackedImportedTexts(sourceText: String,
-      trackedFiles: Map<String, FileStatSnapshot>, visited: Map<String, Bool>,
-      out: Array<String>): Void {
+  static function collectUntrackedImportedFiles(sourceText: String,
+      projectRoots: Array<String>, enqueue: String->Void): Void {
+    final wildcardPattern = ~/\bimport\s+([a-zA-Z_][a-zA-Z0-9_.]*)\.\*/;
+    var wildRest = sourceText;
+    while (wildcardPattern.match(wildRest)) {
+      final pkgText = wildcardPattern.matched(1);
+      wildRest = wildcardPattern.matchedRight();
+      final relDir = pkgText.split('.').join('/');
+      for (root in projectRoots) {
+        final dir = PathUtil.normalize(Path.join([root, relDir]));
+        if (!FileSystem.exists(dir) || !FileSystem.isDirectory(dir))
+          continue;
+        final entries = try FileSystem.readDirectory(dir)
+        catch (_:haxe.Exception) continue;
+        for (entry in entries) {
+          if (StringTools.endsWith(entry, '.hx'))
+            enqueue(PathUtil.normalize(Path.join([dir, entry])));
+        }
+      }
+    }
+
     final importPattern = ~/\b(?:import|using)\s+([a-zA-Z_][a-zA-Z0-9_.]*)/;
     var rest = sourceText;
     while (importPattern.match(rest)) {
@@ -409,22 +489,29 @@ class WarmMonomorphGuard {
       final rel = moduleParts.join('/') + '.hx';
       final resolved = try Context.resolvePath(rel) catch (_:haxe.Exception)
         null;
-      if (resolved == null)
-        continue;
-      final abs = normalizeFile(resolved);
-      if (trackedFiles.exists(abs) || visited.exists(abs)
-        || isTransparentFile(abs))
-        continue;
-      visited.set(abs, true);
-      final text = readSanitizedSource(abs);
-      if (text != null)
-        out.push(text);
+      if (resolved != null)
+        enqueue(normalizeFile(resolved));
     }
   }
 
-  static function collectUntrackedSiblingTexts(changedFile: String,
-      changedText: String, trackedFiles: Map<String, FileStatSnapshot>,
-      visited: Map<String, Bool>, out: Array<String>): Void {
+  static function collectUntrackedQualifiedFiles(sourceText: String,
+      enqueue: String->Void): Void {
+    final qualifiedPattern = ~/\b([a-z_][a-zA-Z0-9_]*(?:\.[a-z_][a-zA-Z0-9_]*)*)\.([A-Z][a-zA-Z0-9_]*)\b/;
+    var rest = sourceText;
+    while (qualifiedPattern.match(rest)) {
+      final pkg = qualifiedPattern.matched(1);
+      final typeName = qualifiedPattern.matched(2);
+      rest = qualifiedPattern.matchedRight();
+      final rel = pkg.split('.').join('/') + '/' + typeName + '.hx';
+      final resolved = try Context.resolvePath(rel) catch (_:haxe.Exception)
+        null;
+      if (resolved != null)
+        enqueue(normalizeFile(resolved));
+    }
+  }
+
+  static function collectUntrackedSiblingFiles(changedFile: String,
+      changedText: String, enqueue: String->Void): Void {
     final dir = Path.directory(changedFile);
     if (!FileSystem.exists(dir) || !FileSystem.isDirectory(dir))
       return;
@@ -436,15 +523,60 @@ class WarmMonomorphGuard {
       final baseName = entry.substr(0, entry.length - 3);
       if (!containsIdentifier(changedText, baseName))
         continue;
-      final abs = PathUtil.normalize(Path.join([dir, entry]));
-      if (trackedFiles.exists(abs) || visited.exists(abs)
-        || isTransparentFile(abs))
-        continue;
-      visited.set(abs, true);
-      final text = readSanitizedSource(abs);
-      if (text != null)
-        out.push(text);
+      enqueue(PathUtil.normalize(Path.join([dir, entry])));
     }
+  }
+
+  static function addImportAliasesForOwner(importSource: String,
+      symbols: Array<String>): Bool {
+    final aliasPattern = ~/\bimport\s+([a-zA-Z_][a-zA-Z0-9_.]*)\s+(?:as|in)\s+([a-zA-Z_][a-zA-Z0-9_]*)\b/;
+    var rest = importSource;
+    var added = false;
+    while (aliasPattern.match(rest)) {
+      final target = aliasPattern.matched(1);
+      final alias = aliasPattern.matched(2);
+      rest = aliasPattern.matchedRight();
+      if (mentionsAnySymbol(target, symbols) && symbols.indexOf(alias) < 0) {
+        symbols.push(alias);
+        added = true;
+      }
+    }
+    return added;
+  }
+
+  static function projectClassPathRoots(): Array<String> {
+    final roots: Array<String> = [];
+    final seen = new Map<String, Bool>();
+    for (cp in Context.getClassPath()) {
+      if (cp == null || cp.length == 0)
+        continue;
+      final abs = stripTrailingSlash(normalizeFile(cp));
+      if (abs.length == 0 || seen.exists(abs))
+        continue;
+      seen.set(abs, true);
+      if (DceStdUses.isStdFile(abs + '/_probe.hx'))
+        continue;
+      final gRoot = genesRoot();
+      if (gRoot != null
+        && (abs == gRoot || StringTools.startsWith(abs, gRoot + '/')))
+        continue;
+      roots.push(abs);
+    }
+    return roots;
+  }
+
+  static function isUnderAnyRoot(dir: String, roots: Array<String>): Bool {
+    for (root in roots)
+      if (dir == root || StringTools.startsWith(dir, root + '/'))
+        return true;
+    return false;
+  }
+
+  static function stripTrailingSlash(path: String): String {
+    var end = path.length;
+    while (end > 1 && StringTools.fastCodeAt(path, end - 1) == '/'.code)
+      end--;
+    return end == path.length ? path : path.substr(0, end);
   }
 
   static function modulePathParts(pathText: String): Array<String> {
@@ -598,7 +730,21 @@ class WarmMonomorphGuard {
     while (i < len) {
       final c = StringTools.fastCodeAt(raw, i);
       final next = i + 1 < len ? StringTools.fastCodeAt(raw, i + 1) : 0;
-      if (c == '/'.code && next == '/'.code) {
+      if (c == '~'.code && next == '/'.code) {
+        buf.add('~/');
+        i += 2;
+        while (i < len) {
+          final rc = StringTools.fastCodeAt(raw, i);
+          buf.addChar(rc);
+          i++;
+          if (rc == '\\'.code && i < len) {
+            buf.addChar(StringTools.fastCodeAt(raw, i));
+            i++;
+          } else if (rc == '/'.code) {
+            break;
+          }
+        }
+      } else if (c == '/'.code && next == '/'.code) {
         i += 2;
         while (i < len && StringTools.fastCodeAt(raw, i) != '\n'.code)
           i++;
@@ -755,14 +901,17 @@ class WarmMonomorphGuard {
       scope.owners.remove(file);
   }
 
+  static function touchScope(key: String): Void {
+    scopeOrder.remove(key);
+    scopeOrder.push(key);
+  }
+
   static function putScope(key: String, state: ScopeState): Void {
-    if (!scopes.exists(key)) {
-      scopeOrder.push(key);
-      while (scopeOrder.length > MAX_SCOPES) {
-        final oldest = scopeOrder.shift();
-        if (oldest != null)
-          scopes.remove(oldest);
-      }
+    touchScope(key);
+    while (scopeOrder.length > MAX_SCOPES) {
+      final oldest = scopeOrder.shift();
+      if (oldest != null && oldest != key)
+        scopes.remove(oldest);
     }
     scopes.set(key, state);
   }
