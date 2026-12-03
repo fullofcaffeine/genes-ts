@@ -34,6 +34,15 @@ class Constrained {
     return item;
   }
 
+  /**
+   * Kept method whose type parameter is the sole reference to
+   * `ConstraintTarget` (`genes-f8vc.20`).
+   */
+  @:keep
+  public static function measureConstraint<T: ConstraintTarget>(item: T): Int {
+    return item.area();
+  }
+
   public static function value(): String {
     final box = new ConstrainedBox({c: 2});
     final def: ConstrainedDef<{d: Int}> = {item: {d: 3}};

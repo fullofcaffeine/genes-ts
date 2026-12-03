@@ -220,6 +220,11 @@ class DependencyPlanBuilder {
     }
     #end
 
+    var collectingDefinedFeatures = false;
+    var activeDefinedFeatures: Array<String> = [];
+    final definedFeatures: Array<String> = [];
+    final mainDefinedFeatures: Array<String> = [];
+
     function addJsRequireFromExpr(expression: TypedExpr): Void {
       if (expression == null)
         return;
@@ -235,6 +240,10 @@ class DependencyPlanBuilder {
             addImport(RuntimeValue, dependency,
               fieldOrigin(owner.get(), field.name),
               'runtime.expression-js-require', field.pos);
+        case TCall({expr: TIdent('__define_feature__')},
+          [{expr: TConst(TString(feature))}, _])
+          if (collectingDefinedFeatures):
+          activeDefinedFeatures.push(feature);
         default:
       }
       genes.incremental.RequestMeasure.plannerNode();
@@ -500,6 +509,8 @@ class DependencyPlanBuilder {
       return true;
     }
 
+    var visitedKeptClasses = 0;
+    var hasUnwalkedOverloads = false;
     for (member in module.members) {
       switch member {
         case MClass(cl, _, fields):
@@ -527,17 +538,34 @@ class DependencyPlanBuilder {
           #if (haxe_ver >= 4.2)
           addModuleFieldRequires(cl, fields);
           #end
-          for (field in fields)
+          final isKept = WarmFeatureGuard.isKeptClass(cl);
+          if (isKept)
+            visitedKeptClasses++;
+          collectingDefinedFeatures = isKept;
+          activeDefinedFeatures = definedFeatures;
+          for (field in fields) {
+            if (isKept && field.overloads.length > 0)
+              hasUnwalkedOverloads = true;
             addFromExpr(field.expr, CompilerInternal.isField(field.meta));
+          }
           addFromExpr(cl.init, true);
+          collectingDefinedFeatures = false;
         case MMain(expression):
           onlyRegisterFreeDirectModuleBindings = false;
+          collectingDefinedFeatures = true;
+          activeDefinedFeatures = mainDefinedFeatures;
           addFromExpr(expression);
+          collectingDefinedFeatures = false;
         case MEnum(_, _):
           onlyRegisterFreeDirectModuleBindings = false;
         case MType(_, _):
       }
     }
+    if (visitedKeptClasses > 0 || definedFeatures.length > 0)
+      WarmFeatureGuard.recordFromPlan(module.module, visitedKeptClasses,
+        definedFeatures, !hasUnwalkedOverloads);
+    if (mainDefinedFeatures.length > 0)
+      WarmFeatureGuard.recordKnownFeatures(mainDefinedFeatures);
     if (module.module != 'genes.Register'
       && (module.hasFeature('js.Lib.global')
         || !onlyRegisterFreeDirectModuleBindings || !hasDirectModuleBindingOwner))

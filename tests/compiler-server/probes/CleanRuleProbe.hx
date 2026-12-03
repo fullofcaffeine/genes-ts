@@ -221,14 +221,18 @@ class CleanRuleProbe {
    * The metadata names that the fingerprint leaves out
    * (`ModuleFingerprint.EXCLUDED_META`) must not be read by any Genes source
    * outside `genes.incremental`, except by the readers that the reason
-   * names. Today only `:genes.generate` has one: `Generator.needsGen`, on the
-   * classic path, which incremental generation never serves.
+   * names: `Generator.needsGen` (classic profile), `WarmFeatureGuard`
+   * (`:genes.generate` as a cache-validity stamp and `:used` only to clear
+   * Haxe 4.3.7's stale `KTypeParameter` DCE marks before DCE runs).
    *
    * Why: a left-out name that an emitter reads would let a module's output
    * change without a fingerprint change (review of #244, round 2, N1).
    */
   static function checkExcludedMetadata(): Void {
-    final allowed = [':genes.generate' => ['Generator.hx']];
+    final allowed = [
+      ':genes.generate' => ['Generator.hx', 'WarmFeatureGuard.hx'],
+      ':used' => ['WarmFeatureGuard.hx']
+    ];
     final generator = Context.resolvePath('genes/Generator.hx');
     final root = haxe.io.Path.directory(sys.FileSystem.absolutePath(generator));
     for (name => reason in genes.incremental.ModuleFingerprint.EXCLUDED_META) {

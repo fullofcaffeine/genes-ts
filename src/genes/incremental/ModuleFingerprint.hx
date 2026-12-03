@@ -151,10 +151,12 @@ class ModuleFingerprint {
    * incremental owner reads one of them, except the readers that the
    * reason names.
    */
-  public static final EXCLUDED_META: Map<String, String> = [
-    ':genes.generate' => 'the request number of `Generator.use()` ' +
-    '(`onGenerate`); read only by `Generator.needsGen`, which the classic ' +
-    'profile uses and the TypeScript profile does not',
+  public static final EXCLUDED_META: Map<String,
+    String> = [':genes.generate' => 'the request number of `Generator.use()` '
+    + '(`onGenerate`); read only by `Generator.needsGen`, which the classic '
+    + 'profile uses and the TypeScript profile does not, and by '
+    + '`WarmFeatureGuard.moduleStampKey` as a cache-validity key for '
+    + '`__define_feature__` scans (never alters emitted output)',
     GenerationChangeSet.EPOCH_META => 'the declaration stamp of ' +
       '`GenerationChangeSet`; the epochs compare it already',
     GenerationChangeSet.SAME_OBJECT_META =>
@@ -162,7 +164,8 @@ class ModuleFingerprint {
       'adds and removes within one call',
     ':used' =>
     'a mark of dead-code elimination; it changes when other modules ' +
-    'change, and no Genes source reads it',
+    'change, and only `WarmFeatureGuard.onGenerateTypes` removes stale ' +
+    'marks on `KTypeParameter` classes before DCE (no emitter or planner reads it)',
     ':directlyUsed' =>
     'a mark of dead-code elimination; it changes when other ' +
     'modules change, and no Genes source reads it',
