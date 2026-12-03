@@ -1054,7 +1054,7 @@ async function assertSourcePropsServerIsolation(
   const safeTree = await compilePair(compiler, server, safe, timeoutMs);
   for (const mode of ["cold", "warm"] as const) {
     assertContains(moduleFile(mode, safe),
-      'const sourceProps = {"data-server-profile": "source"}');
+      'const sourceProps = {"data-server-profile": "source" as const}');
     assertContains(moduleFile(mode, safe),
       '<section data-server-profile={sourceProps["data-server-profile"]}>server-jsx</section>');
   }
