@@ -65,6 +65,7 @@ class Main {
       BodyInit.value(),
       BodyInitGeneric.value(),
       AliasUser.run(),
+      StickyFeature.keep(new StickyFeature.StickyFeatureBase("s")),
       Extras.value() /*FRESH_USE*/
     ];
     trace(parts.join(","));

@@ -2236,6 +2236,49 @@ const edits: ReadonlyArray<Edit> = [
     settled: true,
     walk: "on-path"
   },
+  // Warm server sticky-feature leaks (genes-f8vc.20). Adding a typed cast
+  // lazily types `js.Boot.__cast` -> `__resolveNativeClass`, adding
+  // `js.Lib.global` to `js.Boot`'s cached `m_added_features`; removing the
+  // cast drops those fields while `js.Boot` stays loaded for `Std.string`.
+  // The second pair triggers the same leak on user module `inc.StickyFeature`
+  // while `inc.Leaf2` adds and removes the only call to `rareGlobal()`.
+  {
+    id: "WARM_FEATURE typed cast added; js.Boot defines js.Lib.global",
+    apply: () => edit("inc/StickyFeature.hx",
+      "/*STICKY_CAST*/ (raw : StickyFeatureBase) /*STICKY_CAST_END*/",
+      "/*STICKY_CAST*/ cast(raw, StickyFeatureBase) /*STICKY_CAST_END*/")
+  },
+  {
+    id: "WARM_FEATURE typed cast removed; js.Boot stays loaded without sticky js.Lib.global",
+    apply: () => edit("inc/StickyFeature.hx",
+      "/*STICKY_CAST*/ cast(raw, StickyFeatureBase) /*STICKY_CAST_END*/",
+      "/*STICKY_CAST*/ (raw : StickyFeatureBase) /*STICKY_CAST_END*/")
+  },
+  {
+    id: "WARM_FEATURE no edit after typed cast removed",
+    apply: () => {},
+    results: ["incremental"],
+    settled: true,
+    walk: "on-path"
+  },
+  {
+    id: "WARM_FEATURE caller adds use of user module method defining js.Lib.global",
+    apply: () => edit("inc/Leaf2.hx", "/*LEAF2_USE*/",
+      "+ inc.StickyFeature.rareGlobal() + inc.StickyFeature.customFeature() /*LEAF2_USE*/")
+  },
+  {
+    id: "WARM_FEATURE caller removes use while user module stays loaded",
+    apply: () => edit("inc/Leaf2.hx",
+      "+ inc.StickyFeature.rareGlobal() + inc.StickyFeature.customFeature() /*LEAF2_USE*/",
+      "/*LEAF2_USE*/")
+  },
+  {
+    id: "WARM_FEATURE no edit after user module sticky feature cleared",
+    apply: () => {},
+    results: ["incremental"],
+    settled: true,
+    walk: "on-path"
+  },
   {
     id: "no edit at the end",
     apply: () => {},

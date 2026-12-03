@@ -106,6 +106,7 @@ class Generator {
   static inline final OUTPUT_DESCRIPTOR_HEADER = 'genes.output-descriptor-v1';
 
   @:persistent static var generation = 0;
+  static var warmServerRequest = false;
   static var configuredOutputFile: Null<String>;
   static var compilerSentinelFile: Null<String>;
   static var configuredOutputOverridePresent = false;
@@ -165,7 +166,9 @@ class Generator {
     try {
       removeCompilerSentinel();
       generateTransactional(api, outputFile, output, outputTransaction);
+      WarmFeatureGuard.endRequest();
     } catch (error:haxe.Exception) {
+      WarmFeatureGuard.endRequest();
       IncrementalShadow.failed(error.message);
       try {
         outputTransaction.abort();
@@ -247,6 +250,9 @@ class Generator {
     final endInventoryTypesTimer = planTimer('genes.plan.inventory.types');
     #end
     final toGenerate = given != null ? given.toGenerate : typesPerModule(api.types);
+    if (!rerun)
+      api = WarmFeatureGuard.beginRequest(api, toGenerate, warmServerRequest,
+        false);
     #if genes.compile_stage_profile
     endInventoryTypesTimer();
     final endInventoryExportsTimer = planTimer('genes.plan.inventory.exports');
@@ -1134,32 +1140,34 @@ class Generator {
     // The roots of dead-code elimination must not reach any printer.
     ModuleRequest.removeRoots();
     endRootsTimer();
-    // The program of this request is only a part of the full program: answer
-    // feature questions as a full build would (`featureAnswer`). Every other
-    // function is Haxe's own.
-    final api: JSGenApi = {
-      outputFile: haxeApi.outputFile,
-      types: haxeApi.types,
-      main: haxeApi.main,
-      generateStatement: haxeApi.generateStatement,
-      generateValue: haxeApi.generateValue,
-      setTypeAccessor: haxeApi.setTypeAccessor,
-      isKeyword: haxeApi.isKeyword,
-      addFeature: haxeApi.addFeature,
-      hasFeature: feature -> ModuleRequest.featureAnswer(feature,
-        haxeApi.hasFeature(feature)),
-      quoteString: haxeApi.quoteString,
-      buildMetaData: haxeApi.buildMetaData,
-      setCurrentClass: haxeApi.setCurrentClass
-    };
     final endInventoryTimer = timer('genes.plan.inventory');
     TypeUtil.startGenerationNames();
     ModuleDirectivePlan.validate();
     // The member lists of this request are compared with the stored ones,
     // which name the declarations of the generator's list
     // (`IncrementalShadow.listed`).
-    IncrementalShadow.listPreview(api.types);
-    final toGenerate = typesPerModule(api.types);
+    IncrementalShadow.listPreview(haxeApi.types);
+    final toGenerate = typesPerModule(haxeApi.types);
+    final guardedApi = WarmFeatureGuard.beginRequest(haxeApi, toGenerate,
+      warmServerRequest, true);
+    // The program of this request is only a part of the full program: answer
+    // feature questions as a full build would (`featureAnswer`), after
+    // filtering any sticky `__define_feature__` flag left on cached modules.
+    final api: JSGenApi = {
+      outputFile: guardedApi.outputFile,
+      types: guardedApi.types,
+      main: guardedApi.main,
+      generateStatement: guardedApi.generateStatement,
+      generateValue: guardedApi.generateValue,
+      setTypeAccessor: guardedApi.setTypeAccessor,
+      isKeyword: guardedApi.isKeyword,
+      addFeature: guardedApi.addFeature,
+      hasFeature: feature -> ModuleRequest.featureAnswer(feature,
+        guardedApi.hasFeature(feature)),
+      quoteString: guardedApi.quoteString,
+      buildMetaData: guardedApi.buildMetaData,
+      setCurrentClass: guardedApi.setCurrentClass
+    };
     final extension = Path.extension(outputFile);
     final outputDir = Path.directory(outputFile);
     Genes.outExtension = extension.length > 0 ? '.$extension' : extension;
@@ -1746,6 +1754,8 @@ class Generator {
         // after-typing callback; before-save callbacks run in order of
         // registration, so this one runs before the other Genes ones.
         final requested = genes.incremental.IncrementalRequest.requestedDescriptor();
+        warmServerRequest = generation > 0;
+        WarmFeatureGuard.beginInit();
         RequestMeasure.begin(requested != null
           && requested.requestMeasure == true);
         if (RequestMeasure.active) {
@@ -1779,6 +1789,7 @@ class Generator {
       final typeScriptProfile = Context.defined('genes.ts');
       Context.onGenerate(types -> {
         generation++;
+        WarmFeatureGuard.onGenerateTypes(types);
         // A module request (G3) runs only on the TypeScript profile, which
         // never reads the stamp; skip the loop over every declaration.
         if (ModuleRequest.skipsGenerationStamps())
