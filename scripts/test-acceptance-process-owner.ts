@@ -109,6 +109,26 @@ for (const invalid of ["", "\n", "0\n", "1\n", "-2\n", "12", "12x\n", "900719925
 }
 strictEqual(parsePidMarker("12345\n"), 12345);
 
+strictEqual(
+  acceptanceProcessOwnerTestOnly.lastMeaningfulOutputLine(
+    Buffer.from("acceptance:start gate\n\nacceptance:timed-out gate\n")
+  ),
+  null
+);
+strictEqual(
+  acceptanceProcessOwnerTestOnly.lastMeaningfulOutputLine(
+    Buffer.from(
+      "acceptance:start gate\nstep 1\n[genes acceptance output truncated: 42 bytes omitted]\n  waiting\tfor   server  \nacceptance:timed-out gate\n"
+    )
+  ),
+  "waiting for server"
+);
+const longLine = "x".repeat(250);
+const truncatedLine = acceptanceProcessOwnerTestOnly.lastMeaningfulOutputLine(
+  Buffer.from(`${longLine}\n`)
+);
+ok(truncatedLine !== null && truncatedLine.length === 200 && truncatedLine.endsWith("..."));
+
 async function isRunning(
   pid: number,
   timeoutMs = processStartupTimeoutMs
@@ -560,7 +580,7 @@ try {
       command: process.execPath,
       args: [probe, "healthy"]
     }),
-    /timed out before pre-start-timeout started/u
+    /timed out before pre-start-timeout started \(aggregate budget 1ms exhausted; 0 prior gate\(s\) took 0ms\)/u
   );
   const preStartState = stateAt(preStartTimeoutRoot);
   strictEqual(preStartState.activeGate, "pre-start-timeout");
@@ -652,7 +672,7 @@ try {
       command: process.execPath,
       args: [probe, "grandchild"]
     }),
-    /Acceptance timed out in hung-tree/u
+    /Acceptance timed out in hung-tree after \d+ms \(aggregate budget 15000ms exhausted; 0 prior gate\(s\) took 0ms; last output: probe:grandchild:\d+\)/u
   );
   const timeoutLog = readFileSync(path.join(timeoutRoot, "hung-tree.log"), "utf8");
   const timedPid = /probe:grandchild:(\d+)/u.exec(timeoutLog);
@@ -1469,6 +1489,30 @@ try {
       }
     }
   }
+
+  const multiGateTimeoutRoot = path.join(reportRoot, "multi-gate-timeout");
+  const multiGateTimeout = new AcceptanceProcessOwner({
+    cwd: repoRoot,
+    reportRoot: multiGateTimeoutRoot,
+    timeoutMs: 15_000,
+    terminationGraceMs: 100,
+    stdout: new ImmediateSink(),
+    stderr: new ImmediateSink(),
+    limits: { statePublicationMs: processStartupTimeoutMs }
+  });
+  await multiGateTimeout.run({
+    id: "prior-healthy",
+    command: process.execPath,
+    args: [probe, "healthy"]
+  });
+  await rejects(
+    multiGateTimeout.run({
+      id: "second-hung",
+      command: process.execPath,
+      args: [probe, "grandchild"]
+    }),
+    /Acceptance timed out in second-hung after \d+ms \(aggregate budget 15000ms exhausted; 1 prior gate\(s\) took \d+ms; last output: probe:grandchild:\d+\)/u
+  );
 
   const healthyRoot = path.join(reportRoot, "healthy");
   const healthy = new AcceptanceProcessOwner({
