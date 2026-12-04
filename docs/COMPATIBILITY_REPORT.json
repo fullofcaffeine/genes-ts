@@ -149,6 +149,7 @@
         "hxx-tsx",
         "hxx-carrier-immutability",
         "hxx-event-variance",
+        "display-protocol",
         "react-hooks",
         "react-flight",
         "source-maps",

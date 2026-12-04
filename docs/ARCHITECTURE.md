@@ -1231,6 +1231,7 @@ layer when a change affects more than one contract.
 | React 19 Flight value algebra, native identities, and host-proven extension policy | `tests/react-flight/` | `yarn test:react-flight` |
 | Local HXX carrier ownership | `tests/hxx-carrier-immutability/` | `yarn test:hxx-carrier-immutability` |
 | React event callback variance | `tests/hxx-event-variance/` | `yarn test:hxx-event-variance` |
+| Editor requests (hover, definition, completion) in markup and on declared names | `tests/display-protocol/` | `yarn test:display-protocol` |
 | Enum payload reads after Haxe erases a proven match | `tests/enum-payload-narrowing/` | `yarn test:enum-payload-narrowing` |
 | Exported-surface rejection | `tests/typing-policy/`, `tests/publicsurface/` | `yarn test:types:exports` |
 | Classic `.d.ts` consumer behavior | `tests/classic-dts/` | `yarn test:classic:dts` |

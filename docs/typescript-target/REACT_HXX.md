@@ -134,6 +134,56 @@ class MyView {
 Haxe inline markup has XML constraints, so prefer `jsx("...")` templates when you
 need fragment roots (`<>...</>`) or tags that aren’t valid XML names.
 
+## Editor support
+
+An editor such as VS Code with the Haxe extension asks the Haxe compiler about
+one cursor position at a time: hover, go-to-definition, find references, and
+completion (the Haxe display protocol). Inside markup, these requests answer
+for the Haxe code that you wrote, as they do outside markup:
+
+| Cursor | Request | Answer |
+| --- | --- | --- |
+| `<Ba\|dge label={greeting} />` | hover, definition | the `Badge` function and its declaration |
+| `label={gree\|ting}`, `{gree\|ting}` | hover, definition | the local `greeting: String` |
+| `{props.la\|bel}`, `{props.\|}` | completion | the fields of the props type |
+| `<\|Badge`, `<Bad\|` (unfinished), `{\|}` | completion | locals, fields, and types in scope |
+| `onClick={event -> event.\|}` | completion, hover | the contextual `MouseEvent<ButtonElement>` |
+| `{items.map(item -> <li>{it\|em}</li>)}` | hover, definition | the callback parameter `item` |
+
+Go-to-definition answers with the range of the declared name, as it does in
+plain Haxe, in every module that Genes' build macros process and in both
+output profiles: parameters (of methods, local functions, `@:async`
+functions, and markup callbacks, with or without a default value), local
+variables (also a local variable used as a tag, such as `final Card = Badge;
+<Card />`), catch variables, and methods. Before this support, a hover or
+definition request inside markup failed with `jsx() expects a string
+literal`, completion listed every compiler metadata name, an unfinished tag
+name failed as an unknown identifier, definition on a parameter or a catch
+variable answered `[null]`, and definition on a local variable or on some
+methods selected the whole declaration.
+
+How it works: before Haxe types a function for an editor request, it marks
+the innermost expression under the cursor. For markup, that expression is the
+markup string itself, because Haxe cannot see inside it. When the cursor is in
+the markup, the `jsx()` macro moves the marker to the authored expression under
+the cursor, using Haxe's own marking rules
+(`genes.react.internal.HxxDisplay`). Haxe keeps the position of each
+declared name in a field that a rebuilt macro object loses, so Genes' build
+macros now keep the objects they change, or copy them with those positions
+(`genes.util.NamePositions`), and the inline-markup rewrite changes only the
+markup nodes. A normal build creates no marker, and its generated
+JavaScript and TypeScript are unchanged.
+
+Not answered yet: prop names (`label` in `<Badge label={x} />`), intrinsic tag
+names such as `div`, and signature help inside markup. With the cursor between
+the dot and an existing field name (`{props.|label}`), Haxe's own parser for
+macro strings reports `Unexpected label`; completion after a newly typed dot
+(`{props.|}`) works.
+
+`yarn test:display-protocol` asks the compiler each of these questions in a
+cold process and compares the exact answers: item kinds, names, types, and
+source ranges.
+
 ## Output capability table
 
 | Profile | Authoring input | Current lowering contract |

@@ -3,7 +3,7 @@ package genes.react;
 #if macro
 import haxe.macro.Context;
 import haxe.macro.Expr;
-import haxe.macro.ExprTools;
+import genes.react.internal.HxxDisplay;
 import genes.react.internal.JsxContext;
 import genes.react.internal.JsxContext.JsxContextProp;
 #end
@@ -35,17 +35,23 @@ class JSX {
    * deterministic. The result is a typed call tree using
    * `genes.react.internal.Jsx` marker protocol; `JsxPlan` validates and lowers
    * it to typed TSX/createElement, type-erased JSX, or classic runtime calls.
+   *
+   * In an editor request (hover, definition, references) with the cursor in
+   * the markup, Haxe has already wrapped the literal in `EDisplay` before this
+   * macro runs, because the literal is the innermost expression it can see.
+   * The macro accepts that wrapper and lets `HxxDisplay` move the marker to
+   * the authored expression under the cursor.
    */
   public static macro function jsx(template: Expr): Expr {
     final pos = template.pos;
     final source = switch template.expr {
-      case EConst(CString(s, _)):
+      case EConst(CString(s, _)) | EDisplay({expr: EConst(CString(s, _))}, _):
         s;
       default:
         Context.error('jsx() expects a string literal', pos);
     };
 
-    final parser = new Parser(source, pos);
+    final parser = new Parser(source, pos, HxxDisplay.forTemplate(pos));
     final nodes = parser.parseTopLevel();
     if (nodes.length == 0)
       Context.error('jsx() expects at least one root node', pos);
@@ -99,11 +105,19 @@ private class Parser {
   final pos: Position;
   final file: String;
   final contentStart: Int;
+
+  /**
+   * The editor-request helper when this compilation asks about a cursor
+   * inside this template; `null` in every normal build.
+   */
+  final display: Null<HxxDisplay>;
+
   var i: Int = 0;
 
-  public function new(input: String, pos: Position) {
+  public function new(input: String, pos: Position, display: Null<HxxDisplay>) {
     this.input = input;
     this.pos = pos;
+    this.display = display;
     final info = Context.getPosInfos(pos);
     file = info.file;
     contentStart = info.max
@@ -140,7 +154,7 @@ private class Parser {
   function elementToExpr(el: JsxElement, hxxNestedChild: Bool): Expr {
     final intrinsic = isIntrinsicTag(el.tag);
     final tagExpr: Expr = if (intrinsic) withPosition(macro $v{el.tag},
-      el.tagPos) else Context.parseInlineString(el.tag, el.tagPos);
+      el.tagPos) else markDisplay(Context.parseInlineString(el.tag, el.tagPos));
 
     final contextProps: Array<JsxContextProp> = [];
     final originalValues: Map<Int, Expr> = [];
@@ -157,8 +171,15 @@ private class Parser {
         case Spread(_):
       }
     }
-    final contextual = JsxContext.contextualize(el.tag, tagExpr, intrinsic,
-      contextProps);
+    // An editor request about a component tag needs only the tag's own type.
+    // Contextual typing would type the tag here, inside the macro, and an
+    // unfinished name such as `<Bad|` would fail as an unknown identifier
+    // before Haxe could answer the completion. Normal builds always
+    // contextualize, so they keep reporting that error.
+    final cursorInTag = display != null && !intrinsic
+      && display.encloses(el.tagPos);
+    final contextual: Map<Int, Expr> = if (cursorInTag) [] else
+      JsxContext.contextualize(el.tag, tagExpr, intrinsic, contextProps);
 
     var props: Expr = macro {__genesJsxPropsEnd: true};
     for (offset in 0...el.attrs.length) {
@@ -417,35 +438,45 @@ private class Parser {
       Context.error('Spread attribute missing expression',
         sourcePosition(content.start, content.end));
     final expressionOffset = content.raw.indexOf(exprStr);
-    return rewriteMarkupExpr(Context.parseInlineString(exprStr,
+    return authoredExpr(exprStr,
       sourcePosition(content.start + expressionOffset,
-        content.start + expressionOffset + exprStr.length)));
+        content.start + expressionOffset + exprStr.length));
   }
 
   function parseBraceExpr(): Expr {
     final content = readBraceContent();
     final exprStr = StringTools.trim(content.raw);
-    if (exprStr.length == 0)
-      Context.error('Empty `{}` expression in jsx()',
-        sourcePosition(content.start, content.end));
+    if (exprStr.length == 0) {
+      final emptyPosition = sourcePosition(content.start, content.end);
+      final active = display;
+      final placeholder = active == null ? null : active.emptySection(emptyPosition);
+      if (placeholder != null)
+        return placeholder;
+      Context.error('Empty `{}` expression in jsx()', emptyPosition);
+    }
     final expressionOffset = content.raw.indexOf(exprStr);
-    return rewriteMarkupExpr(Context.parseInlineString(exprStr,
+    return authoredExpr(exprStr,
       sourcePosition(content.start + expressionOffset,
-        content.start + expressionOffset + exprStr.length)));
+        content.start + expressionOffset + exprStr.length));
   }
 
-  static function rewriteMarkupExpr(expr: Expr): Expr {
-    if (expr == null)
-      return expr;
-    return switch expr.expr {
-      case EMeta(meta, inner)
-        if (meta != null && (meta.name == ':markup' || meta.name == 'markup')):
-        final call = macro genes.react.JSX.jsx($inner);
-        call.pos = expr.pos;
-        call;
-      default:
-        ExprTools.map(expr, rewriteMarkupExpr);
-    }
+  /**
+   * Parses one `{expr}` section as Haxe at its authored source range.
+   *
+   * An editor marker is placed before nested `@:markup` becomes a `jsx()`
+   * call, so that only parser output is searched for the cursor: the
+   * positions of a generated call do not describe authored source.
+   */
+  function authoredExpr(source: String, position: Position): Expr {
+    final expr = markDisplay(Context.parseInlineString(source, position));
+    InlineMarkup.rewriteMarkupInPlace(expr);
+    return expr;
+  }
+
+  /** Marks the expression under an editor cursor; see `HxxDisplay`. */
+  function markDisplay(expr: Expr): Expr {
+    final active = display;
+    return active == null ? expr : active.mark(expr);
   }
 
   function readText(): String {
@@ -605,17 +636,32 @@ private class Parser {
     return expression;
   }
 
-  /** Creates the forgeable hint that starts conservative root analysis. */
+  /**
+   * Creates the forgeable hint that starts conservative root analysis.
+   *
+   * In an editor request, Haxe treats a cursor inside a metadata entry's
+   * position as a question about that metadata
+   * (`DisplayEmitter.check_display_metadata`): completion anywhere in the
+   * element listed every metadata name, and hover described
+   * `@:privateAccess`. The entry is generated, not authored, so editor
+   * requests give it Haxe's empty position, which contains no cursor. Normal
+   * builds keep the element span unchanged.
+   */
   static function hxxProof(position: Position): Expr {
     final candidate = macro genes.react.internal.HxxRootCandidate.issue;
     candidate.pos = position;
+    final metadataPosition = Context.defined('display') ? Context.makePosition({
+      file: '?',
+      min: -1,
+      max: -1
+    }) : position;
     return switch candidate.expr {
       case EField(owner, field):
         {
           expr: EMeta({
             name: ':privateAccess',
             params: [],
-            pos: position
+            pos: metadataPosition
           }, {expr: EField(owner, field), pos: position}),
           pos: position
         };
