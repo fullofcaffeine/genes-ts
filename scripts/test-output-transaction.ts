@@ -822,6 +822,10 @@ async function assertSourceEditSameRootInvalidation(): Promise<void> {
   rmSync(suiteRoot, { recursive: true, force: true });
   mkdirSync(suiteRoot, { recursive: true });
   const timeoutMs = 120_000;
+  // Anchor scripted edits in the past so every fixture file stays <= Date.now()
+  // while advancing by two whole seconds per edit (Haxe 4.3.7 checks file
+  // mtimes at one-second granularity on plain warm servers).
+  const editBaseSeconds = Math.floor(Date.now() / 1000) - 3600;
   let editStep = 0;
 
   const writeSourceWithFreshMtime = (
@@ -833,10 +837,7 @@ async function assertSourceEditSameRootInvalidation(): Promise<void> {
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, content, "utf8");
     editStep += 1;
-    // Haxe 4.3.7 checks file mtimes at one-second granularity; advance by two
-    // whole seconds per scripted edit so warm servers always observe the edit
-    // deterministically across filesystems.
-    const nextSeconds = Math.floor(Date.now() / 1000) + editStep * 2;
+    const nextSeconds = editBaseSeconds + editStep * 2;
     utimesSync(file, nextSeconds, nextSeconds);
   };
 
@@ -903,6 +904,15 @@ async function assertSourceEditSameRootInvalidation(): Promise<void> {
     );
   };
 
+  const writeV3OptionalParamHelper = (srcRoot: string): void => {
+    writeSourceWithFreshMtime(
+      srcRoot,
+      "inval/Helper.hx",
+      "package inval;\nclass Helper {\n  public static function project(a: String, b: Int, tag: String, suffix: String = 'v3'): String {\n"
+        + "    return a + ':' + b + ':' + tag + ':' + suffix;\n  }\n}\n"
+    );
+  };
+
   const baseProgramArgs = (
     srcRoot: string,
     outDir: string,
@@ -953,8 +963,14 @@ async function assertSourceEditSameRootInvalidation(): Promise<void> {
     const mainText = readFileSync(path.join(outDir, `inval/Main.${ext}`), "utf8");
     const itemText = readFileSync(path.join(outDir, `inval/Item.${ext}`), "utf8");
     ok(helperText.includes("tag"), `${label}: Helper.${ext} missing 3rd parameter 'tag'\n${helperText}`);
-    ok(mainText.includes('"g"') || mainText.includes("'g'"),
-      `${label}: Main.${ext} missing updated 3-arg call / Gamma branch\n${mainText}`);
+    ok(
+      /Helper\.project\([^;]*,\s*["']g["']\)/.test(mainText),
+      `${label}: Main.${ext} missing updated 3-arg Helper.project call\n${mainText}`
+    );
+    ok(
+      mainText.includes("Item.Gamma"),
+      `${label}: Main.${ext} missing Item.Gamma construction\n${mainText}`
+    );
     ok(itemText.includes("Gamma"), `${label}: Item.${ext} missing Gamma constructor\n${itemText}`);
   };
 
@@ -1012,11 +1028,19 @@ async function assertSourceEditSameRootInvalidation(): Promise<void> {
       strictEqual(v1.code, 0, `${label} v1 failed\n${v1.stdout}\n${v1.stderr}`);
       const ext = testCase.profileId === "ts" ? "ts" : "js";
       const stableFile = path.join(sameOut, `inval/Stable.${ext}`);
+      const stableDtsFile = testCase.profileId === "classic"
+        ? path.join(sameOut, "inval/Stable.d.ts")
+        : null;
       const mainFile = path.join(sameOut, `inval/Main.${ext}`);
       const v1MainBytes = readFileSync(mainFile, "utf8");
       const pinnedTime = new Date(Date.now() - 120_000);
       utimesSync(stableFile, pinnedTime, pinnedTime);
       const stableMtimeBefore = statSync(stableFile).mtimeMs;
+      let stableDtsMtimeBefore: number | null = null;
+      if (stableDtsFile !== null) {
+        utimesSync(stableDtsFile, pinnedTime, pinnedTime);
+        stableDtsMtimeBefore = statSync(stableDtsFile).mtimeMs;
+      }
       const v1Tree = captureTree(sameOut);
 
       // 2. Add closed enum branch Gamma without updating switch -> must fail
@@ -1066,6 +1090,40 @@ async function assertSourceEditSameRootInvalidation(): Promise<void> {
         stableMtimeBefore,
         `${label}: unchanged sibling file was rewritten under -D genes.unchanged_no_rewrite`
       );
+      if (stableDtsFile !== null && stableDtsMtimeBefore !== null) {
+        strictEqual(
+          statSync(stableDtsFile).mtimeMs,
+          stableDtsMtimeBefore,
+          `${label}: unchanged sibling Stable.d.ts was rewritten under -D genes.unchanged_no_rewrite`
+        );
+      }
+      if (testCase.mode === "warm-reuse") {
+        const reportPath = `${descriptor}.report.json`;
+        ok(existsSync(reportPath), `${label}: missing Stage 3 generation report ${reportPath}`);
+        const v2Report = JSON.parse(readFileSync(reportPath, "utf8")) as {
+          readonly result: string;
+          readonly modules: ReadonlyArray<{ readonly module: string; readonly state: string }>;
+        };
+        const stateOf = (moduleName: string): string | undefined =>
+          v2Report.modules.find((entry) => entry.module === moduleName)?.state;
+        strictEqual(
+          v2Report.result,
+          "incremental",
+          `${label}: expected Stage 3 incremental result on v2-fixed`
+        );
+        for (const editedModule of ["inval.Item", "inval.Helper", "inval.Main"]) {
+          strictEqual(
+            stateOf(editedModule),
+            "dirty",
+            `${label}: expected ${editedModule} to be rebuilt (dirty) on v2-fixed, got ${stateOf(editedModule)}`
+          );
+        }
+        strictEqual(
+          stateOf("inval.Stable"),
+          "replayed",
+          `${label}: expected untouched inval.Stable to replay on v2-fixed, got ${stateOf("inval.Stable")}`
+        );
+      }
 
       // 4. Clean build comparison: same-root output must be byte-equivalent.
       const clean = await runBoundedProcess(
@@ -1081,15 +1139,63 @@ async function assertSourceEditSameRootInvalidation(): Promise<void> {
         `${label}: same-root rebuild differs from clean build`
       );
 
+      // 4b. Backwards-compatible callee signature edit (adding an optional
+      //     default parameter to Helper.project without touching Main.hx) must
+      //     update Helper and match a clean build on the same output root.
+      writeV3OptionalParamHelper(srcRoot);
+      const v3 = await compileStep(sameOut, "v3-optional-param-helper");
+      strictEqual(v3.code, 0, `${label} v3-optional-param-helper failed\n${v3.stdout}\n${v3.stderr}`);
+      const cleanOutV3 = path.join(caseRoot, "out-clean-v3");
+      const cleanV3 = await runBoundedProcess(
+        compiler.binary,
+        baseProgramArgs(srcRoot, cleanOutV3, testCase.profileId),
+        { cwd: repoRoot, timeoutMs, label: `${label} v3-clean` }
+      );
+      strictEqual(cleanV3.code, 0, `${label} v3-clean failed\n${cleanV3.stdout}\n${cleanV3.stderr}`);
+      const cleanV3Tree = captureTree(cleanOutV3);
+      deepStrictEqual(
+        captureTree(sameOut),
+        cleanV3Tree,
+        `${label}: transitive optional-param edit diverged from clean build`
+      );
+      ok(
+        readFileSync(path.join(sameOut, `inval/Helper.${ext}`), "utf8").includes("v3"),
+        `${label}: Helper.${ext} missing v3 optional parameter default`
+      );
+      if (testCase.mode === "warm-reuse") {
+        const reportPath = `${descriptor}.report.json`;
+        const v3Report = JSON.parse(readFileSync(reportPath, "utf8")) as {
+          readonly result: string;
+          readonly modules: ReadonlyArray<{ readonly module: string; readonly state: string }>;
+        };
+        const stateOf = (moduleName: string): string | undefined =>
+          v3Report.modules.find((entry) => entry.module === moduleName)?.state;
+        strictEqual(
+          stateOf("inval.Helper"),
+          "dirty",
+          `${label}: expected inval.Helper to be rebuilt (dirty) on v3 edit`
+        );
+        strictEqual(
+          stateOf("inval.Main"),
+          "dirty",
+          `${label}: expected dependent inval.Main to be rebuilt (dirty) when Helper signature changed`
+        );
+        strictEqual(
+          stateOf("inval.Stable"),
+          "replayed",
+          `${label}: expected untouched inval.Stable to replay on v3 edit`
+        );
+      }
+
       // 5. Externally revert Main on disk to stale v1 bytes while keeping the
-      //    manifest and warm cache intact; recompiling must restore current v2
+      //    manifest and warm cache intact; recompiling must restore current v3
       //    bytes rather than trusting the existing manifest or cached files.
       writeFileSync(mainFile, v1MainBytes, "utf8");
-      const restored = await compileStep(sameOut, "v2-after-stale-disk-overwrite");
+      const restored = await compileStep(sameOut, "v3-after-stale-disk-overwrite");
       strictEqual(
         restored.code,
         0,
-        `${label} v2-after-stale-disk-overwrite failed\n${restored.stdout}\n${restored.stderr}`
+        `${label} v3-after-stale-disk-overwrite failed\n${restored.stdout}\n${restored.stderr}`
       );
       if (testCase.mode === "warm-reuse") {
         const reportPath = `${descriptor}.report.json`;
@@ -1110,16 +1216,16 @@ async function assertSourceEditSameRootInvalidation(): Promise<void> {
       }
       deepStrictEqual(
         captureTree(sameOut),
-        cleanTree,
+        cleanV3Tree,
         `${label}: stale on-disk bytes survived rebuild when ownership manifest remained`
       );
 
       // 6. Second unchanged rebuild preserves bytes and unchanged-file mtime.
-      const repeated = await compileStep(sameOut, "v2-repeat");
-      strictEqual(repeated.code, 0, `${label} v2-repeat failed\n${repeated.stdout}\n${repeated.stderr}`);
+      const repeated = await compileStep(sameOut, "v3-repeat");
+      strictEqual(repeated.code, 0, `${label} v3-repeat failed\n${repeated.stdout}\n${repeated.stderr}`);
       deepStrictEqual(
         captureTree(sameOut),
-        cleanTree,
+        cleanV3Tree,
         `${label}: repeated unchanged rebuild diverged`
       );
       strictEqual(
@@ -1127,9 +1233,17 @@ async function assertSourceEditSameRootInvalidation(): Promise<void> {
         stableMtimeBefore,
         `${label}: repeated unchanged rebuild rewrote unchanged sibling file`
       );
+      if (stableDtsFile !== null && stableDtsMtimeBefore !== null) {
+        strictEqual(
+          statSync(stableDtsFile).mtimeMs,
+          stableDtsMtimeBefore,
+          `${label}: repeated unchanged rebuild rewrote unchanged sibling Stable.d.ts`
+        );
+      }
     }
   } finally {
     await server.stop();
+    rmSync(suiteRoot, { recursive: true, force: true });
   }
 }
 
