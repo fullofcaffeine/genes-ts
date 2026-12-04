@@ -857,13 +857,19 @@ class TsModuleEmitter extends JsModuleEmitter {
       currentExplicitTypeArguments = null;
     }
     final stateInitialization = reactStateInitializationPlan == null ? null : reactStateInitializationPlan.forCall(callExpression);
-    final explicitTypeArguments = stateInitialization == null ? declarationTypeArguments : [
-      {
-        type: stateInitialization.valueType,
-        tsType: SignatureCache.enumAbstractLiteralUnionTsType(stateInitialization.valueType,
-          true)
-      }
-    ];
+    // A callable replacement through a projected React dispatcher names the
+    // State type explicitly. TypeScript cannot infer it reliably from React's
+    // own `SetStateAction<T>` when `T` is a function type; see
+    // `ReactStateProjectionPlan.callableReplacementType`.
+    final callableReplacementType = stateInitialization != null
+      || reactStateProjectionPlan == null ? null : reactStateProjectionPlan.callableReplacementType(callExpression);
+    final explicitTypeArguments = if (stateInitialization != null) {
+      [stateValueTypeArgument(stateInitialization.valueType)];
+    } else if (callableReplacementType != null) {
+      [stateValueTypeArgument(callableReplacementType)];
+    } else {
+      declarationTypeArguments;
+    }
     final enumDecision = boundaryPlan == null ? null : boundaryPlan.enumCall(e);
     if (enumDecision != null) {
       // A Haxe enum constructor is a generic function in emitted TS. TypeScript
@@ -1063,6 +1069,20 @@ class TsModuleEmitter extends JsModuleEmitter {
     } else {
       super.emitCall(e, params, inValue, callExpression);
     }
+  }
+
+  /**
+   * One React State value type as an explicit TypeScript type argument.
+   *
+   * `useState<T>(...)` and a projected `replaceCallable<T>(...)` print the
+   * same spelling, including a closed enum-abstract literal union that Haxe
+   * would otherwise erase to its underlying type.
+   */
+  static function stateValueTypeArgument(valueType: Type): ExplicitTypeArgument {
+    return {
+      type: valueType,
+      tsType: SignatureCache.enumAbstractLiteralUnionTsType(valueType, true)
+    };
   }
 
   /** Emits one typed callee plus an optional explicit TS instantiation. */
