@@ -73,6 +73,7 @@ class WarmMacroDefinerGuard {
   static inline final MAX_TYPE_DEPTH = 32;
   static inline final ENV_SCOPES_KEY = 'GENES_INTERNAL_WARM_MACRO_DEFINER_SCOPES';
   static inline final MAX_ENV_BYTES = 32768;
+  static inline final SEEN_SYNTHETIC_META = ':genes.warm_macro_seen';
 
   @:persistent static var scopes: Map<String, MacroDefinerScope> = new Map();
   @:persistent static var scopeOrder: Array<String> = [];
@@ -181,8 +182,8 @@ class WarmMacroDefinerGuard {
     var foundTypingOrphan = false;
     for (mod in scope.pendingInitOrphans) {
       final definedDuringInit = try {
-        Context.getModule(mod);
-        true;
+        final modTypes = Context.getModule(mod);
+        modTypes.length > 0 && !moduleTypesHaveSeenStamp(modTypes);
       } catch (_:haxe.Exception) {
         false;
       };
@@ -331,10 +332,7 @@ class WarmMacroDefinerGuard {
       if (referencedByMacroCaller)
         continue;
 
-      final posInRequestFiles = info.posFile != null
-        && requestFiles.exists(info.posFile);
-      if (!hasInitMacroArg || posInRequestFiles
-        || requestConfirmedTypingOrphans.exists(info.module)) {
+      if (!hasInitMacroArg || requestConfirmedTypingOrphans.exists(info.module)) {
         confirmedOrphans.push(info);
       } else {
         pendingInitOrphans.push(info);
@@ -349,6 +347,10 @@ class WarmMacroDefinerGuard {
       definersMap.set(file, true);
     if (!hasEntries(definersMap)) {
       for (orphan in confirmedOrphans) {
+        if (orphan.posFile != null && requestFiles.exists(orphan.posFile))
+          definersMap.set(orphan.posFile, true);
+      }
+      for (orphan in pendingInitOrphans) {
         if (orphan.posFile != null && requestFiles.exists(orphan.posFile))
           definersMap.set(orphan.posFile, true);
       }
@@ -374,6 +376,10 @@ class WarmMacroDefinerGuard {
     if (pendingInitOrphans.length > 0) {
       final pendingMods = [for (info in pendingInitOrphans) info.module];
       pendingMods.sort(Reflect.compare);
+      final pendingSet = new Map<String, Bool>();
+      for (mod in pendingMods)
+        pendingSet.set(mod, true);
+      stampSyntheticModules(types, pendingSet);
       discoveredPendingInitOrphans = pendingMods;
       discoveredPendingDefiners = candidateDefiners;
     }
@@ -1046,12 +1052,54 @@ class WarmMacroDefinerGuard {
       final arg = args[i];
       if (arg == '--macro' && i + 1 < args.length) {
         final expr = StringTools.trim(args[i + 1]);
-        if (!StringTools.startsWith(expr, 'genes.'))
+        if (!isBuiltinOrGenesInitMacro(expr))
           return true;
         i += 2;
         continue;
       }
       i++;
+    }
+    return false;
+  }
+
+  static function isBuiltinOrGenesInitMacro(expr: String): Bool {
+    return StringTools.startsWith(expr, 'genes.')
+      || StringTools.startsWith(expr, 'haxe.macro.Compiler.nullSafety(')
+      || StringTools.startsWith(expr, 'nullSafety(')
+      || StringTools.startsWith(expr, 'addMetadata(')
+      || StringTools.startsWith(expr, 'haxe.macro.Compiler.addMetadata(')
+      || StringTools.startsWith(expr, 'include(')
+      || StringTools.startsWith(expr, 'haxe.macro.Compiler.include(')
+      || StringTools.startsWith(expr, 'exclude(')
+      || StringTools.startsWith(expr, 'haxe.macro.Compiler.exclude(')
+      || StringTools.startsWith(expr, 'keep(')
+      || StringTools.startsWith(expr, 'haxe.macro.Compiler.keep(')
+      || StringTools.startsWith(expr, 'allowPackage(')
+      || StringTools.startsWith(expr, 'haxe.macro.Compiler.allowPackage(');
+  }
+
+  static function stampSyntheticModules(types: Array<ModuleType>,
+      targets: Map<String, Bool>): Void {
+    for (mt in types) {
+      final base = moduleBaseType(mt);
+      if (base == null || !targets.exists(base.module))
+        continue;
+      if (!base.meta.has(SEEN_SYNTHETIC_META))
+        base.meta.add(SEEN_SYNTHETIC_META, [], base.pos);
+    }
+  }
+
+  static function moduleTypesHaveSeenStamp(types: Array<Type>): Bool {
+    for (type in types) {
+      final base: Null<BaseType> = switch type {
+        case TInst(ref, _): ref.get();
+        case TEnum(ref, _): ref.get();
+        case TType(ref, _): ref.get();
+        case TAbstract(ref, _): ref.get();
+        default: null;
+      };
+      if (base != null && base.meta.has(SEEN_SYNTHETIC_META))
+        return true;
     }
     return false;
   }

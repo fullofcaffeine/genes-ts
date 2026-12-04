@@ -2057,7 +2057,18 @@ async function assertWarmMacroDefinerParity(
       + "      pack: ['mr'], name: 'VirtualCustomPos', pos: customPos, kind: TDClass(),\n"
       + "      fields: [{ name: 'tag', access: [APublic, AStatic], kind: FFun({ args: [], ret: macro :String, expr: macro return 'init' }), pos: customPos }]\n"
       + "    });\n"
+      + "    final mainPos = Context.makePosition({ file: Context.resolvePath('mr/Main.hx'), min: 0, max: 1 });\n"
+      + "    Context.defineType({\n"
+      + "      pack: ['mr'], name: 'VirtualMainAnchor', pos: mainPos, kind: TDClass(),\n"
+      + "      fields: [{ name: 'id', access: [APublic, AStatic], kind: FFun({ args: [], ret: macro :Int, expr: macro return 7 }), pos: mainPos }]\n"
+      + "    });\n"
       + "  }\n}\n#end\n");
+    writeSource(workspace, "mr/NopMacro.hx",
+      "package mr;\nclass NopMacro {\n  public static macro function nop() {\n"
+      + "    return macro 'nop';\n  }\n}\n");
+    writeSource(workspace, "mr/Unrel.hx",
+      "package mr;\nclass Unrel {\n  public static function text(): String {\n"
+      + "    return NopMacro.nop();\n  }\n}\n");
     writeSource(workspace, "mr/Button.hx",
       "package mr;\nclass Button {\n  public static function label(): String {\n"
       + "    return 'Save';\n  }\n}\n");
@@ -2067,7 +2078,9 @@ async function assertWarmMacroDefinerParity(
     writeSource(workspace, "mr/Main.hx",
       "package mr;\nclass Main {\n  static function main() {\n"
       + "    trace(mr.Button.label());\n    trace(mr.Untouched.label());\n"
-      + "    trace(mr.VirtualSide.value());\n    trace(mr.VirtualCustomPos.tag());\n  }\n}\n");
+      + "    trace(mr.Unrel.text());\n"
+      + "    trace(mr.VirtualSide.value());\n    trace(mr.VirtualCustomPos.tag());\n"
+      + "    trace(mr.VirtualMainAnchor.id());\n  }\n}\n");
 
     const outCold = path.join(root, "out/cold/tree");
     const outReuse = path.join(root, "out/reuse/tree");
@@ -2095,7 +2108,8 @@ async function assertWarmMacroDefinerParity(
       ok(noEdit.code === 0, `macro-definer init-macro noEdit failed\n${resultText(noEdit)}`);
       const noEditReport = reportFor(descriptor);
       ok(!noEditReport.typedAgainModules.includes("mr.Untouched")
-        && !noEditReport.typedAgainModules.includes("mr.Button"),
+        && !noEditReport.typedAgainModules.includes("mr.Button")
+        && !noEditReport.typedAgainModules.includes("mr.Unrel"),
         `macro-definer init-macro: expected non-dependent modules cached on no-edit, got ${JSON.stringify(noEditReport.typedAgainModules)}`);
 
       editSource(workspace, "mr/Button.hx", "return 'Save';", "return 'Store';");
@@ -2122,10 +2136,12 @@ async function assertWarmMacroDefinerParity(
       ok(!editReport.typedAgainModules.includes("mr.Untouched"),
         `macro-definer init-macro: Untouched should stay cached after Button edit, got ${JSON.stringify(editReport.typedAgainModules)}`);
 
-      // Unreferenced init-macro synthetic: even Main stays cached on a no-edit warm rebuild.
+      // Unreferenced init-macro synthetic (including one anchored on mr/Main.hx alongside mr.Unrel):
+      // Main, Unrel, Button, and Untouched all stay cached on a no-edit warm rebuild.
       writeSource(workspace, "mr/Main.hx",
         "package mr;\nclass Main {\n  static function main() {\n"
-        + "    trace(mr.Button.label());\n    trace(mr.Untouched.label());\n  }\n}\n");
+        + "    trace(mr.Button.label());\n    trace(mr.Untouched.label());\n"
+        + "    trace(mr.Unrel.text());\n  }\n}\n");
       requestCount += 1;
       const unrefFirst = await server.compile(
         [...initArgs, "-js", path.join(outReuse, "index.ts"), "-D", `genes.dev_incremental=${descriptor}`],
@@ -2146,6 +2162,7 @@ async function assertWarmMacroDefinerParity(
       const unrefReport = reportFor(descriptor);
       ok(!unrefReport.typedAgainModules.includes("mr.Untouched")
         && !unrefReport.typedAgainModules.includes("mr.Button")
+        && !unrefReport.typedAgainModules.includes("mr.Unrel")
         && !unrefReport.typedAgainModules.includes("mr.Main"),
         `macro-definer init-macro unreferenced: expected all project modules cached, got ${JSON.stringify(unrefReport.typedAgainModules)}`);
     } finally {
