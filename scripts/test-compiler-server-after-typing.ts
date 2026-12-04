@@ -1881,7 +1881,279 @@ async function assertWarmMacroDefinerParity(
     }
   }
 
-  return "warm macro definer guard: probe7 (plain+reuse+--no-output), wildcard import, and genes.ts.Imports holder zero-invalidation checks passed";
+  // 4. Regex literal containing quotes above a macro call (`~/"/`), alongside an unrelated macro caller.
+  {
+    const root = path.join(baseDir, "regex-literal");
+    const workspace = path.join(root, "workspace");
+    writeSource(workspace, "mr/Main.hx",
+      "package mr;\nclass Main {\n  static function main() {\n"
+      + "    trace(mr.Button.label());\n    trace(mr.Unrel.text());\n"
+      + "    trace(mr.reach.RegexDef.text());\n  }\n}\n");
+    writeSource(workspace, "mr/Button.hx",
+      "package mr;\nclass Button {\n  public static function label(): String {\n"
+      + "    return 'Save';\n  }\n}\n");
+    writeSource(workspace, "mr/NopMacro.hx",
+      "package mr;\nclass NopMacro {\n  public static macro function nop() {\n"
+      + "    return macro 'nop';\n  }\n}\n");
+    writeSource(workspace, "mr/Unrel.hx",
+      "package mr;\nclass Unrel {\n  public static function text(): String {\n"
+      + "    return NopMacro.nop();\n  }\n}\n");
+    writeSource(workspace, "mr/reach/Owner.hx",
+      "package mr.reach;\nclass Owner {\n  public static function text(): String {\n"
+      + "    return 'owner';\n  }\n}\n");
+    writeSource(workspace, "mr/reach/Hidden.hx",
+      "package mr.reach;\nclass Hidden {\n  public function new() {}\n}\n");
+    writeSource(workspace, "mr/reach/Gen.hx", genHx);
+    writeSource(workspace, "mr/reach/RegexDef.hx",
+      "package mr.reach;\nclass RegexDef {\n"
+      + "  static final QUOTE_RE = ~/\"/;\n"
+      + "  static final ESC_RE = ~/foo\\/\"bar/ig;\n"
+      + "  public static function text(): String {\n"
+      + "    final ok = QUOTE_RE.match('\"') && ESC_RE.match('foo/\"bar');\n"
+      + "    return (ok ? 're ' : 'no ') + Gen.companion('on');\n"
+      + "  }\n}\n");
+
+    const outCold = path.join(root, "out/cold/tree");
+    const outWarm = path.join(root, "out/warm/tree");
+    const descriptor = makeDescriptor(root, "reuse", "macro-definer-regex");
+    const server = await OwnedHaxeCompilerServer.start(repoRoot, compiler);
+    try {
+      requestCount += 1;
+      const first = await server.compile(
+        [...commonArgs(workspace, "mr.Main"), "-js", path.join(outWarm, "index.ts"),
+          "-D", `genes.dev_incremental=${descriptor}`],
+        "macro-definer regex first",
+        timeoutMs,
+        workspace
+      );
+      ok(first.code === 0, `macro-definer regex first failed\n${resultText(first)}`);
+
+      editSource(workspace, "mr/Button.hx", "return 'Save';", "return 'Store';");
+      coldCount += 1;
+      const cold = await runBoundedProcess(
+        compiler.binary,
+        [...commonArgs(workspace, "mr.Main"), "-js", path.join(outCold, "index.ts")],
+        { cwd: workspace, timeoutMs, label: "macro-definer regex cold" }
+      );
+      ok(cold.code === 0, `macro-definer regex cold failed\n${resultText(cold)}`);
+      const coldTree = hashTree(outCold);
+      ok(coldTree.some((entry) => entry.path === "mr/reach/Hidden.ts"),
+        "macro-definer regex cold missing mr/reach/Hidden.ts");
+
+      rmSync(`${descriptor}.after-typing.json`, { force: true });
+      requestCount += 1;
+      const warm = await server.compile(
+        [...commonArgs(workspace, "mr.Main"), "-js", path.join(outWarm, "index.ts"),
+          "-D", `genes.dev_incremental=${descriptor}`],
+        "macro-definer regex warm",
+        timeoutMs,
+        workspace
+      );
+      ok(warm.code === 0, `macro-definer regex warm failed\n${resultText(warm)}`);
+      deepStrictEqual(hashTree(outWarm), coldTree,
+        "macro-definer regex: warm tree differs from cold after Button edit");
+    } finally {
+      await server.stop();
+    }
+  }
+
+  // 5. Cross-define / cross-entrypoint server sharing must not erase another target's scope.
+  {
+    const root = path.join(baseDir, "cross-define");
+    const workspace = path.join(root, "workspace");
+    writeSource(workspace, "mr/Main.hx",
+      "package mr;\nclass Main {\n  static function main() {\n"
+      + "    trace(mr.Button.label());\n    trace(mr.reach.CondDefiner.text());\n  }\n}\n");
+    writeSource(workspace, "mr/MainB.hx",
+      "package mr;\nclass MainB {\n  static function main() {\n"
+      + "    trace(mr.Button.label());\n  }\n}\n");
+    writeSource(workspace, "mr/Button.hx",
+      "package mr;\nclass Button {\n  public static function label(): String {\n"
+      + "    return 'Save';\n  }\n}\n");
+    writeSource(workspace, "mr/reach/Owner.hx",
+      "package mr.reach;\nclass Owner {\n  public static function text(): String {\n"
+      + "    return 'owner';\n  }\n}\n");
+    writeSource(workspace, "mr/reach/Hidden.hx",
+      "package mr.reach;\nclass Hidden {\n  public function new() {}\n}\n");
+    writeSource(workspace, "mr/reach/Gen.hx", genHx);
+    writeSource(workspace, "mr/reach/CondDefiner.hx",
+      "package mr.reach;\nclass CondDefiner {\n  public static function text(): String {\n"
+      + "    #if variant_a\n    return 'a ' + Gen.companion('on');\n"
+      + "    #else\n    return 'b';\n    #end\n  }\n}\n");
+
+    const outCold = path.join(root, "out/cold/tree");
+    const outWarmA = path.join(root, "out/warm-a/tree");
+    const outWarmB = path.join(root, "out/warm-b/tree");
+    const server = await OwnedHaxeCompilerServer.start(repoRoot, compiler);
+    try {
+      requestCount += 1;
+      const firstA = await server.compile(
+        [...commonArgs(workspace, "mr.Main"), "-D", "variant_a", "-js", path.join(outWarmA, "index.ts")],
+        "macro-definer cross-define first variant_a",
+        timeoutMs,
+        workspace
+      );
+      ok(firstA.code === 0, `macro-definer cross-define firstA failed\n${resultText(firstA)}`);
+
+      // Interleave both another define on the same main and another main altogether.
+      requestCount += 1;
+      const runB = await server.compile(
+        [...commonArgs(workspace, "mr.Main"), "-D", "variant_b", "-js", path.join(outWarmB, "index.ts")],
+        "macro-definer cross-define variant_b",
+        timeoutMs,
+        workspace
+      );
+      ok(runB.code === 0, `macro-definer cross-define runB failed\n${resultText(runB)}`);
+
+      requestCount += 1;
+      const runMainB = await server.compile(
+        [...commonArgs(workspace, "mr.MainB"), "-D", "app_b", "-js", path.join(outWarmB, "index.ts")],
+        "macro-definer cross-define MainB",
+        timeoutMs,
+        workspace
+      );
+      ok(runMainB.code === 0, `macro-definer cross-define runMainB failed\n${resultText(runMainB)}`);
+
+      editSource(workspace, "mr/Button.hx", "return 'Save';", "return 'Store';");
+      coldCount += 1;
+      const coldA = await runBoundedProcess(
+        compiler.binary,
+        [...commonArgs(workspace, "mr.Main"), "-D", "variant_a", "-js", path.join(outCold, "index.ts")],
+        { cwd: workspace, timeoutMs, label: "macro-definer cross-define cold variant_a" }
+      );
+      ok(coldA.code === 0, `macro-definer cross-define coldA failed\n${resultText(coldA)}`);
+      const coldTree = hashTree(outCold);
+      ok(coldTree.some((entry) => entry.path === "mr/reach/Hidden.ts"),
+        "macro-definer cross-define coldA missing mr/reach/Hidden.ts");
+
+      requestCount += 1;
+      const warmA = await server.compile(
+        [...commonArgs(workspace, "mr.Main"), "-D", "variant_a", "-js", path.join(outWarmA, "index.ts")],
+        "macro-definer cross-define warm variant_a",
+        timeoutMs,
+        workspace
+      );
+      ok(warmA.code === 0, `macro-definer cross-define warmA failed\n${resultText(warmA)}`);
+      deepStrictEqual(hashTree(outWarmA), coldTree,
+        "macro-definer cross-define: warm variant_a differs from cold after interleaved variant_b/MainB");
+    } finally {
+      await server.stop();
+    }
+  }
+
+  // 6. CLI `--macro` initialization macros defining synthetic types must not trigger full-project invalidation.
+  {
+    const root = path.join(baseDir, "init-macro");
+    const workspace = path.join(root, "workspace");
+    writeSource(workspace, "mr/InitGen.hx",
+      "package mr;\n#if macro\nimport haxe.macro.Context;\nclass InitGen {\n"
+      + "  public static function init(): Void {\n"
+      + "    Context.defineType({\n"
+      + "      pack: ['mr'], name: 'VirtualSide', pos: Context.currentPos(), kind: TDClass(),\n"
+      + "      fields: [{ name: 'value', access: [APublic, AStatic], kind: FFun({ args: [], ret: macro :Int, expr: macro return 42 }), pos: Context.currentPos() }]\n"
+      + "    });\n"
+      + "    final customPos = Context.makePosition({ file: 'mr/InitGen.hx', min: 0, max: 0 });\n"
+      + "    Context.defineType({\n"
+      + "      pack: ['mr'], name: 'VirtualCustomPos', pos: customPos, kind: TDClass(),\n"
+      + "      fields: [{ name: 'tag', access: [APublic, AStatic], kind: FFun({ args: [], ret: macro :String, expr: macro return 'init' }), pos: customPos }]\n"
+      + "    });\n"
+      + "  }\n}\n#end\n");
+    writeSource(workspace, "mr/Button.hx",
+      "package mr;\nclass Button {\n  public static function label(): String {\n"
+      + "    return 'Save';\n  }\n}\n");
+    writeSource(workspace, "mr/Untouched.hx",
+      "package mr;\nclass Untouched {\n  public static function label(): String {\n"
+      + "    return 'untouched';\n  }\n}\n");
+    writeSource(workspace, "mr/Main.hx",
+      "package mr;\nclass Main {\n  static function main() {\n"
+      + "    trace(mr.Button.label());\n    trace(mr.Untouched.label());\n"
+      + "    trace(mr.VirtualSide.value());\n    trace(mr.VirtualCustomPos.tag());\n  }\n}\n");
+
+    const outCold = path.join(root, "out/cold/tree");
+    const outReuse = path.join(root, "out/reuse/tree");
+    const descriptor = makeDescriptor(root, "reuse", "macro-definer-init");
+    const initArgs = [...commonArgs(workspace, "mr.Main"), "--macro", "mr.InitGen.init()"];
+    const server = await OwnedHaxeCompilerServer.start(repoRoot, compiler);
+    try {
+      requestCount += 1;
+      const first = await server.compile(
+        [...initArgs, "-js", path.join(outReuse, "index.ts"), "-D", `genes.dev_incremental=${descriptor}`],
+        "macro-definer init-macro first",
+        timeoutMs,
+        workspace
+      );
+      ok(first.code === 0, `macro-definer init-macro first failed\n${resultText(first)}`);
+
+      rmSync(`${descriptor}.after-typing.json`, { force: true });
+      requestCount += 1;
+      const noEdit = await server.compile(
+        [...initArgs, "-js", path.join(outReuse, "index.ts"), "-D", `genes.dev_incremental=${descriptor}`],
+        "macro-definer init-macro no-edit warm",
+        timeoutMs,
+        workspace
+      );
+      ok(noEdit.code === 0, `macro-definer init-macro noEdit failed\n${resultText(noEdit)}`);
+      const noEditReport = reportFor(descriptor);
+      ok(!noEditReport.typedAgainModules.includes("mr.Untouched")
+        && !noEditReport.typedAgainModules.includes("mr.Button"),
+        `macro-definer init-macro: expected non-dependent modules cached on no-edit, got ${JSON.stringify(noEditReport.typedAgainModules)}`);
+
+      editSource(workspace, "mr/Button.hx", "return 'Save';", "return 'Store';");
+      coldCount += 1;
+      const cold = await runBoundedProcess(
+        compiler.binary,
+        [...initArgs, "-js", path.join(outCold, "index.ts")],
+        { cwd: workspace, timeoutMs, label: "macro-definer init-macro cold" }
+      );
+      ok(cold.code === 0, `macro-definer init-macro cold failed\n${resultText(cold)}`);
+
+      rmSync(`${descriptor}.after-typing.json`, { force: true });
+      requestCount += 1;
+      const afterEdit = await server.compile(
+        [...initArgs, "-js", path.join(outReuse, "index.ts"), "-D", `genes.dev_incremental=${descriptor}`],
+        "macro-definer init-macro warm after Button edit",
+        timeoutMs,
+        workspace
+      );
+      ok(afterEdit.code === 0, `macro-definer init-macro afterEdit failed\n${resultText(afterEdit)}`);
+      deepStrictEqual(hashTree(outReuse), hashTree(outCold),
+        "macro-definer init-macro: warm tree differs from cold after Button edit");
+      const editReport = reportFor(descriptor);
+      ok(!editReport.typedAgainModules.includes("mr.Untouched"),
+        `macro-definer init-macro: Untouched should stay cached after Button edit, got ${JSON.stringify(editReport.typedAgainModules)}`);
+
+      // Unreferenced init-macro synthetic: even Main stays cached on a no-edit warm rebuild.
+      writeSource(workspace, "mr/Main.hx",
+        "package mr;\nclass Main {\n  static function main() {\n"
+        + "    trace(mr.Button.label());\n    trace(mr.Untouched.label());\n  }\n}\n");
+      requestCount += 1;
+      const unrefFirst = await server.compile(
+        [...initArgs, "-js", path.join(outReuse, "index.ts"), "-D", `genes.dev_incremental=${descriptor}`],
+        "macro-definer init-macro unreferenced first",
+        timeoutMs,
+        workspace
+      );
+      ok(unrefFirst.code === 0, `macro-definer init-macro unrefFirst failed\n${resultText(unrefFirst)}`);
+      rmSync(`${descriptor}.after-typing.json`, { force: true });
+      requestCount += 1;
+      const unrefNoEdit = await server.compile(
+        [...initArgs, "-js", path.join(outReuse, "index.ts"), "-D", `genes.dev_incremental=${descriptor}`],
+        "macro-definer init-macro unreferenced no-edit",
+        timeoutMs,
+        workspace
+      );
+      ok(unrefNoEdit.code === 0, `macro-definer init-macro unrefNoEdit failed\n${resultText(unrefNoEdit)}`);
+      const unrefReport = reportFor(descriptor);
+      ok(!unrefReport.typedAgainModules.includes("mr.Untouched")
+        && !unrefReport.typedAgainModules.includes("mr.Button")
+        && !unrefReport.typedAgainModules.includes("mr.Main"),
+        `macro-definer init-macro unreferenced: expected all project modules cached, got ${JSON.stringify(unrefReport.typedAgainModules)}`);
+    } finally {
+      await server.stop();
+    }
+  }
+
+  return "warm macro definer guard: probe7 (plain+reuse+--no-output), wildcard, regex, cross-define, init-macro, and genes.ts.Imports checks passed";
 }
 
 function sum(values: ReadonlyArray<number>): number {

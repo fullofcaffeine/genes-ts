@@ -1766,7 +1766,7 @@ class Generator {
         final isModuleRequest = requested != null
           && requested.kind.match(Module(_));
         WarmMonomorphGuard.beginInit(warmServerRequest, isModuleRequest);
-        WarmMacroDefinerGuard.beginInit(warmServerRequest, isModuleRequest);
+        WarmMacroDefinerGuard.beginInit(isModuleRequest);
         TypeUtil.refreshCompilerTypes();
       }
       isolateCompilerOutput(alreadyInstalled);
