@@ -22,6 +22,11 @@ private typedef FunctionContextRange = {
   final max: Int;
   final kind: FunctionContextKind;
 }
+
+private typedef AwaitedTyping = {
+  final expr: Expr;
+  final typed: TypedExpr;
+}
 #end
 
 /**
@@ -182,22 +187,380 @@ class Async {
    * from the awaited expression.
    */
   static function awaitExpression(expr: Expr): Expr {
-    final typed = Context.typeExpr(expr);
-    final awaitedType = unwrapPromiseType(typed.t);
+    final expected = expectedAwaitedType();
+    final resolved = typeAwaitedExpression(expr, expected);
+    final awaitedType = unwrapPromiseType(resolved.typed.t);
     // `js.Syntax.code()` returns `Dynamic`, which cannot be checked to `Void`.
     // For `Promise<Void>`, avoid adding a `Void` check-type and rely on the
     // expression being used for side effects only.
     if (isVoidType(awaitedType))
-      return macro @:pos(expr.pos) js.Syntax.code('await {0}', $expr);
-    final ct = awaitedType.toComplexType();
+      return macro @:pos(expr.pos) js.Syntax.code('await {0}',
+        ${resolved.expr});
+    final ct = toAccessibleComplexType(awaitedType, expr.pos);
     if (ct == null)
       return macro @:pos(expr.pos) (js.Syntax.code('await {0}',
-        $expr) : Dynamic);
-    final awaitedExpr = macro js.Syntax.code('await {0}', $expr);
+        ${resolved.expr}) : Dynamic);
+    final awaitedExpr = macro js.Syntax.code('await {0}', ${resolved.expr});
     awaitedExpr.pos = expr.pos;
     return {
       expr: ECheckType(awaitedExpr, ct),
       pos: expr.pos
+    };
+  }
+
+  /**
+   * Returns a concrete surrounding expected type that can safely guide an
+   * awaited `Promise<Expected>` expression, or `null` when unconstrained.
+   *
+   * Why: `await(...)` expands as a macro. Calling bare `Context.typeExpr(expr)`
+   * discards the caller's expected type (for example from an async return
+   * carrier, a typed local, or a typed call argument), which causes anonymous
+   * records returned through awaited callbacks or `Promise.resolve(...)` to
+   * infer non-`final` fields and fail unification against `final` typedefs.
+   *
+   * What/How: skip missing, unresolved-monomorph, `Dynamic`/`Any`, `Void`, and
+   * `Promise`/`Thenable` expected types. Skipping `Promise`/`Thenable` also
+   * avoids redundant probes during `NativeAsyncMarker.returnValue` overload
+   * resolution because native `await` recursively unwraps Promises.
+   */
+  static function expectedAwaitedType(): Null<Type> {
+    final raw = Context.getExpectedType();
+    if (raw == null)
+      return null;
+    final expected = unwrapMonoAndLazy(raw);
+    if (expected == null)
+      return null;
+    if (isVoidType(expected)
+      || isDynamicOrAnyType(expected)
+      || isPromiseOrThenableType(expected)
+      || containsUnboundMono(expected, [])) {
+      return null;
+    }
+    return expected;
+  }
+
+  /**
+   * Types one awaited expression with expected-type guidance first, falling
+   * back to unconstrained typing only for valid covariant/subtyping, deeper
+   * Promise nesting, or non-Promise cases.
+   *
+   * Why: trying `(expr : js.lib.Promise<Expected>)` before unconstrained typing
+   * avoids polluting outer unbound monomorphs with non-`final` anonymous fields
+   * and avoids running a second typing pass on ordinary expected-typed awaits.
+   * When the depth-1 check fails, unconstrained typing preserves valid
+   * covariance (`Int` -> `Float`, subclass -> base, structural subtyping,
+   * abstract conversions), nested `Promise<Promise<...>>`, and non-Promise
+   * awaits. If both checks still fail and returning the unconstrained type
+   * would mask a real field-type mismatch behind `Cannot unify final and
+   * non-final fields`, re-running the checked Promise type directly lets Haxe
+   * report the exact field-level diagnostic cleanly.
+   */
+  static function typeAwaitedExpression(expr: Expr,
+      expected: Null<Type>): AwaitedTyping {
+    if (expected == null)
+      return {expr: expr, typed: Context.typeExpr(expr)};
+
+    final expectedCt = toAccessibleComplexType(expected, expr.pos);
+    if (expectedCt == null)
+      return {expr: expr, typed: Context.typeExpr(expr)};
+
+    final checked1 = wrapPromiseCheckType(expr, expectedCt, 1);
+    try {
+      return {expr: checked1, typed: Context.typeExpr(checked1)};
+    } catch (_:Dynamic) {
+      // Expected-first depth-1 check failed; inspect unconstrained typing to
+      // handle valid covariance/subtyping, deeper Promise nesting, non-Promise
+      // expressions, or true inner diagnostics.
+    }
+
+    final unconstrained = Context.typeExpr(expr);
+    final depth = promiseNestingDepth(unconstrained.t);
+    if (depth == 0)
+      return {expr: expr, typed: unconstrained};
+
+    final awaitedType = unwrapPromiseType(unconstrained.t);
+    if (!containsUnboundMono(awaitedType, [])
+      && Context.unify(awaitedType, expected)) {
+      return {expr: expr, typed: unconstrained};
+    }
+
+    if (depth > 1) {
+      final checkedDeep = wrapPromiseCheckType(expr, expectedCt, depth);
+      try {
+        return {expr: checkedDeep, typed: Context.typeExpr(checkedDeep)};
+      } catch (_:Dynamic) {
+        // Fall through to diagnostic selection below.
+      }
+    }
+
+    if (hasAnonymousFinalMismatch(awaitedType, expected, [])) {
+      final checkedTarget = depth > 1 ? wrapPromiseCheckType(expr, expectedCt,
+        depth) : checked1;
+      return {expr: checkedTarget, typed: Context.typeExpr(checkedTarget)};
+    }
+
+    return {expr: expr, typed: unconstrained};
+  }
+
+  static function wrapPromiseCheckType(expr: Expr, innerCt: ComplexType,
+      promiseDepth: Int): Expr {
+    var targetCt = innerCt;
+    for (_ in 0...promiseDepth)
+      targetCt = toJsPromiseType(targetCt);
+    return {
+      expr: ECheckType(expr, targetCt),
+      pos: expr.pos
+    };
+  }
+
+  static function toAccessibleComplexType(t: Type,
+      pos: Position): Null<ComplexType> {
+    final direct = t.toComplexType();
+    if (direct != null && isPromiseTargetAccessible(direct, pos))
+      return direct;
+    final expanded = expandInaccessibleTypedefs(t, Context.getLocalModule(),
+      []);
+    if (expanded == null)
+      return null;
+    final expandedCt = expanded.toComplexType();
+    if (expandedCt != null && isPromiseTargetAccessible(expandedCt, pos))
+      return expandedCt;
+    return null;
+  }
+
+  static function isPromiseTargetAccessible(ct: ComplexType,
+      pos: Position): Bool {
+    final probe: Expr = {
+      expr: ECheckType(macro null, toJsPromiseType(ct)),
+      pos: pos
+    };
+    try {
+      Context.typeExpr(probe);
+      return true;
+    } catch (_:Dynamic) {
+      return false;
+    }
+  }
+
+  static function expandInaccessibleTypedefs(t: Type, currentModule: String,
+      seenDefs: Array<DefType>): Null<Type> {
+    return switch t {
+      case TMono(r):
+        final bound = r.get();
+        bound == null ? t : expandInaccessibleTypedefs(bound, currentModule,
+          seenDefs);
+      case TLazy(f):
+        expandInaccessibleTypedefs(f(), currentModule, seenDefs);
+      case TType(defRef, params):
+        final def = defRef.get();
+        if (def.isPrivate && def.module != currentModule) {
+          for (seen in seenDefs) {
+            if (seen == def)
+              return null;
+          }
+          seenDefs.push(def);
+          final followed = Context.follow(t, true);
+          return expandInaccessibleTypedefs(followed, currentModule, seenDefs);
+        }
+        final nextParams = expandTypeParamList(params, currentModule, seenDefs);
+        nextParams == null ? null : TType(defRef, nextParams);
+      case TInst(c, params):
+        final nextParams = expandTypeParamList(params, currentModule, seenDefs);
+        nextParams == null ? null : TInst(c, nextParams);
+      case TEnum(e, params):
+        final nextParams = expandTypeParamList(params, currentModule, seenDefs);
+        nextParams == null ? null : TEnum(e, nextParams);
+      case TAbstract(a, params):
+        final nextParams = expandTypeParamList(params, currentModule, seenDefs);
+        nextParams == null ? null : TAbstract(a, nextParams);
+      case TFun(args, ret):
+        final nextArgs: Array<{name: String, opt: Bool, t: Type}> = [];
+        for (arg in args) {
+          final nextArgType = expandInaccessibleTypedefs(arg.t, currentModule,
+            seenDefs);
+          if (nextArgType == null)
+            return null;
+          nextArgs.push({name: arg.name, opt: arg.opt, t: nextArgType});
+        }
+        final nextRet = expandInaccessibleTypedefs(ret, currentModule,
+          seenDefs);
+        nextRet == null ? null : TFun(nextArgs, nextRet);
+      case TDynamic(inner):
+        if (inner == null)
+          return t;
+        final nextInner = expandInaccessibleTypedefs(inner, currentModule,
+          seenDefs);
+        nextInner == null ? null : TDynamic(nextInner);
+      case TAnonymous(_):
+        t;
+    };
+  }
+
+  static function expandTypeParamList(params: Array<Type>,
+      currentModule: String, seenDefs: Array<DefType>): Null<Array<Type>> {
+    if (params.length == 0)
+      return params;
+    final out: Array<Type> = [];
+    for (param in params) {
+      final next = expandInaccessibleTypedefs(param, currentModule, seenDefs);
+      if (next == null)
+        return null;
+      out.push(next);
+    }
+    return out;
+  }
+
+  static function hasAnonymousFinalMismatch(got: Type, want: Type,
+      seenAnons: Array<AnonType>): Bool {
+    final gotInner = unwrapAliasAndNull(got);
+    final wantInner = unwrapAliasAndNull(want);
+    if (gotInner == null || wantInner == null)
+      return false;
+    return switch [gotInner, wantInner] {
+      case [TAnonymous(gotRef), TAnonymous(wantRef)]:
+        final wantAnon = wantRef.get();
+        for (seen in seenAnons) {
+          if (seen == wantAnon)
+            return false;
+        }
+        seenAnons.push(wantAnon);
+        final gotFields = new Map<String, ClassField>();
+        for (field in gotRef.get().fields)
+          gotFields.set(field.name, field);
+        for (wantField in wantAnon.fields) {
+          final gotField = gotFields.get(wantField.name);
+          if (gotField == null)
+            continue;
+          if (wantField.isFinal && !gotField.isFinal)
+            return true;
+          if (hasAnonymousFinalMismatch(gotField.type, wantField.type,
+            seenAnons))
+            return true;
+        }
+        false;
+      default:
+        false;
+    };
+  }
+
+  static function promiseNestingDepth(t: Type): Int {
+    var cur = t;
+    var depth = 0;
+    while (true) {
+      switch Context.followWithAbstracts(cur) {
+        case TInst(_.get() => {module: 'js.lib.Promise', name: 'Promise'},
+          [inner]):
+          depth++;
+          cur = inner;
+        case _:
+          return depth;
+      }
+    }
+    return depth;
+  }
+
+  static function unwrapMonoAndLazy(t: Type): Null<Type> {
+    var cur = t;
+    while (true) {
+      switch cur {
+        case TMono(r):
+          final bound = r.get();
+          if (bound == null)
+            return null;
+          cur = bound;
+        case TLazy(f):
+          cur = f();
+        default:
+          return cur;
+      }
+    }
+    return cur;
+  }
+
+  static function unwrapAliasAndNull(t: Type): Null<Type> {
+    var cur = unwrapMonoAndLazy(t);
+    while (cur != null) {
+      switch cur {
+        case TType(_, _):
+          cur = unwrapMonoAndLazy(Context.follow(cur, true));
+        case TAbstract(_.get() => {pack: [], name: 'Null'}, [inner]):
+          cur = unwrapMonoAndLazy(inner);
+        default:
+          return cur;
+      }
+    }
+    return null;
+  }
+
+  static function isDynamicOrAnyType(t: Type): Bool {
+    final inner = unwrapAliasAndNull(t);
+    if (inner == null)
+      return false;
+    return switch inner {
+      case TDynamic(_):
+        true;
+      case TAbstract(_.get() => {pack: [], name: 'Any'}, _):
+        true;
+      default:
+        false;
+    };
+  }
+
+  static function isPromiseOrThenableType(t: Type): Bool {
+    final inner = unwrapAliasAndNull(t);
+    if (inner == null)
+      return false;
+    switch inner {
+      case TInst(_.get() => {module: 'js.lib.Promise', name: 'Promise'}, _):
+        return true;
+      case TAbstract(_.get() => {module: 'js.lib.Promise', name: 'Thenable'},
+        _):
+        return true;
+      default:
+    }
+    return switch Context.followWithAbstracts(inner) {
+      case TInst(_.get() => {module: 'js.lib.Promise', name: 'Promise'}, _):
+        true;
+      default:
+        false;
+    };
+  }
+
+  static function containsUnboundMono(t: Type,
+      seenAnons: Array<AnonType>): Bool {
+    return switch t {
+      case TMono(r):
+        final bound = r.get();
+        bound == null ? true : containsUnboundMono(bound, seenAnons);
+      case TLazy(f):
+        containsUnboundMono(f(), seenAnons);
+      case TEnum(_, params) | TInst(_, params) | TType(_, params) |
+        TAbstract(_, params):
+        for (param in params) {
+          if (containsUnboundMono(param, seenAnons))
+            return true;
+        }
+        false;
+      case TFun(args, ret):
+        for (arg in args) {
+          if (containsUnboundMono(arg.t, seenAnons))
+            return true;
+        }
+        containsUnboundMono(ret, seenAnons);
+      case TAnonymous(a):
+        final anon = a.get();
+        for (seen in seenAnons) {
+          if (seen == anon)
+            return false;
+        }
+        seenAnons.push(anon);
+        for (field in anon.fields) {
+          if (containsUnboundMono(field.type, seenAnons))
+            return true;
+        }
+        false;
+      case TDynamic(inner): inner != null && containsUnboundMono(inner,
+          seenAnons);
     };
   }
 

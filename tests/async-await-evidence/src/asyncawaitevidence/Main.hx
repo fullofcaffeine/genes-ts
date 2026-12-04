@@ -1,9 +1,20 @@
 package asyncawaitevidence;
 
+import asyncawaitevidence.OverloadedHandle.OverloadedElementHandle;
+import asyncawaitevidence.OverloadedHandle.OverloadedElementSnapshot;
+import asyncawaitevidence.OverloadedHandle.OverloadedEvalArgs;
+import asyncawaitevidence.OverloadedHandle.OverloadedHandleStub;
 import genes.js.Async.await;
+import js.html.Element;
 import js.lib.Error;
 import js.lib.Promise;
 import js.lib.Promise.Thenable;
+
+private typedef PrivateElementSnapshot = {
+  final text: String;
+  final matched: Bool;
+  final active: Bool;
+}
 
 typedef AsyncEvidenceReport = {
   final staticValue: Int;
@@ -13,8 +24,17 @@ typedef AsyncEvidenceReport = {
   final promisedValue: Int;
   final anonymousPromisedValue: Int;
   final widenedValue: Float;
+  final widenedLocalPromiseValue: Float;
   final thenableValue: Int;
   final anonymousThenableValue: Int;
+  final overloadedCallbackValue: String;
+  final overloadedCallbackNull: Bool;
+  final overloadedMetaAwaitValue: String;
+  final overloadedAnonymousValue: String;
+  final expectedLiteralValue: String;
+  final nestedPromiseOverloadValue: String;
+  final outerMonoPromiseValue: String;
+  final privateCrossModuleValue: String;
   final authoredCastValue: String;
   final nestedSyncValue: String;
   final defaultValue: Int;
@@ -117,6 +137,137 @@ class Main {
     return 42;
   }
 
+  /** Proves awaited expected-type propagation preserves covariant Promise<Int> widening. */
+  @:async
+  static function widenedLocalPromiseAsync(): Promise<Float> {
+    final pending: Promise<Int> = Promise.resolve(42);
+    final widened: Float = await(pending);
+    return widened;
+  }
+
+  /**
+   * Proves awaited overloaded extern callbacks preserve final-field record
+   * typedefs through the async return carrier without weakening types.
+   */
+  @:async
+  static function overloadedCallbackSnapshot(handle: OverloadedElementHandle): Promise<Null<PrivateElementSnapshot>> {
+    return await(handle.evaluate((element: Element,
+        args: OverloadedEvalArgs) -> {
+        if (element.id == "")
+          return null;
+        return {
+          text: element.innerText,
+          matched: element.getAttribute(args.attr) == args.expectedValue,
+          active: element.id == "ready"
+        };
+      },
+      {attr: "data-role", expectedValue: "primary"}));
+  }
+
+  /** Proves metadata-style `@:await` preserves the same overloaded callback contract. */
+  @:async
+  static function overloadedMetaAwaitSnapshot(handle: OverloadedElementHandle): Promise<Null<OverloadedElementSnapshot>> {
+    return @:await handle.evaluate((element: Element,
+        args: OverloadedEvalArgs) -> {
+        if (element.id == "")
+          return null;
+        return {
+          text: element.innerText,
+          matched: element.getAttribute(args.attr) == args.expectedValue,
+          active: element.id == "ready"
+        };
+      },
+      {attr: "data-role", expectedValue: "primary"});
+  }
+
+  /** Proves anonymous `@:async` functions preserve awaited overloaded callbacks. */
+  @:async
+  static function overloadedAnonymousAsync(handle: OverloadedElementHandle): Promise<Null<OverloadedElementSnapshot>> {
+    final read = @:async function(target: OverloadedElementHandle): Promise<Null<OverloadedElementSnapshot>> {
+      return await(target.evaluate((element: Element,
+          args: OverloadedEvalArgs) -> {
+          if (element.id == "")
+            return null;
+          return {
+            text: element.innerText,
+            matched: element.getAttribute(args.attr) == args.expectedValue,
+            active: element.id == "ready"
+          };
+        },
+        {attr: "data-role", expectedValue: "primary"}));
+    };
+    return @:await read(handle);
+  }
+
+  static function formatSnapshot(snapshot: Null<OverloadedElementSnapshot>): String {
+    return
+      snapshot == null ? "null" : '${snapshot.text}:${snapshot.matched}:${snapshot.active}';
+  }
+
+  /** Proves awaited expected types guide typed locals, call arguments, and empty arrays. */
+  @:async
+  static function expectedLiteralAsync(handle: OverloadedElementHandle): Promise<String> {
+    final snapshot: OverloadedElementSnapshot = await(Promise.resolve({
+      text: "guided",
+      matched: true,
+      active: true
+    }));
+    final fromArg = formatSnapshot(await(handle.evaluate((element: Element,
+        args: OverloadedEvalArgs) -> {
+        if (element.id == "")
+          return null;
+        return {
+          text: element.innerText,
+          matched: element.getAttribute(args.attr) == args.expectedValue,
+          active: element.id == "ready"
+        };
+      },
+      {attr: "data-role", expectedValue: "primary"})));
+    final empty: Array<OverloadedElementSnapshot> = await(Promise.resolve([]));
+    return '${snapshot.text}:${fromArg}:${empty.length}';
+  }
+
+  /** Proves nested Promise<Promise<T>> preserves awaited expected-type depth. */
+  @:async
+  static function nestedPromiseOverloadAsync(handle: OverloadedElementHandle): Promise<Null<OverloadedElementSnapshot>> {
+    return await(Promise.resolve(handle.evaluate((element: Element,
+        args: OverloadedEvalArgs) -> {
+        if (element.id == "")
+          return null;
+        return {
+          text: element.innerText,
+          matched: element.getAttribute(args.attr) == args.expectedValue,
+          active: element.id == "ready"
+        };
+      },
+      {attr: "data-role", expectedValue: "primary"})));
+  }
+
+  /** Proves expected-first typing keeps outer unbound Promise monomorphs strongly typed. */
+  @:async
+  static function outerMonoPromiseAsync(useHolder: Bool): Promise<String> {
+    final holder = {pending: null};
+    final res: OverloadedElementSnapshot = await(useHolder
+      && holder.pending != null ? holder.pending : Promise.resolve({
+        text: "mono",
+        matched: true,
+        active: true
+      }));
+    holder.pending = Promise.resolve(res);
+    return '${res.text}:${res.matched}:${res.active}';
+  }
+
+  /** Proves awaited cross-module private typedefs expand safely without Dynamic fallback. */
+  @:async
+  static function privateCrossModuleAsync(): Promise<String> {
+    final consumed = OverloadedHandleStub.consumeHidden(await(Promise.resolve({
+      text: "hidden",
+      active: true
+    })));
+    final produced = await(OverloadedHandleStub.produceHidden());
+    return '${consumed}|${produced.text}:${produced.active}';
+  }
+
   static function promisedAsThenable(value: Int): Thenable<Int> {
     return Promise.resolve(value);
   }
@@ -217,8 +368,24 @@ class Main {
     final promisedValue = @:await promisedAsync(42);
     final anonymousPromisedValue = @:await anonymousPromisedAsync();
     final widenedValue = @:await widenedAsync();
+    final widenedLocalPromiseValue = @:await widenedLocalPromiseAsync();
     final thenableValue = @:await thenableAsync(42);
     final anonymousThenableValue = @:await anonymousThenableAsync();
+    final readyHandle = OverloadedHandleStub.create("ready", "model",
+      "primary");
+    final emptyHandle = OverloadedHandleStub.create("", "ignored", "secondary");
+    final overloadedSnapshot = await(overloadedCallbackSnapshot(readyHandle));
+    final overloadedCallbackValue = overloadedSnapshot == null ? "null" : '${overloadedSnapshot.text}:${overloadedSnapshot.matched}:${overloadedSnapshot.active}';
+    final overloadedCallbackNull = await(overloadedCallbackSnapshot(emptyHandle)) == null;
+    final overloadedMetaSnapshot = @:await overloadedMetaAwaitSnapshot(readyHandle);
+    final overloadedMetaAwaitValue = overloadedMetaSnapshot == null ? "null" : '${overloadedMetaSnapshot.text}:${overloadedMetaSnapshot.matched}:${overloadedMetaSnapshot.active}';
+    final overloadedAnonSnapshot = @:await overloadedAnonymousAsync(readyHandle);
+    final overloadedAnonymousValue = overloadedAnonSnapshot == null ? "null" : '${overloadedAnonSnapshot.text}:${overloadedAnonSnapshot.matched}:${overloadedAnonSnapshot.active}';
+    final expectedLiteralValue = @:await expectedLiteralAsync(readyHandle);
+    final nestedOverloadSnapshot = @:await nestedPromiseOverloadAsync(readyHandle);
+    final nestedPromiseOverloadValue = nestedOverloadSnapshot == null ? "null" : '${nestedOverloadSnapshot.text}:${nestedOverloadSnapshot.matched}:${nestedOverloadSnapshot.active}';
+    final outerMonoPromiseValue = @:await outerMonoPromiseAsync(false);
+    final privateCrossModuleValue = @:await privateCrossModuleAsync();
     final authoredCastValue = @:await authoredCastAsync("42");
     final nestedSyncValue = @:await nestedSyncAsync();
     final defaultValue = @:await defaultAnonymousAsync();
@@ -235,8 +402,17 @@ class Main {
       promisedValue: promisedValue,
       anonymousPromisedValue: anonymousPromisedValue,
       widenedValue: widenedValue,
+      widenedLocalPromiseValue: widenedLocalPromiseValue,
       thenableValue: thenableValue,
       anonymousThenableValue: anonymousThenableValue,
+      overloadedCallbackValue: overloadedCallbackValue,
+      overloadedCallbackNull: overloadedCallbackNull,
+      overloadedMetaAwaitValue: overloadedMetaAwaitValue,
+      overloadedAnonymousValue: overloadedAnonymousValue,
+      expectedLiteralValue: expectedLiteralValue,
+      nestedPromiseOverloadValue: nestedPromiseOverloadValue,
+      outerMonoPromiseValue: outerMonoPromiseValue,
+      privateCrossModuleValue: privateCrossModuleValue,
       authoredCastValue: authoredCastValue,
       nestedSyncValue: nestedSyncValue,
       defaultValue: defaultValue,

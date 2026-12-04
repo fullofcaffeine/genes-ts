@@ -320,6 +320,13 @@ for (const [profile, source] of [
 ok(tsSource.includes(
   "static async widenedAsync(): globalThis.Promise<number>"
 ), "native async preserves Haxe's valid Int-to-Float return widening");
+ok(tsSource.includes(
+  "static async overloadedCallbackSnapshot(handle: OverloadedElementHandle): globalThis.Promise<PrivateElementSnapshot | null>"
+), "native async preserves strong final-field typedef return types for awaited overloaded callbacks");
+ok(tsSource.includes("return await handle.evaluate(function (element: HTMLElement, args: OverloadedEvalArgs)"),
+  "awaited overloaded callback did not preserve strong DOM and named-record callback parameter types");
+ok(tsSource.includes("let holder_pending: globalThis.Promise<OverloadedElementSnapshot> | null = null;"),
+  "expected-first await typing polluted an outer unbound Promise monomorph");
 ok(tsSource.includes("NativeAsyncMarker.functionValue(value)"),
   "a same-named user member was incorrectly erased as compiler evidence");
 ok(tsSource.includes("const raw: (() => globalThis.Promise<number>) = async function"),
@@ -360,8 +367,17 @@ const expected = {
   promisedValue: 42,
   anonymousPromisedValue: 42,
   widenedValue: 42,
+  widenedLocalPromiseValue: 42,
   thenableValue: 42,
   anonymousThenableValue: 42,
+  overloadedCallbackValue: "model:true:true",
+  overloadedCallbackNull: true,
+  overloadedMetaAwaitValue: "model:true:true",
+  overloadedAnonymousValue: "model:true:true",
+  expectedLiteralValue: "guided:model:true:true:0",
+  nestedPromiseOverloadValue: "model:true:true",
+  outerMonoPromiseValue: "mono:true:true",
+  privateCrossModuleValue: "hidden:true|produced:true",
   // A targetless Haxe cast is an erased assertion, not a runtime conversion.
   authoredCastValue: "42",
   nestedSyncValue: "42",
@@ -405,6 +421,12 @@ assertAwaitMapping(
   "async"
 );
 assertAwaitMapping(
+  tsSourcePath,
+  `${tsSourcePath}.map`,
+  "return await handle.evaluate(function (element: HTMLElement, args: OverloadedEvalArgs)",
+  "return await(handle.evaluate((element: Element,"
+);
+assertAwaitMapping(
   classicSourcePath,
   `${classicSourcePath}.map`,
   "(await Main.tracked(\"index\", 20)).values[1]",
@@ -443,6 +465,21 @@ const invalidCases: ReadonlyArray<InvalidCase> = [
   {
     main: "asyncawaitinvalid.WrongReturnType",
     diagnostic: "String should be Int",
+    standardDiagnostic: "[GENES-ASYNC-TARGET-001]"
+  },
+  {
+    main: "asyncawaitinvalid.WrongOverloadCallbackFieldType",
+    diagnostic: "Int should be String",
+    standardDiagnostic: "[GENES-ASYNC-TARGET-001]"
+  },
+  {
+    main: "asyncawaitinvalid.WrongLocalFinalRecordFieldType",
+    diagnostic: "Int should be String",
+    standardDiagnostic: "[GENES-ASYNC-TARGET-001]"
+  },
+  {
+    main: "asyncawaitinvalid.MissingOverloadCallbackField",
+    diagnostic: "has no field active",
     standardDiagnostic: "[GENES-ASYNC-TARGET-001]"
   },
   {

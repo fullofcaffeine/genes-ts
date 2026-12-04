@@ -162,4 +162,73 @@ class TestAsyncAwait {
     });
   }
 
+  /**
+   * Why: awaited overloaded extern callbacks returning object literals into a
+   * `final`-field record typedef must retain the caller's expected Promise type
+   * instead of freezing non-`final` fields before `NativeAsyncMarker.returnValue`.
+   */
+  @:async
+  function overloadedCallbackRecord(handle: OverloadedUnitHandle): JsPromise<Null<FinalRecordSnapshot>> {
+    return await(handle.evaluate((element: UnitElementSnapshot, args: {
+      final tag: String;
+    }) -> {
+      if (element.id == "")
+        return null;
+      return {
+        text: element.innerText,
+        matched: element.getAttribute("data-tag") == args.tag
+      };
+    }, {tag: "ok"}));
+  }
+
+  public function testAwaitedOverloadedCallbackFinalRecord() {
+    final stub: OverloadedUnitHandle = OverloadedUnitHandleStub.create("el-1",
+      "ready", "ok");
+    return Promise.ofJsPromise(overloadedCallbackRecord(stub)).next(v -> {
+      asserts.assert(v != null);
+      asserts.assert(v != null && v.text == "ready");
+      asserts.assert(v != null && v.matched == true);
+      return asserts.done();
+    });
+  }
+}
+
+private typedef UnitElementSnapshot = {
+  final id: String;
+  final innerText: String;
+  function getAttribute(name: String): Null<String>;
+}
+
+private typedef FinalRecordSnapshot = {
+  final text: String;
+  final matched: Bool;
+}
+
+@:ts.type("{ evaluate<R>(callback: (element: UnitElementSnapshot) => R): globalThis.Promise<R>; evaluate<R, A>(callback: (element: UnitElementSnapshot, arg: A) => R, arg: A): globalThis.Promise<R>; }")
+private typedef OverloadedUnitHandle = {
+  @:overload(function<R, A>(callback: (UnitElementSnapshot, A) -> R,
+    arg: A): JsPromise<R> {})
+  function evaluate<R>(callback: UnitElementSnapshot->R): JsPromise<R>;
+}
+
+private class OverloadedUnitHandleStub {
+  public static function create(id: String, text: String,
+      tagValue: String): OverloadedUnitHandle {
+    final getAttribute = function(name: String): Null<String> {
+      return name == "data-tag" ? tagValue : null;
+    };
+    final element: UnitElementSnapshot = {
+      id: id,
+      innerText: text,
+      getAttribute: getAttribute
+    };
+    final evaluate = function(callback: haxe.Constraints.Function,
+        ?argument: Dynamic): JsPromise<Dynamic> {
+      return
+        JsPromise.resolve(js.Syntax.code('arguments.length > 1 ? {0}({1}, {2}) : {0}({1})',
+          callback, element,
+        argument));
+    };
+    return cast {evaluate: evaluate};
+  }
 }
