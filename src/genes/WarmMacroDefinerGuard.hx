@@ -15,17 +15,6 @@ import genes.util.PathUtil;
 
 private typedef MacroDefinerScope = {
   final definers: Array<String>;
-  final pendingInitOrphans: Array<String>;
-  final pendingDefiners: Array<String>;
-  final pendingWatchStats: Array<String>;
-  final confirmedInitSynthetics: Array<String>;
-}
-
-private typedef MacroCallerScan = {
-  final callers: Map<String, Bool>;
-  final macroProviderFiles: Map<String, Bool>;
-  final sanitizedByFile: Map<String, String>;
-  final importHxByDir: Map<String, String>;
 }
 
 private typedef SyntheticModuleInfo = {
@@ -81,7 +70,6 @@ class WarmMacroDefinerGuard {
   static inline final MAX_TYPE_DEPTH = 32;
   static inline final ENV_SCOPES_KEY = 'GENES_INTERNAL_WARM_MACRO_DEFINER_SCOPES';
   static inline final MAX_ENV_BYTES = 32768;
-  static inline final SEEN_SYNTHETIC_META = ':genes.warm_macro_seen';
 
   @:persistent static var scopes: Map<String, MacroDefinerScope> = new Map();
   @:persistent static var scopeOrder: Array<String> = [];
@@ -89,17 +77,10 @@ class WarmMacroDefinerGuard {
 
   static var activeScopeKey: Null<String> = null;
   static var enabledForRequest = false;
-  static var afterInitMacrosRegistered = false;
   static var afterTypingRegistered = false;
   static var commitRegistered = false;
   static var afterTypingWave = 0;
   static var discoveredDefiners: Array<String> = [];
-  static var discoveredPendingInitOrphans: Array<String> = [];
-  static var discoveredPendingDefiners: Array<String> = [];
-  static var discoveredPendingWatchStats: Array<String> = [];
-  static var requestConfirmedInitSynthetics: Map<String, Bool> = new Map();
-  static var requestConfirmedTypingOrphans: Map<String, Bool> = new Map();
-  static var requestPresentSynthetics: Map<String, Bool> = new Map();
   static var genesRootCached: Null<String> = null;
   static var genesRootChecked = false;
 
@@ -111,17 +92,10 @@ class WarmMacroDefinerGuard {
   public static function beginInit(isModuleRequest: Bool): Void {
     activeScopeKey = null;
     enabledForRequest = false;
-    afterInitMacrosRegistered = false;
     afterTypingRegistered = false;
     commitRegistered = false;
     afterTypingWave = 0;
     discoveredDefiners = [];
-    discoveredPendingInitOrphans = [];
-    discoveredPendingDefiners = [];
-    discoveredPendingWatchStats = [];
-    requestConfirmedInitSynthetics = new Map();
-    requestConfirmedTypingOrphans = new Map();
-    requestPresentSynthetics = new Map();
     genesRootCached = null;
     genesRootChecked = false;
 
@@ -138,9 +112,6 @@ class WarmMacroDefinerGuard {
       return;
     touchScope(scopeKey);
 
-    for (mod in scope.confirmedInitSynthetics)
-      requestConfirmedInitSynthetics.set(mod, true);
-
     if (scope.definers.length > 0) {
       final toInvalidate: Array<String> = [];
       for (file in scope.definers) {
@@ -149,26 +120,18 @@ class WarmMacroDefinerGuard {
       }
       if (toInvalidate.length > 0)
         CompilationServer.invalidateFiles(toInvalidate);
-      else if (scope.pendingInitOrphans.length == 0
-        && scope.confirmedInitSynthetics.length == 0)
+      else
         removeScope(scopeKey);
     }
   }
 
   /**
-   * Registers the init-macro probe, after-typing scan, and post-generation
-   * commit hooks once per eligible full request.
+   * Registers the after-typing scan and post-generation commit hooks once per
+   * eligible full request.
    */
   public static function install(): Void {
     if (!enabledForRequest)
       return;
-    final scopeKey = activeScopeKey;
-    final scope = scopeKey != null ? scopes.get(scopeKey) : null;
-    if (scope != null && scope.pendingInitOrphans.length > 0
-      && !afterInitMacrosRegistered) {
-      afterInitMacrosRegistered = true;
-      Context.onAfterInitMacros(onAfterInitMacros);
-    }
     if (!afterTypingRegistered) {
       afterTypingRegistered = true;
       Context.onAfterTyping(onAfterTyping);
@@ -176,66 +139,6 @@ class WarmMacroDefinerGuard {
     if (!commitRegistered) {
       commitRegistered = true;
       Context.onAfterGenerate(commitRequest);
-    }
-  }
-
-  static function onAfterInitMacros(): Void {
-    if (!enabledForRequest)
-      return;
-    final scopeKey = activeScopeKey;
-    if (scopeKey == null)
-      return;
-    final scope = scopes.get(scopeKey);
-    if (scope == null || scope.pendingInitOrphans.length == 0)
-      return;
-
-    // Never probe cached modules via `Context.getModule` if a candidate definer
-    // or any of its watched dependencies / macro providers changed on disk:
-    // Haxe will re-type the definer on this request, and pre-loading a cached
-    // synthetic into the active compilation would cause a "Type name ... is
-    // redefined" collision when `Context.defineType` runs.
-    if (!allWatchStatsUnchanged(scope.pendingWatchStats))
-      return;
-
-    var loadedCachedTypingOrphan = false;
-    var missingTypingOrphan = false;
-    for (mod in scope.pendingInitOrphans) {
-      final probeState = try {
-        final modTypes = Context.getModule(mod);
-        if (modTypes.length > 0 && !moduleTypesHaveSeenStamp(modTypes))
-          0
-        else
-          1;
-      } catch (_:haxe.Exception) {
-        2;
-      };
-      if (probeState == 0) {
-        requestConfirmedInitSynthetics.set(mod, true);
-      } else {
-        requestConfirmedTypingOrphans.set(mod, true);
-        if (probeState == 1)
-          loadedCachedTypingOrphan = true;
-        else
-          missingTypingOrphan = true;
-      }
-    }
-
-    // Invalidate `pendingDefiners` in this same request only when
-    // `Context.getModule` did NOT load a cached typing-time synthetic into the
-    // active compilation (i.e. it threw because the synthetic was evicted).
-    // When `probeState == 1`, the cached synthetic is already loaded into this
-    // compilation and its definers are unchanged, so this request emits it
-    // cleanly without redefinition and `onAfterTyping` promotes
-    // `pendingDefiners` to `scope.definers` for all subsequent warm requests.
-    if (missingTypingOrphan && !loadedCachedTypingOrphan
-      && scope.pendingDefiners.length > 0) {
-      final toInvalidate: Array<String> = [];
-      for (file in scope.pendingDefiners) {
-        if (FileSystem.exists(file) && !FileSystem.isDirectory(file))
-          toInvalidate.push(file);
-      }
-      if (toInvalidate.length > 0)
-        CompilationServer.invalidateFiles(toInvalidate);
     }
   }
 
@@ -301,9 +204,6 @@ class WarmMacroDefinerGuard {
 
       if ((file == null || !fileMatchesModule(file, base.module))
         && !moduleHasSourceFile(base.module, projectRoots)) {
-        requestPresentSynthetics.set(base.module, true);
-        if (requestConfirmedInitSynthetics.exists(base.module))
-          continue;
         if (!syntheticMap.exists(base.module)) {
           syntheticMap.set(base.module, {
             module: base.module,
@@ -339,9 +239,8 @@ class WarmMacroDefinerGuard {
 
     final referencesBySynthetic = collectSyntheticReferences(types,
       syntheticSet);
-    final callerScan = detectMacroCallerFiles(types, requestFiles,
+    final macroCallerFiles = detectMacroCallerFiles(types, requestFiles,
       moduleToFile, projectRoots);
-    final macroCallerFiles = callerScan.callers;
 
     final macroCallerModules = new Map<String, Bool>();
     for (mod => file in moduleToFile) {
@@ -349,9 +248,7 @@ class WarmMacroDefinerGuard {
         macroCallerModules.set(mod, true);
     }
 
-    final hasInitMacroArg = hasNonGenesInitMacroArg();
-    final confirmedOrphans: Array<SyntheticModuleInfo> = [];
-    final pendingInitOrphans: Array<SyntheticModuleInfo> = [];
+    final orphans: Array<SyntheticModuleInfo> = [];
     for (info in syntheticList) {
       final referrers = referencesBySynthetic.get(info.module);
       var referencedByMacroCaller = false;
@@ -363,28 +260,18 @@ class WarmMacroDefinerGuard {
           }
         }
       }
-      if (referencedByMacroCaller)
-        continue;
-
-      if (!hasInitMacroArg || requestConfirmedTypingOrphans.exists(info.module)) {
-        confirmedOrphans.push(info);
-      } else {
-        pendingInitOrphans.push(info);
-      }
+      if (!referencedByMacroCaller)
+        orphans.push(info);
     }
 
-    if (confirmedOrphans.length == 0 && pendingInitOrphans.length == 0)
+    if (orphans.length == 0)
       return;
 
     final definersMap = new Map<String, Bool>();
     for (file in macroCallerFiles.keys())
       definersMap.set(file, true);
     if (!hasEntries(definersMap)) {
-      for (orphan in confirmedOrphans) {
-        if (orphan.posFile != null && requestFiles.exists(orphan.posFile))
-          definersMap.set(orphan.posFile, true);
-      }
-      for (orphan in pendingInitOrphans) {
+      for (orphan in orphans) {
         if (orphan.posFile != null && requestFiles.exists(orphan.posFile))
           definersMap.set(orphan.posFile, true);
       }
@@ -398,38 +285,17 @@ class WarmMacroDefinerGuard {
         definersMap.set(file, true);
     }
 
-    final candidateDefiners: Array<String> = [
-      for (file in definersMap.keys())
-        file
-    ];
-    candidateDefiners.sort(Reflect.compare);
-
-    if (confirmedOrphans.length > 0) {
-      discoveredDefiners = candidateDefiners;
-    }
-    if (pendingInitOrphans.length > 0) {
-      final pendingMods = [for (info in pendingInitOrphans) info.module];
-      pendingMods.sort(Reflect.compare);
-      final pendingSet = new Map<String, Bool>();
-      for (mod in pendingMods)
-        pendingSet.set(mod, true);
-      stampSyntheticModules(types, pendingSet);
-      discoveredPendingInitOrphans = pendingMods;
-      discoveredPendingDefiners = candidateDefiners;
-      discoveredPendingWatchStats = collectPendingWatchStats(candidateDefiners,
-        callerScan, moduleToFile, projectRoots);
-    }
+    final definers: Array<String> = [for (file in definersMap.keys()) file];
+    definers.sort(Reflect.compare);
+    discoveredDefiners = definers;
 
     // Record discovered definers immediately so even `--no-output` or builds
     // that fail after typing cannot leave a cached orphan-defining module
     // unguarded on the next warm request. Clearing the scope waits for
     // `commitRequest` (`onAfterGenerate`).
     final scopeKey = activeScopeKey;
-    if (scopeKey != null
-      && (discoveredDefiners.length > 0
-        || discoveredPendingInitOrphans.length > 0)) {
-      upsertScope(scopeKey, buildScopeSnapshot());
-    }
+    if (scopeKey != null && discoveredDefiners.length > 0)
+      upsertScope(scopeKey, {definers: discoveredDefiners});
   }
 
   static function commitRequest(): Void {
@@ -439,29 +305,12 @@ class WarmMacroDefinerGuard {
     if (scopeKey == null)
       return;
 
-    final next = buildScopeSnapshot();
-    if (next.definers.length == 0 && next.pendingInitOrphans.length == 0
-      && next.confirmedInitSynthetics.length == 0) {
+    if (discoveredDefiners.length == 0) {
       removeScope(scopeKey);
       return;
     }
 
-    upsertScope(scopeKey, next);
-  }
-
-  static function buildScopeSnapshot(): MacroDefinerScope {
-    final initSynthetics: Array<String> = [
-      for (mod in requestConfirmedInitSynthetics.keys())
-        if (requestPresentSynthetics.exists(mod)) mod
-    ];
-    initSynthetics.sort(Reflect.compare);
-    return {
-      definers: discoveredDefiners,
-      pendingInitOrphans: discoveredPendingInitOrphans,
-      pendingDefiners: discoveredPendingDefiners,
-      pendingWatchStats: discoveredPendingWatchStats,
-      confirmedInitSynthetics: initSynthetics
-    };
+    upsertScope(scopeKey, {definers: discoveredDefiners});
   }
 
   static function upsertScope(scopeKey: String,
@@ -637,7 +486,7 @@ class WarmMacroDefinerGuard {
    */
   static function detectMacroCallerFiles(types: Array<ModuleType>,
       requestFiles: Map<String, Bool>, moduleToFile: Map<String, String>,
-      projectRoots: Array<String>): MacroCallerScan {
+      projectRoots: Array<String>): Map<String, Bool> {
     final callers = new Map<String, Bool>();
     final fileHasMacroMethod = new Map<String, Bool>();
     final fileHasRuntimeCode = new Map<String, Bool>();
@@ -755,23 +604,8 @@ class WarmMacroDefinerGuard {
       }
     }
 
-    final macroProviderFiles = new Map<String, Bool>();
-    for (file in pureMacroProviderFiles.keys())
-      macroProviderFiles.set(file, true);
-    for (dotPath in loadedMacroDotPaths) {
-      final resolved = resolveModuleSourceFile(dotPath, projectRoots);
-      if (resolved != null)
-        macroProviderFiles.set(resolved, true);
-    }
-
-    if (loadedMacroSymbols.length == 0) {
-      return {
-        callers: callers,
-        macroProviderFiles: macroProviderFiles,
-        sanitizedByFile: sanitizedByFile,
-        importHxByDir: importHxByDir
-      };
-    }
+    if (loadedMacroSymbols.length == 0)
+      return callers;
 
     // Directories whose ancestor `import.hx` imports/uses a macro module.
     final macroImportDirs = new Map<String, Bool>();
@@ -804,12 +638,7 @@ class WarmMacroDefinerGuard {
       }
     }
 
-    return {
-      callers: callers,
-      macroProviderFiles: macroProviderFiles,
-      sanitizedByFile: sanitizedByFile,
-      importHxByDir: importHxByDir
-    };
+    return callers;
   }
 
   static function collectCandidateModulePathsFromSource(file: String,
@@ -1102,218 +931,6 @@ class WarmMacroDefinerGuard {
     return raw != null && StringTools.startsWith(raw, '--macro');
   }
 
-  static function hasNonGenesInitMacroArg(): Bool {
-    final args = Compiler.getConfiguration().args;
-    var i = 0;
-    while (i < args.length) {
-      final arg = args[i];
-      if (arg == '--macro' && i + 1 < args.length) {
-        final expr = StringTools.trim(args[i + 1]);
-        if (!isBuiltinOrGenesInitMacro(expr))
-          return true;
-        i += 2;
-        continue;
-      }
-      i++;
-    }
-    return false;
-  }
-
-  static function isBuiltinOrGenesInitMacro(expr: String): Bool {
-    return StringTools.startsWith(expr, 'genes.')
-      || StringTools.startsWith(expr, 'haxe.macro.Compiler.nullSafety(')
-      || StringTools.startsWith(expr, 'nullSafety(')
-      || StringTools.startsWith(expr, 'addMetadata(')
-      || StringTools.startsWith(expr, 'haxe.macro.Compiler.addMetadata(')
-      || StringTools.startsWith(expr, 'addGlobalMetadata(')
-      || StringTools.startsWith(expr, 'haxe.macro.Compiler.addGlobalMetadata(')
-      || StringTools.startsWith(expr, 'define(')
-      || StringTools.startsWith(expr, 'haxe.macro.Compiler.define(')
-      || StringTools.startsWith(expr, 'include(')
-      || StringTools.startsWith(expr, 'haxe.macro.Compiler.include(')
-      || StringTools.startsWith(expr, 'exclude(')
-      || StringTools.startsWith(expr, 'haxe.macro.Compiler.exclude(')
-      || StringTools.startsWith(expr, 'keep(')
-      || StringTools.startsWith(expr, 'haxe.macro.Compiler.keep(')
-      || StringTools.startsWith(expr, 'allowPackage(')
-      || StringTools.startsWith(expr, 'haxe.macro.Compiler.allowPackage(');
-  }
-
-  static function resolveModuleSourceFile(dotPath: String,
-      projectRoots: Array<String>): Null<String> {
-    final rel = dotPath.split('.').join('/') + '.hx';
-    for (root in projectRoots) {
-      final candidate = PathUtil.normalize(Path.join([root, rel]));
-      if (FileSystem.exists(candidate) && !FileSystem.isDirectory(candidate))
-        return candidate;
-    }
-    return null;
-  }
-
-  static function collectPendingWatchStats(candidateDefiners: Array<String>,
-      callerScan: MacroCallerScan, moduleToFile: Map<String, String>,
-      projectRoots: Array<String>): Array<String> {
-    final watched = new Map<String, Bool>();
-    final queue: Array<String> = [];
-
-    inline function enqueue(file: String): Void {
-      if (!watched.exists(file) && FileSystem.exists(file)
-        && !FileSystem.isDirectory(file)) {
-        watched.set(file, true);
-        queue.push(file);
-      }
-    }
-
-    for (file in candidateDefiners)
-      enqueue(file);
-    for (file in callerScan.macroProviderFiles.keys())
-      enqueue(file);
-
-    // Index modules by package for selective same-package / wildcard lookup.
-    final packageModules = new Map<String,
-      Array<{name: String, file: String}>>();
-    for (mod => file in moduleToFile) {
-      final lastDot = mod.lastIndexOf('.');
-      final pkg = lastDot >= 0 ? mod.substr(0, lastDot) : '';
-      final shortName = lastDot >= 0 ? mod.substr(lastDot + 1) : mod;
-      var bucket = packageModules.get(pkg);
-      if (bucket == null) {
-        bucket = [];
-        packageModules.set(pkg, bucket);
-      }
-      bucket.push({name: shortName, file: file});
-    }
-
-    var cursor = 0;
-    while (cursor < queue.length && queue.length < 64) {
-      final file = queue[cursor++];
-      var curDir = stripTrailingSlash(Path.directory(file));
-      while (curDir.length > 0 && isUnderAnyRoot(curDir, projectRoots)) {
-        final importFile = PathUtil.normalize(Path.join([curDir, 'import.hx']));
-        if (FileSystem.exists(importFile)
-          && !FileSystem.isDirectory(importFile))
-          enqueue(importFile);
-        final parent = stripTrailingSlash(Path.directory(curDir));
-        if (parent == curDir)
-          break;
-        curDir = parent;
-      }
-
-      var text = callerScan.sanitizedByFile.get(file);
-      if (text == null)
-        text = readSanitizedSource(file);
-      if (text == null)
-        continue;
-
-      // Explicit imports/usings and qualified references.
-      final explicitPaths = new Map<String, Bool>();
-      final importRe = ~/\b(?:import|using)\s+([a-z_][a-zA-Z0-9_]*(?:\.[a-z_][a-zA-Z0-9_]*)*\.[A-Z][a-zA-Z0-9_]*|[A-Z][a-zA-Z0-9_]*)(?:\.([A-Z][a-zA-Z0-9_]*))?/g;
-      var rest = text;
-      while (importRe.match(rest)) {
-        addCandidateDotPath(importRe.matched(1), importRe.matched(2),
-          explicitPaths);
-        rest = importRe.matchedRight();
-      }
-      final qualRe = ~/\b([a-z_][a-zA-Z0-9_]*(?:\.[a-z_][a-zA-Z0-9_]*)*\.[A-Z][a-zA-Z0-9_]*)(?:\.([A-Z][a-zA-Z0-9_]*))?\b/g;
-      rest = text;
-      while (qualRe.match(rest)) {
-        addCandidateDotPath(qualRe.matched(1), qualRe.matched(2),
-          explicitPaths);
-        rest = qualRe.matchedRight();
-      }
-      for (dotPath in explicitPaths.keys()) {
-        final target = moduleToFile.get(dotPath);
-        if (target != null) {
-          enqueue(target);
-        } else {
-          final resolved = resolveModuleSourceFile(dotPath, projectRoots);
-          if (resolved != null)
-            enqueue(resolved);
-        }
-      }
-
-      // Same-package and wildcard-imported modules only when referenced by name.
-      final pkgsToCheck: Array<String> = [extractPackageFromSource(text)];
-      final wildcardRe = ~/\bimport\s+([a-z_][a-zA-Z0-9_]*(?:\.[a-z_][a-zA-Z0-9_]*)*)\.\*/g;
-      rest = text;
-      while (wildcardRe.match(rest)) {
-        final pkg = wildcardRe.matched(1);
-        if (pkg != null && pkg.length > 0 && pkgsToCheck.indexOf(pkg) < 0)
-          pkgsToCheck.push(pkg);
-        rest = wildcardRe.matchedRight();
-      }
-      for (pkg in pkgsToCheck) {
-        final entries = packageModules.get(pkg);
-        if (entries == null)
-          continue;
-        for (entry in entries) {
-          if (entry.file != file && containsIdentifier(text, entry.name))
-            enqueue(entry.file);
-        }
-      }
-    }
-
-    final files = [for (file in watched.keys()) file];
-    files.sort(Reflect.compare);
-    final stats: Array<String> = [];
-    for (file in files) {
-      final stat = try FileSystem.stat(file) catch (_:haxe.Exception) null;
-      if (stat != null)
-        stats.push(file
-          + '\x1f'
-          + Std.string(stat.mtime.getTime())
-          + '\x1f'
-          + Std.string(stat.size));
-    }
-    return stats;
-  }
-
-  static function allWatchStatsUnchanged(stats: Array<String>): Bool {
-    if (stats.length == 0)
-      return false;
-    for (entry in stats) {
-      final parts = entry.split('\x1f');
-      if (parts.length != 3)
-        return false;
-      final file = parts[0];
-      if (!FileSystem.exists(file) || FileSystem.isDirectory(file))
-        return false;
-      final stat = try FileSystem.stat(file) catch (_:haxe.Exception) null;
-      if (stat == null)
-        return false;
-      if (Std.string(stat.mtime.getTime()) != parts[1]
-        || Std.string(stat.size) != parts[2])
-        return false;
-    }
-    return true;
-  }
-
-  static function stampSyntheticModules(types: Array<ModuleType>,
-      targets: Map<String, Bool>): Void {
-    for (mt in types) {
-      final base = moduleBaseType(mt);
-      if (base == null || !targets.exists(base.module))
-        continue;
-      if (!base.meta.has(SEEN_SYNTHETIC_META))
-        base.meta.add(SEEN_SYNTHETIC_META, [], base.pos);
-    }
-  }
-
-  static function moduleTypesHaveSeenStamp(types: Array<Type>): Bool {
-    for (type in types) {
-      final base: Null<BaseType> = switch type {
-        case TInst(ref, _): ref.get();
-        case TEnum(ref, _): ref.get();
-        case TType(ref, _): ref.get();
-        case TAbstract(ref, _): ref.get();
-        default: null;
-      };
-      if (base != null && base.meta.has(SEEN_SYNTHETIC_META))
-        return true;
-    }
-    return false;
-  }
-
   static function posFile(pos: Position): Null<String> {
     final raw = Context.getPosInfos(pos).file;
     if (raw == null || raw.length == 0 || raw == '?')
@@ -1540,11 +1157,7 @@ class WarmMacroDefinerGuard {
       if (key == null || key.length == 0)
         continue;
       final scope: MacroDefinerScope = {
-        definers: asStringArray(Reflect.field(entry, 'd')),
-        pendingInitOrphans: asStringArray(Reflect.field(entry, 'p')),
-        pendingDefiners: asStringArray(Reflect.field(entry, 'pd')),
-        pendingWatchStats: asStringArray(Reflect.field(entry, 'pw')),
-        confirmedInitSynthetics: asStringArray(Reflect.field(entry, 'i'))
+        definers: asStringArray(Reflect.field(entry, 'd'))
       };
       scopes.set(key, scope);
       touchScope(key);
@@ -1566,11 +1179,7 @@ class WarmMacroDefinerGuard {
     while (scopeOrder.length > 0) {
       final payload: Array<{
         k: String,
-        d: Array<String>,
-        p: Array<String>,
-        pd: Array<String>,
-        pw: Array<String>,
-        i: Array<String>
+        d: Array<String>
       }> = [];
       for (key in scopeOrder) {
         final scope = scopes.get(key);
@@ -1578,11 +1187,7 @@ class WarmMacroDefinerGuard {
           continue;
         payload.push({
           k: key,
-          d: scope.definers,
-          p: scope.pendingInitOrphans,
-          pd: scope.pendingDefiners,
-          pw: scope.pendingWatchStats,
-          i: scope.confirmedInitSynthetics
+          d: scope.definers
         });
       }
       final encoded = try haxe.Json.stringify(payload) catch (_:haxe.Exception)

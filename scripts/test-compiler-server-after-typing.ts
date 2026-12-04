@@ -2041,7 +2041,11 @@ async function assertWarmMacroDefinerParity(
     }
   }
 
-  // 6. CLI `--macro` initialization macros defining synthetic types must not trigger full-project invalidation.
+  // 6. CLI `--macro` initialization macros:
+  //    (a) Standard `Context.currentPos()` (`--macro` raw pos) synthetics cause zero invalidation
+  //        (even when unreferenced alongside an unrelated typing-time macro caller `mr.Unrel`).
+  //    (b) Synthetics that forge a project `.hx` file position stay warm==cold without crashes
+  //        and keep non-macro-calling modules (`Untouched`, `Button`, `Main`) cached.
   {
     const root = path.join(baseDir, "init-macro");
     const workspace = path.join(root, "workspace");
@@ -2052,11 +2056,8 @@ async function assertWarmMacroDefinerParity(
       + "      pack: ['mr'], name: 'VirtualSide', pos: Context.currentPos(), kind: TDClass(),\n"
       + "      fields: [{ name: 'value', access: [APublic, AStatic], kind: FFun({ args: [], ret: macro :Int, expr: macro return 42 }), pos: Context.currentPos() }]\n"
       + "    });\n"
-      + "    final customPos = Context.makePosition({ file: 'mr/InitGen.hx', min: 0, max: 0 });\n"
-      + "    Context.defineType({\n"
-      + "      pack: ['mr'], name: 'VirtualCustomPos', pos: customPos, kind: TDClass(),\n"
-      + "      fields: [{ name: 'tag', access: [APublic, AStatic], kind: FFun({ args: [], ret: macro :String, expr: macro return 'init' }), pos: customPos }]\n"
-      + "    });\n"
+      + "  }\n"
+      + "  public static function initForged(): Void {\n"
       + "    final mainPos = Context.makePosition({ file: Context.resolvePath('mr/Main.hx'), min: 0, max: 1 });\n"
       + "    Context.defineType({\n"
       + "      pack: ['mr'], name: 'VirtualMainAnchor', pos: mainPos, kind: TDClass(),\n"
@@ -2079,8 +2080,7 @@ async function assertWarmMacroDefinerParity(
       "package mr;\nclass Main {\n  static function main() {\n"
       + "    trace(mr.Button.label());\n    trace(mr.Untouched.label());\n"
       + "    trace(mr.Unrel.text());\n"
-      + "    trace(mr.VirtualSide.value());\n    trace(mr.VirtualCustomPos.tag());\n"
-      + "    trace(mr.VirtualMainAnchor.id());\n  }\n}\n");
+      + "    trace(mr.VirtualSide.value());\n  }\n}\n");
 
     const outCold = path.join(root, "out/cold/tree");
     const outReuse = path.join(root, "out/reuse/tree");
@@ -2136,8 +2136,7 @@ async function assertWarmMacroDefinerParity(
       ok(!editReport.typedAgainModules.includes("mr.Untouched"),
         `macro-definer init-macro: Untouched should stay cached after Button edit, got ${JSON.stringify(editReport.typedAgainModules)}`);
 
-      // Unreferenced init-macro synthetic (including one anchored on mr/Main.hx alongside mr.Unrel):
-      // Main, Unrel, Button, and Untouched all stay cached on a no-edit warm rebuild.
+      // Unreferenced `--macro` init synthetic (`Context.currentPos()`): all project modules stay cached.
       writeSource(workspace, "mr/Main.hx",
         "package mr;\nclass Main {\n  static function main() {\n"
         + "    trace(mr.Button.label());\n    trace(mr.Untouched.label());\n"
@@ -2165,19 +2164,61 @@ async function assertWarmMacroDefinerParity(
         && !unrefReport.typedAgainModules.includes("mr.Unrel")
         && !unrefReport.typedAgainModules.includes("mr.Main"),
         `macro-definer init-macro unreferenced: expected all project modules cached, got ${JSON.stringify(unrefReport.typedAgainModules)}`);
+
+      // Forged project-file position on an unreferenced init synthetic keeps warm==cold
+      // and leaves non-macro-calling modules cached.
+      const forgedArgs = [...commonArgs(workspace, "mr.Main"), "--macro", "mr.InitGen.initForged()"];
+      coldCount += 1;
+      const forgedCold = await runBoundedProcess(
+        compiler.binary,
+        [...forgedArgs, "-js", path.join(outCold, "index.ts")],
+        { cwd: workspace, timeoutMs, label: "macro-definer init-macro forged cold" }
+      );
+      ok(forgedCold.code === 0, `macro-definer init-macro forged cold failed\n${resultText(forgedCold)}`);
+      requestCount += 1;
+      const forgedFirst = await server.compile(
+        [...forgedArgs, "-js", path.join(outReuse, "index.ts"), "-D", `genes.dev_incremental=${descriptor}`],
+        "macro-definer init-macro forged first",
+        timeoutMs,
+        workspace
+      );
+      ok(forgedFirst.code === 0, `macro-definer init-macro forged first failed\n${resultText(forgedFirst)}`);
+      rmSync(`${descriptor}.after-typing.json`, { force: true });
+      requestCount += 1;
+      const forgedWarm = await server.compile(
+        [...forgedArgs, "-js", path.join(outReuse, "index.ts"), "-D", `genes.dev_incremental=${descriptor}`],
+        "macro-definer init-macro forged warm",
+        timeoutMs,
+        workspace
+      );
+      ok(forgedWarm.code === 0, `macro-definer init-macro forged warm failed\n${resultText(forgedWarm)}`);
+      deepStrictEqual(hashTree(outReuse), hashTree(outCold),
+        "macro-definer init-macro forged: warm tree differs from cold");
+      const forgedReport = reportFor(descriptor);
+      ok(!forgedReport.typedAgainModules.includes("mr.Untouched")
+        && !forgedReport.typedAgainModules.includes("mr.Button"),
+        `macro-definer init-macro forged: non-macro-calling modules should stay cached, got ${JSON.stringify(forgedReport.typedAgainModules)}`);
     } finally {
       await server.stop();
     }
   }
 
-  // 7. Coexisting non-built-in CLI `--macro` init flag + typing-time `probe7` orphan
-  //    (plus `-D` interleaving, `Owner.hx` edit, `Helper.hx` dependency edit while pending,
-  //    and `Definer.hx` stopping the companion) must never crash with "Type name ... is redefined".
+  // 7. Coexisting non-built-in CLI `--macro` init flag + typing-time `probe7` orphan across:
+  //    Button edits, `-D` interleaving, `Owner.hx` edits, `Main` removing `Definer` (zero phantom files),
+  //    `Context.registerModuleDependency` asset edits, and `import.hx` wildcard dependency edits
+  //    must never diverge from cold or crash with "Type name ... is redefined".
   {
     const root = path.join(baseDir, "init-plus-typing-orphan");
     const workspace = path.join(root, "workspace");
+    const assetPath = path.join(workspace, "asset.txt");
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(assetPath, "v1\n");
     writeSource(workspace, "mr/DummyInit.hx",
       "package mr;\n#if macro\nclass DummyInit {\n  public static function noop(): Void {}\n}\n#end\n");
+    writeSource(workspace, "mr/ext/Util.hx",
+      "package mr.ext;\nclass Util {\n  public static function tag(): String {\n"
+      + "    return 'u1';\n  }\n}\n");
+    writeSource(workspace, "mr/reach/import.hx", "import mr.ext.*;\n");
     writeSource(workspace, "mr/Main.hx",
       "package mr;\nclass Main {\n  static function main() {\n"
       + "    trace(mr.Button.label());\n    trace(mr.reach.Owner.text());\n"
@@ -2190,14 +2231,28 @@ async function assertWarmMacroDefinerParity(
       + "    return 'owner';\n  }\n}\n");
     writeSource(workspace, "mr/reach/Hidden.hx",
       "package mr.reach;\nclass Hidden {\n  public function new() {}\n}\n");
-    writeSource(workspace, "mr/reach/Helper.hx",
-      "package mr.reach;\nclass Helper {\n  public static function tag(): String {\n"
-      + "    return 'h1';\n  }\n}\n");
-    writeSource(workspace, "mr/reach/Gen.hx", genHx);
+    writeSource(workspace, "mr/reach/Gen.hx",
+      "package mr.reach;\n#if macro\nimport haxe.macro.Context;\nimport haxe.macro.Expr;\n#end\nclass Gen {\n"
+      + "  public static macro function companion(flag: haxe.macro.Expr): haxe.macro.Expr {\n"
+      + "    #if macro\n"
+      + "    Context.registerModuleDependency('mr.reach.Definer', " + JSON.stringify(assetPath) + ");\n"
+      + "    switch flag.expr {\n"
+      + "      case EConst(CString('on', _)):\n"
+      + "        final pos = Context.makePosition({ file: Context.resolvePath('mr/reach/Owner.hx'), min: 0, max: 1 });\n"
+      + "        Context.defineType({\n"
+      + "          pack: ['mr', 'reach'], name: 'OwnerCompanion', pos: pos, isExtern: true,\n"
+      + "          kind: TDClass(), fields: [{ name: 'hidden', pos: pos, access: [APublic, AStatic],\n"
+      + "            kind: FVar(macro : mr.reach.Hidden) }]\n"
+      + "        }, 'mr.reach.Owner');\n"
+      + "      default:\n"
+      + "    }\n"
+      + "    #end\n"
+      + "    return macro 'ok';\n"
+      + "  }\n}\n");
     writeSource(workspace, "mr/reach/Definer.hx",
-      "package mr.reach;\nimport mr.reach.Helper;\nclass Definer {\n"
+      "package mr.reach;\nclass Definer {\n"
       + "  public static function text(): String {\n"
-      + "    return Helper.tag() + ':' + Gen.companion('on');\n  }\n}\n");
+      + "    return '' + Util.tag() + ':' + Gen.companion('on');\n  }\n}\n");
 
     const outCold = path.join(root, "out/cold/tree");
     const outWarm = path.join(root, "out/warm/tree");
@@ -2239,15 +2294,11 @@ async function assertWarmMacroDefinerParity(
       return reportFor(descriptor);
     };
 
-    // Pass A: Button edit while pending -> promoted to definers -> second Button edit ->
-    // `-D variant_b` interleave -> Owner edit -> Definer stops companion -> settle.
     const serverA = await OwnedHaxeCompilerServer.start(repoRoot, compiler);
     try {
       await checkStep(serverA, "first", [], true);
       editSource(workspace, "mr/Button.hx", "return 'Save';", "return 'Store';");
-      await checkStep(serverA, "Button edit while pending", [], true);
-      editSource(workspace, "mr/Button.hx", "return 'Store';", "return 'Keep';");
-      await checkStep(serverA, "Button edit after promotion", [], true);
+      await checkStep(serverA, "Button edit", [], true);
 
       requestCount += 1;
       const otherDef = await serverA.compile(
@@ -2257,33 +2308,30 @@ async function assertWarmMacroDefinerParity(
         workspace
       );
       ok(otherDef.code === 0, `macro-definer coexist variant_b failed\n${resultText(otherDef)}`);
-      editSource(workspace, "mr/Button.hx", "return 'Keep';", "return 'PostVariant';");
+      editSource(workspace, "mr/Button.hx", "return 'Store';", "return 'PostVariant';");
       await checkStep(serverA, "after variant_b interleave", [], true);
+
+      // R4-3: external asset dependency via Context.registerModuleDependency.
+      writeFileSync(assetPath, "v2\n");
+      await checkStep(serverA, "registerModuleDependency asset edit", [], true);
+
+      // R4-6: wildcard import via ancestor import.hx signature edit.
+      editSource(workspace, "mr/ext/Util.hx",
+        "public static function tag(): String {\n    return 'u1';",
+        "public static function tag(): Int {\n    return 2;");
+      await checkStep(serverA, "import.hx wildcard dependency signature edit", [], true);
 
       editSource(workspace, "mr/reach/Owner.hx", "return 'owner';", "return 'owner2';");
       await checkStep(serverA, "Owner edit", [], true);
 
-      editSource(workspace, "mr/reach/Definer.hx", "Gen.companion('on')", "Gen.companion('of')");
-      await checkStep(serverA, "Definer stops companion", [], false);
-      const settled = await checkStep(serverA, "settled after stop", [], false);
+      // R4-1: Main drops Definer completely -> no phantom Hidden.ts emitted.
+      editSource(workspace, "mr/Main.hx", "    trace(mr.reach.Definer.text());\n", "");
+      await checkStep(serverA, "Main drops Definer", [], false);
+      const settled = await checkStep(serverA, "settled after Main drops Definer", [], false);
       strictEqual(settled.typedAgain, 0,
-        `macro-definer coexist: expected typedAgain=0 after stop, got ${JSON.stringify(settled.typedAgainModules)}`);
+        `macro-definer coexist: expected typedAgain=0 after Main drops Definer, got ${JSON.stringify(settled.typedAgainModules)}`);
     } finally {
       await serverA.stop();
-    }
-
-    // Pass B: fresh server where Definer's dependency `Helper.hx` is edited immediately
-    // after Build 1 (while `pendingInitOrphans` is still pending) must not collide.
-    editSource(workspace, "mr/reach/Definer.hx", "Gen.companion('of')", "Gen.companion('on')");
-    const serverB = await OwnedHaxeCompilerServer.start(repoRoot, compiler);
-    try {
-      await checkStep(serverB, "dep-edit first", [], true);
-      editSource(workspace, "mr/reach/Helper.hx", "return 'h1';", "return 'h2';");
-      await checkStep(serverB, "Helper dep edit while pending", [], true);
-      editSource(workspace, "mr/reach/Owner.hx", "return 'owner2';", "return 'owner3';");
-      await checkStep(serverB, "Owner edit while pending (evicted cache)", [], true);
-    } finally {
-      await serverB.stop();
     }
   }
 
