@@ -526,12 +526,16 @@ more locals. Example (gate lane `explained`): with an inline constructor,
 new `T2`, a kept answer with no new answer, and any difference for a bucket
 that is not a first read. `KeepRuleProbe` checks each shape directly.
 
-An explained difference is not a stale bucket. It shows a difference
-between the warm build of today and a cold build: the warm build reads the
-changed body. In the lane `explained`, the plain warm tree (no define)
-prints `("done" | "draft")[]` for `phases_all` and the cold tree prints
-`string[]`. With reuse on, the kept first read gives the cold answer, so the
-`reuse` tree equals the cold tree there.
+An explained difference is not a stale bucket. Before `genes-f8vc.15`, it
+showed a difference between a warm build and a cold build when Haxe's
+`Filters.inline_constructors` synthesized post-typing locals (`phases_all` in
+`Looper`) after `onAfterTyping`. `SignatureCache.onGenerateTypes` now captures
+those post-filter locals in `Context.onGenerate(..., true)` (before save and
+DCE) and stores them into both the request's facts and the written bucket, so
+cold, `plain`, `measure`, `reuse`, and `compare` all emit `("done" | "draft")[]`
+byte for byte with zero explained differences on `Looper`. `KeepRuleProbe`
+continues to prove the `SignatureComparison` explained-difference rules
+directly.
 
 The `Retype` module check policy also gives this shape: Haxe types a module
 again in the same class object, the stamp stays, and the new body has new
@@ -695,16 +699,19 @@ generate in full.
   ask), which removed most of its cost: on a warm Caffeine edit the pass
   went from about 2.3 s to about 0.1 s. `keptBodyReads` in the report
   counts the bodies that the walk still copies from kept classes.
-- Case F1, open types: a kept class has a declaration without a written
-  type (`static var items = [];`, `function keep(value)`), and an edit of
-  another module fixes that type later (to `Phase` in lane `late-facts`).
-  Haxe does not type the class again. The warm build of today (no define)
-  then prints `any` for these declarations, where a cold build prints the
-  `Phase` literals. A new capture of the class in that request reads the
-  same open types as the kept bucket, so `measure`, `reuse` and `compare`
-  equal the plain warm tree and compare finds no failure. The difference to
-  cold is a difference of today's warm build, not of the buckets; the rows
-  require it, so that a repair of it is noticed.
+- Case F1, open types (`genes-f8vc.15`): when a module declares fields with
+  unbound monomorphs (`static var items = [];`, `static var cache = [];`,
+  `function keep(value)`), `WarmMonomorphGuard` records that file when it first
+  observes `TMono(null)` after typing and invalidates it before typing on a
+  later warm full request whenever typing-relevant CLI args or a referencing
+  consumer changes (leaving no-edit and unrelated edits untouched). Every warm
+  mode (`plain`, `measure`, `reuse`, `compare`) matches cold byte for byte both
+  when `HolderUser` binds `Holder` and when it later removes those calls.
+  Remaining upstream Haxe server limit: if an open-monomorph module is *already*
+  bound by another module on the server's very first request (so `TMono(null)`
+  is never observed), or if a typing-time expression macro mutates another
+  cached module's `ClassField.meta` (`probe-meta`), Haxe 4.3.7 does not expose
+  that dependency to macros.
 - The commit step runs in an `onAfterGenerate` callback that is registered
   at the start of the incremental path of the request. A failure in an
   `onAfterGenerate` callback that runs after it is not seen.

@@ -1763,6 +1763,7 @@ class Generator {
           Context.onGenerate(_ -> RequestMeasure.mark('genes.on-generate'));
         }
         ModuleRequest.begin();
+        WarmMonomorphGuard.beginInit(warmServerRequest, requested != null && requested.kind.match(Module(_)));
         TypeUtil.refreshCompilerTypes();
       }
       isolateCompilerOutput(alreadyInstalled);
@@ -1772,6 +1773,7 @@ class Generator {
       // capture: each module list would then hold every declaration twice.
       if (!alreadyInstalled) {
         TypedModuleInventory.install();
+        WarmMonomorphGuard.install();
         // Module requests (G3) only; without the incremental define this
         // registers nothing. Registered here, after the other installers,
         // as before; `ModuleRequest.begin` above only read the files.
@@ -1790,6 +1792,7 @@ class Generator {
       Context.onGenerate(types -> {
         generation++;
         WarmFeatureGuard.onGenerateTypes(types);
+        genes.ts.SignatureCache.onGenerateTypes();
         // A module request (G3) runs only on the TypeScript profile, which
         // never reads the stamp; skip the loop over every declaration.
         if (ModuleRequest.skipsGenerationStamps())
