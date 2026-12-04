@@ -162,4 +162,70 @@ class TestAsyncAwait {
     });
   }
 
+  /**
+   * Why: awaited overloaded extern callbacks returning object literals into a
+   * `final`-field record typedef must retain the caller's expected Promise type
+   * instead of freezing non-`final` fields before `NativeAsyncMarker.returnValue`.
+   */
+  @:async
+  function overloadedCallbackRecord(handle: OverloadedUnitHandle): JsPromise<Null<FinalRecordSnapshot>> {
+    return await(handle.evaluate((element: js.html.Element, args: {
+      final tag: String;
+    }) -> {
+      if (element.id == "")
+        return null;
+      return {
+        text: element.innerText,
+        matched: element.getAttribute("data-tag") == args.tag
+      };
+    }, {tag: "ok"}));
+  }
+
+  public function testAwaitedOverloadedCallbackFinalRecord() {
+    final stub: OverloadedUnitHandle = new OverloadedUnitHandleStub("el-1",
+      "ready", "ok").asHandle();
+    return Promise.ofJsPromise(overloadedCallbackRecord(stub)).next(v -> {
+      asserts.assert(v != null);
+      asserts.assert(v != null && v.text == "ready");
+      asserts.assert(v != null && v.matched == true);
+      return asserts.done();
+    });
+  }
+}
+
+private typedef FinalRecordSnapshot = {
+  final text: String;
+  final matched: Bool;
+}
+
+private typedef OverloadedUnitHandle = {
+  @:overload(function<R, A>(callback: (js.html.Element, A) -> R,
+    arg: A): JsPromise<R> {})
+  function evaluate<R>(callback: js.html.Element->R): JsPromise<R>;
+}
+
+private class OverloadedUnitHandleStub {
+  final element: js.html.Element;
+
+  public function new(id: String, text: String, tagValue: String) {
+    final getAttribute = function(name: String): Null<String> {
+      return name == "data-tag" ? tagValue : null;
+    };
+    this.element = js.Syntax.code('{ id: {0}, innerText: {1}, getAttribute: {2} }',
+      id, text, getAttribute);
+  }
+
+  @:keep
+  @:overload(function<R, A>(callback: (js.html.Element, A) -> R,
+    arg: A): JsPromise<R> {})
+  public function evaluate<R>(callback: js.html.Element->R): JsPromise<R> {
+    return
+      JsPromise.resolve(js.Syntax.code('arguments.length > 1 ? {0}({1}, arguments[1]) : {0}({1})',
+        callback,
+      element));
+  }
+
+  public function asHandle(): OverloadedUnitHandle {
+    return js.Syntax.code('{0}', this);
+  }
 }

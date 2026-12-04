@@ -83,6 +83,13 @@ that permission. The printers erase the hidden call and keep the source value,
 evaluation count, and authored casts unchanged. Copied method names, raw
 `async {0}` strings, and source positions do not create this authority.
 
+When `await(...)` or `@:await` sits inside a typed return, local, or call
+argument, the macro preserves that surrounding expected type across the awaited
+`Promise<T>` when unconstrained typing diverges (such as an overloaded extern
+callback or `Promise.resolve(...)` returning an object literal for a
+`final`-field record typedef, or an empty array literal). Unrelated field types
+and missing fields are still rejected during Haxe typing.
+
 For `Promise<Void>`, an awaited expression should be used for its side effect.
 The macro adds the compile-only fallthrough bridge needed by Haxe, while both
 Genes printers emit ordinary native async completion. The implementation uses
