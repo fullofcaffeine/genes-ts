@@ -4314,18 +4314,33 @@ function explicitModuleDependencyGroup(variant: "plain" | "hand-written-definer"
         + "  }\n  #end\n}\n"
     },
     steps: [
-      // Not a literal edit of `mr.Button`: Haxe then reuses `Definer` from
-      // its cache without running the macro again, so the warm full request
-      // has no companion and no `Hidden` while a cold build has both (a
-      // difference of Haxe itself, whatever Genes does). An edit of
-      // `Definer` makes both builds run the macro.
+      // genes-f8vc.14.39: an unrelated literal edit of `mr.Button` (or an edit
+      // of `Owner`, the `moduleDependency` target) is refused by the module
+      // request (`module-may-leave` for `mr.reach.Hidden`, because
+      // `OwnerCompanion` shares `Owner.hx` and has no known edge) and falls
+      // through to the warm full request. Without `WarmMacroDefinerGuard`,
+      // Haxe reuses `Definer` from its cache without running the macro again,
+      // so the warm full request drops `OwnerCompanion` and `Hidden` while
+      // cold keeps both.
+      { id: `${forged ? "probe9" : "probe7"}: unrelated edit of mr.Button keeps companion and Hidden in warm full request`,
+        apply: () => edit("Button.hx", "return 'Save';", "return 'Store';"),
+        module: "mr.Button", expect: "module-may-leave",
+        check: reasonNames("mr.reach.Hidden") },
+      { id: `${forged ? "probe9" : "probe7"}: edit of Owner (moduleDependency target) keeps companion and Hidden`,
+        apply: () => editSource("mr/reach/Owner.hx", "'owner '", "'owner! '"),
+        module: "mr.reach.Owner", expect: "module-may-leave",
+        check: reasonNames("mr.reach.Hidden") },
       { id: `${forged ? "probe9" : "probe7"}: literal edit of Definer, which still makes the companion`,
         apply: () => editSource("mr/reach/Definer.hx", "'definer '", "'definer! '"),
         module: "mr.reach.Definer", expect: "preview" },
       { id: `${forged ? "probe9" : "probe7"}: Definer no longer makes the companion (module-may-leave)`,
         apply: () => editSource("mr/reach/Definer.hx", "Gen.companion('on')", "Gen.companion('of')"),
         module: "mr.reach.Definer", expect: "module-may-leave",
-        check: reasonNames("mr.reach.Hidden") }
+        check: reasonNames("mr.reach.Hidden") },
+      { id: `${forged ? "probe9" : "probe7"}: after companion stops, unrelated edit no longer invalidates Definer`,
+        apply: () => edit("Button.hx", "return 'Store';", "return 'Save';"),
+        module: "mr.Button", expect: "preview",
+        fullTypedAgainModules: ["mr.Button", "mr.Main"] }
     ]
   };
 }
@@ -4381,13 +4396,21 @@ function displacedHolderGroup(): Group {
         + "  }\n  #end\n}\n"
     },
     steps: [
+      { id: "probe8: unrelated edit of mr.Button keeps companion, Hidden, and import holders",
+        apply: () => edit("Button.hx", "return 'Save';", "return 'Store';"),
+        module: "mr.Button", expect: "module-may-leave",
+        check: reasonNames("mr.reach.Hidden") },
       { id: "probe8: literal edit of Definer, which still makes the companion",
         apply: () => editSource("mr/reach/Definer.hx", "'definer '", "'definer! '"),
         module: "mr.reach.Definer", expect: "preview" },
       { id: "probe8: Definer no longer makes the companion (module-may-leave)",
         apply: () => editSource("mr/reach/Definer.hx", "Gen.companion('on')", "Gen.companion('of')"),
         module: "mr.reach.Definer", expect: "module-may-leave",
-        check: reasonNames("mr.reach.Hidden") }
+        check: reasonNames("mr.reach.Hidden") },
+      { id: "probe8: after companion stops, unrelated edit no longer invalidates Definer or Normal",
+        apply: () => edit("Button.hx", "return 'Store';", "return 'Save';"),
+        module: "mr.Button", expect: "preview",
+        fullTypedAgainModules: ["mr.Button", "mr.Main"] }
     ]
   };
 }

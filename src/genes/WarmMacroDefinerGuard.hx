@@ -1,0 +1,1072 @@
+package genes;
+
+#if macro
+import haxe.io.Path;
+import haxe.macro.CompilationServer;
+import haxe.macro.Context;
+import haxe.macro.Expr.Position;
+import haxe.macro.Type;
+import haxe.macro.TypedExprTools;
+import sys.FileSystem;
+import sys.io.File;
+import genes.ts.Imports;
+import genes.util.PathUtil;
+
+private typedef MacroDefinerScope = {
+  final definers: Array<String>;
+}
+
+private typedef SyntheticModuleInfo = {
+  final module: String;
+  final posFile: Null<String>;
+}
+
+/**
+ * Keeps warm Haxe compilation-server full builds equal to cold builds when a
+ * cached module's macro defines a synthetic type in another module (via
+ * `Context.defineType(def, moduleDependency)` or `Context.defineType(def)`)
+ * without creating a dependency from the defining module to the defined type
+ * (genes-f8vc.14.39).
+ *
+ * Why: Haxe 4.3.7's compilation server reloads a cached module only when
+ * another loaded module lists it in `m_deps`. If `mr.reach.Definer` calls a
+ * macro that defines `mr.reach.OwnerCompanion` (referencing `mr.reach.Hidden`)
+ * and returns an ordinary expression without referencing `OwnerCompanion`,
+ * reusing `Definer` from the cache on a later warm full build skips the macro,
+ * so `OwnerCompanion` and `Hidden` disappear from the warm build while a cold
+ * build still emits them.
+ *
+ * By contrast, `genes.ts.Imports` holders (created with `Context.defineType`
+ * without `moduleDependency` and immediately referenced by the returned
+ * expression), `@:generic` instantiations, and build-macro types referenced by
+ * their defining module (such as `Cloner` -> `Clone`) are listed in their
+ * definer's `m_deps`, so Haxe reloads them automatically. Types created by an
+ * `onAfterTyping` callback (`afterTypingWave > 1`, such as `LateMacro`) are
+ * recreated on every request and likewise need no file invalidation.
+ *
+ * How:
+ * - On normal builds with no wave-1 non-holder synthetic module, `onAfterTyping`
+ *   exits immediately with zero `field.expr()` scans, zero disk reads, and
+ *   zero invalidations.
+ * - When a wave-1 synthetic module is not referenced by any macro-calling
+ *   module in the program (an orphan macro-defined module), this guard records
+ *   the project macro-calling file(s) (or all project source files as a
+ *   fallback if a global metadata macro left no source mention) in
+ *   `@:persistent` plain-string state scoped by working directory and
+ *   classpaths.
+ * - On the next warm full build (never on module preview requests or display
+ *   requests), `beginInit` invalidates those recorded definer files via
+ *   `CompilationServer.invalidateFiles` before typing begins so Haxe retypes
+ *   them and re-runs their macros. Once an edit stops defining orphan
+ *   synthetic modules, `commitRequest` clears the scope so subsequent builds
+ *   return to zero invalidations.
+ * - No Haxe `Type`, `ClassType`, `Ref`, or `TypedExpr` survives across
+ *   requests.
+ */
+class WarmMacroDefinerGuard {
+  static inline final MAX_SCOPES = 16;
+  static inline final MAX_TYPE_DEPTH = 32;
+
+  @:persistent static var scopes: Map<String, MacroDefinerScope> = new Map();
+  @:persistent static var scopeOrder: Array<String> = [];
+
+  static var activeScopeKey: Null<String> = null;
+  static var enabledForRequest = false;
+  static var afterTypingRegistered = false;
+  static var commitRegistered = false;
+  static var afterTypingWave = 0;
+  static var discoveredDefiners: Array<String> = [];
+  static var genesRootCached: Null<String> = null;
+  static var genesRootChecked = false;
+
+  /**
+   * Resets request-local state at the start of `Generator.use()` and, on a
+   * warm full request whose previous build produced an orphan macro-defined
+   * module, invalidates the recorded definer file(s) before typing starts.
+   */
+  public static function beginInit(isWarmRequest: Bool,
+      isModuleRequest: Bool): Void {
+    activeScopeKey = null;
+    enabledForRequest = false;
+    afterTypingRegistered = false;
+    commitRegistered = false;
+    afterTypingWave = 0;
+    discoveredDefiners = [];
+    genesRootCached = null;
+    genesRootChecked = false;
+
+    if (isModuleRequest || Context.defined('display'))
+      return;
+
+    enabledForRequest = true;
+    final scopeKey = computeScopeKey();
+    activeScopeKey = scopeKey;
+
+    if (!isWarmRequest)
+      return;
+
+    final scope = scopes.get(scopeKey);
+    if (scope == null || scope.definers.length == 0)
+      return;
+    touchScope(scopeKey);
+
+    final toInvalidate: Array<String> = [];
+    for (file in scope.definers) {
+      if (FileSystem.exists(file) && !FileSystem.isDirectory(file))
+        toInvalidate.push(file);
+    }
+    if (toInvalidate.length > 0)
+      CompilationServer.invalidateFiles(toInvalidate);
+    else
+      removeScope(scopeKey);
+  }
+
+  /**
+   * Registers the after-typing scan and post-generation commit hooks once per
+   * eligible full request.
+   */
+  public static function install(): Void {
+    if (!enabledForRequest)
+      return;
+    if (!afterTypingRegistered) {
+      afterTypingRegistered = true;
+      Context.onAfterTyping(onAfterTyping);
+    }
+    if (!commitRegistered) {
+      commitRegistered = true;
+      Context.onAfterGenerate(commitRequest);
+    }
+  }
+
+  static function onAfterTyping(types: Array<ModuleType>): Void {
+    if (!enabledForRequest)
+      return;
+    afterTypingWave++;
+    // Only wave 1 holds types produced during module typing. Subsequent waves
+    // come from `onAfterTyping` callbacks that run fresh on every request.
+    if (afterTypingWave > 1)
+      return;
+
+    final projectRoots = projectClassPathRoots();
+    final requestFiles = new Map<String, Bool>();
+    final moduleToFile = new Map<String, String>();
+    final presentModules = new Map<String, Bool>();
+    final syntheticMap = new Map<String, SyntheticModuleInfo>();
+    final importHolders: Array<{module: String, definer: String}> = [];
+
+    for (mt in types) {
+      final base = moduleBaseType(mt);
+      if (base == null)
+        continue;
+      presentModules.set(base.module, true);
+      final file = posFile(base.pos);
+      final transparent = file != null && isTransparentFile(file);
+      if (file != null && !transparent) {
+        requestFiles.set(file, true);
+        if (!moduleToFile.exists(base.module)
+          && fileMatchesModule(file, base.module))
+          moduleToFile.set(base.module, file);
+      }
+
+      if (transparent
+        && (fileMatchesModule(file, base.module)
+          || isTransparentModule(base.module)))
+        continue;
+
+      switch mt {
+        case TClassDecl(ref):
+          final cls = ref.get();
+          if (cls.meta.has(':genericInstance')
+            || cls.kind.match(KGenericInstance(_, _)))
+            continue;
+          if (cls.pack.join('.') == Imports.HOLDER_PACKAGE
+            && cls.meta.has(Imports.HOLDER_DEFINER_META)) {
+            final definer = extractStringMeta(cls.meta,
+              Imports.HOLDER_DEFINER_META);
+            if (definer != null) {
+              importHolders.push({module: cls.module, definer: definer});
+              continue;
+            }
+          }
+        default:
+      }
+
+      if (isTransparentModule(base.module))
+        continue;
+
+      if ((file == null || !fileMatchesModule(file, base.module))
+        && !moduleHasSourceFile(base.module, projectRoots)) {
+        if (!syntheticMap.exists(base.module)) {
+          syntheticMap.set(base.module, {
+            module: base.module,
+            posFile: file
+          });
+        }
+      }
+    }
+
+    // If an `Imports` holder somehow lost its definer module from `types`,
+    // treat it as a synthetic module too.
+    for (holder in importHolders) {
+      if (!presentModules.exists(holder.definer)
+        && !syntheticMap.exists(holder.module)) {
+        syntheticMap.set(holder.module, {
+          module: holder.module,
+          posFile: null
+        });
+      }
+    }
+
+    final syntheticList: Array<SyntheticModuleInfo> = [];
+    for (info in syntheticMap)
+      syntheticList.push(info);
+    if (syntheticList.length == 0)
+      return;
+
+    final syntheticSet = new Map<String, Bool>();
+    for (info in syntheticList)
+      syntheticSet.set(info.module, true);
+
+    final referencesBySynthetic = collectSyntheticReferences(types,
+      syntheticSet);
+    final macroCallerFiles = detectMacroCallerFiles(types, requestFiles,
+      moduleToFile, projectRoots);
+
+    final macroCallerModules = new Map<String, Bool>();
+    for (mod => file in moduleToFile) {
+      if (macroCallerFiles.exists(file))
+        macroCallerModules.set(mod, true);
+    }
+
+    var hasOrphan = false;
+    for (info in syntheticList) {
+      final referrers = referencesBySynthetic.get(info.module);
+      var referencedByMacroCaller = false;
+      if (referrers != null) {
+        for (refMod in referrers.keys()) {
+          if (macroCallerModules.exists(refMod)) {
+            referencedByMacroCaller = true;
+            break;
+          }
+        }
+      }
+      if (!referencedByMacroCaller) {
+        hasOrphan = true;
+        break;
+      }
+    }
+
+    if (!hasOrphan)
+      return;
+
+    final definersMap = new Map<String, Bool>();
+    for (file in macroCallerFiles.keys())
+      definersMap.set(file, true);
+
+    if (!hasEntries(definersMap)) {
+      // Fallback when a macro (such as `Compiler.addGlobalMetadata` whose
+      // build macro removed its own metadata) left no source or metadata trace.
+      for (file in requestFiles.keys())
+        definersMap.set(file, true);
+    }
+
+    final list: Array<String> = [for (file in definersMap.keys()) file];
+    list.sort(Reflect.compare);
+    discoveredDefiners = list;
+    // Record discovered definers immediately so even `--no-output` or builds
+    // that fail after typing cannot leave a cached orphan-defining module
+    // unguarded on the next warm request. Clearing the scope waits for
+    // `commitRequest` (`onAfterGenerate`).
+    final scopeKey = activeScopeKey;
+    if (scopeKey != null && list.length > 0)
+      upsertScope(scopeKey, {definers: list});
+  }
+
+  static function commitRequest(): Void {
+    if (!enabledForRequest)
+      return;
+    final scopeKey = activeScopeKey;
+    if (scopeKey == null)
+      return;
+
+    if (discoveredDefiners.length == 0) {
+      removeScope(scopeKey);
+      return;
+    }
+
+    upsertScope(scopeKey, {definers: discoveredDefiners});
+  }
+
+  static function upsertScope(scopeKey: String,
+      scope: MacroDefinerScope): Void {
+    final existing = scopes.get(scopeKey);
+    if (existing == null) {
+      putScope(scopeKey, scope);
+    } else {
+      scopes.set(scopeKey, scope);
+      touchScope(scopeKey);
+    }
+  }
+
+  /**
+   * Maps each synthetic module name to the set of non-synthetic modules in
+   * `types` that reference any type from that synthetic module in signatures,
+   * hierarchy, or typed field expressions.
+   */
+  static function collectSyntheticReferences(types: Array<ModuleType>,
+      syntheticSet: Map<String, Bool>): Map<String, Map<String, Bool>> {
+    final result = new Map<String, Map<String, Bool>>();
+    for (mod in syntheticSet.keys())
+      result.set(mod, new Map());
+
+    for (mt in types) {
+      final base = moduleBaseType(mt);
+      if (base == null || syntheticSet.exists(base.module))
+        continue;
+      final ownerModule = base.module;
+      final found = new Map<String, Bool>();
+      scanModuleTypeForSynthetic(mt, syntheticSet, found);
+      for (targetMod in found.keys()) {
+        final bucket = result.get(targetMod);
+        if (bucket != null)
+          bucket.set(ownerModule, true);
+      }
+    }
+    return result;
+  }
+
+  static function scanModuleTypeForSynthetic(mt: ModuleType,
+      syntheticSet: Map<String, Bool>, found: Map<String, Bool>): Void {
+    function checkType(type: Type, depth: Int): Void {
+      if (depth > MAX_TYPE_DEPTH)
+        return;
+      switch type {
+        case TMono(ref):
+          final inner = ref.get();
+          if (inner != null)
+            checkType(inner, depth + 1);
+        case TLazy(loader):
+          checkType(loader(), depth + 1);
+        case TDynamic(inner):
+          if (inner != null)
+            checkType(inner, depth + 1);
+        case TInst(ref, params):
+          final cls = ref.get();
+          if (syntheticSet.exists(cls.module))
+            found.set(cls.module, true);
+          for (p in params)
+            checkType(p, depth + 1);
+        case TEnum(ref, params):
+          final en = ref.get();
+          if (syntheticSet.exists(en.module))
+            found.set(en.module, true);
+          for (p in params)
+            checkType(p, depth + 1);
+        case TType(ref, params):
+          final def = ref.get();
+          if (syntheticSet.exists(def.module))
+            found.set(def.module, true);
+          for (p in params)
+            checkType(p, depth + 1);
+        case TAbstract(ref, params):
+          final abs = ref.get();
+          if (syntheticSet.exists(abs.module))
+            found.set(abs.module, true);
+          for (p in params)
+            checkType(p, depth + 1);
+        case TFun(args, ret):
+          for (arg in args)
+            checkType(arg.t, depth + 1);
+          checkType(ret, depth + 1);
+        case TAnonymous(ref):
+          for (field in ref.get().fields)
+            checkType(field.type, depth + 1);
+      }
+    }
+
+    function checkExpr(expr: TypedExpr): Void {
+      checkType(expr.t, 0);
+      switch expr.expr {
+        case TTypeExpr(targetMt):
+          final b = moduleBaseType(targetMt);
+          if (b != null && syntheticSet.exists(b.module))
+            found.set(b.module, true);
+        case TNew(ref, params, _):
+          final cls = ref.get();
+          if (syntheticSet.exists(cls.module))
+            found.set(cls.module, true);
+          for (p in params)
+            checkType(p, 0);
+        case TField(_, FStatic(ref, _) | FInstance(ref, _, _)):
+          final cls = ref.get();
+          if (syntheticSet.exists(cls.module))
+            found.set(cls.module, true);
+        case TField(_, FEnum(ref, _)):
+          final en = ref.get();
+          if (syntheticSet.exists(en.module))
+            found.set(en.module, true);
+        case TCast(_, targetMt) if (targetMt != null):
+          final b = moduleBaseType(targetMt);
+          if (b != null && syntheticSet.exists(b.module))
+            found.set(b.module, true);
+        default:
+      }
+      TypedExprTools.iter(expr, checkExpr);
+    }
+
+    function checkField(field: ClassField): Void {
+      checkType(field.type, 0);
+      final expr = field.expr();
+      if (expr != null)
+        checkExpr(expr);
+    }
+
+    switch mt {
+      case TClassDecl(ref):
+        final cls = ref.get();
+        if (cls.superClass != null) {
+          final sup = cls.superClass.t.get();
+          if (syntheticSet.exists(sup.module))
+            found.set(sup.module, true);
+          for (p in cls.superClass.params)
+            checkType(p, 0);
+        }
+        for (iface in cls.interfaces) {
+          final inf = iface.t.get();
+          if (syntheticSet.exists(inf.module))
+            found.set(inf.module, true);
+          for (p in iface.params)
+            checkType(p, 0);
+        }
+        for (field in cls.fields.get())
+          checkField(field);
+        for (field in cls.statics.get())
+          checkField(field);
+        if (cls.constructor != null)
+          checkField(cls.constructor.get());
+        if (cls.init != null)
+          checkExpr(cls.init);
+      case TEnumDecl(ref):
+        final en = ref.get();
+        for (ctor in en.constructs)
+          checkType(ctor.type, 0);
+      case TTypeDecl(ref):
+        checkType(ref.get().type, 0);
+      case TAbstract(ref):
+        checkType(ref.get().type, 0);
+    }
+  }
+
+  /**
+   * Identifies project source files in `requestFiles` that may have invoked a
+   * project or library macro during typing:
+   * - files declaring types with `:build` / `:autoBuild` / `:genericBuild`
+   *   metadata (or inheriting `:autoBuild` from a superclass/interface),
+   * - files whose source mentions `@:build` / `@:autoBuild` / `@:genericBuild`,
+   * - files whose source (or an ancestor `import.hx`) references a class or
+   *   enum currently loaded in Haxe's macro interpreter (`Type.resolveClass` /
+   *   `Type.resolveEnum`).
+   */
+  static function detectMacroCallerFiles(types: Array<ModuleType>,
+      requestFiles: Map<String, Bool>, moduleToFile: Map<String, String>,
+      projectRoots: Array<String>): Map<String, Bool> {
+    final callers = new Map<String, Bool>();
+    final fileHasMacroMethod = new Map<String, Bool>();
+    final fileHasRuntimeCode = new Map<String, Bool>();
+
+    for (mt in types) {
+      final base = moduleBaseType(mt);
+      if (base == null)
+        continue;
+      final file = moduleToFile.get(base.module);
+      if (file == null || !requestFiles.exists(file))
+        continue;
+      if (hasNonGenesBuildMeta(base.meta)) {
+        callers.set(file, true);
+        fileHasRuntimeCode.set(file, true);
+        continue;
+      }
+      switch mt {
+        case TClassDecl(ref):
+          final cls = ref.get();
+          if (inheritsNonGenesAutoBuild(cls))
+            callers.set(file, true);
+          var hasRuntime = cls.constructor != null || cls.init != null
+            || cls.fields.get().length > 0;
+          var hasMacro = false;
+          for (stat in cls.statics.get()) {
+            switch stat.kind {
+              case FMethod(MethMacro):
+                hasMacro = true;
+              default:
+                hasRuntime = true;
+            }
+          }
+          if (hasMacro)
+            fileHasMacroMethod.set(file, true);
+          if (hasRuntime)
+            fileHasRuntimeCode.set(file, true);
+        default:
+          fileHasRuntimeCode.set(file, true);
+      }
+    }
+
+    // Pure macro-provider files (like `mr/reach/Gen.hx`) only expose macro
+    // entry points to target builds. Invalidating them resets Haxe's macro
+    // context and cascades invalidation across unrelated project modules.
+    final pureMacroProviderFiles = new Map<String, Bool>();
+    for (file in fileHasMacroMethod.keys()) {
+      if (!fileHasRuntimeCode.exists(file))
+        pureMacroProviderFiles.set(file, true);
+    }
+
+    final sanitizedByFile = new Map<String, String>();
+    final candidateMacroPaths = new Map<String, Bool>();
+    final trackedDirs = new Map<String, Bool>();
+
+    for (file in requestFiles.keys()) {
+      final text = readSanitizedSource(file);
+      if (text == null)
+        continue;
+      sanitizedByFile.set(file, text);
+      trackedDirs.set(Path.directory(file), true);
+      if (text.indexOf('@:build') >= 0 || text.indexOf('@:autoBuild') >= 0
+        || text.indexOf('@:genericBuild') >= 0)
+        callers.set(file, true);
+      collectCandidateModulePathsFromSource(file, text, projectRoots,
+        candidateMacroPaths);
+    }
+
+    // Also inspect ancestor `import.hx` files under project classpaths.
+    final importHxByDir = new Map<String, String>();
+    final visitedDirs = new Map<String, Bool>();
+    for (dir in trackedDirs.keys()) {
+      var cur = stripTrailingSlash(dir);
+      while (cur.length > 0 && isUnderAnyRoot(cur, projectRoots)) {
+        if (visitedDirs.exists(cur))
+          break;
+        visitedDirs.set(cur, true);
+        final importFile = PathUtil.normalize(Path.join([cur, 'import.hx']));
+        if (FileSystem.exists(importFile)
+          && !FileSystem.isDirectory(importFile)) {
+          final text = readSanitizedSource(importFile);
+          if (text != null) {
+            importHxByDir.set(cur, text);
+            collectCandidateModulePathsFromSource(importFile, text,
+              projectRoots, candidateMacroPaths);
+          }
+        }
+        final parent = stripTrailingSlash(Path.directory(cur));
+        if (parent == cur)
+          break;
+        cur = parent;
+      }
+    }
+
+    // Check which candidate modules exist in Haxe's macro interpreter (skipping
+    // standard library and Genes' own macro classes).
+    final loadedMacroSymbols: Array<String> = [];
+    final loadedMacroDotPaths: Array<String> = [];
+    for (dotPath in candidateMacroPaths.keys()) {
+      if (StringTools.startsWith(dotPath, 'genes.')
+        || StringTools.startsWith(dotPath, 'haxe.')
+        || StringTools.startsWith(dotPath, 'sys.')
+        || dotPath == 'Std'
+        || dotPath == 'Type'
+        || dotPath == 'Reflect'
+        || dotPath == 'Math'
+        || dotPath == 'StringTools')
+        continue;
+      if (Type.resolveClass(dotPath) != null
+        || Type.resolveEnum(dotPath) != null) {
+        loadedMacroDotPaths.push(dotPath);
+        final parts = dotPath.split('.');
+        final shortName = parts[parts.length - 1];
+        if (shortName.length > 0 && loadedMacroSymbols.indexOf(shortName) < 0)
+          loadedMacroSymbols.push(shortName);
+      }
+    }
+
+    if (loadedMacroSymbols.length == 0)
+      return callers;
+
+    // Directories whose ancestor `import.hx` imports/uses a macro module.
+    final macroImportDirs = new Map<String, Bool>();
+    for (dir => text in importHxByDir) {
+      if (mentionsAnyMacroSymbol(text, loadedMacroDotPaths, loadedMacroSymbols))
+        macroImportDirs.set(dir, true);
+    }
+
+    for (file => text in sanitizedByFile) {
+      if (callers.exists(file) || pureMacroProviderFiles.exists(file))
+        continue;
+      if (!fileHasRuntimeCode.exists(file)
+        && fileMatchesAnyModule(file, loadedMacroDotPaths))
+        continue;
+      if (mentionsAnyMacroSymbol(text, loadedMacroDotPaths,
+        loadedMacroSymbols)) {
+        callers.set(file, true);
+        continue;
+      }
+      var cur = stripTrailingSlash(Path.directory(file));
+      while (cur.length > 0 && isUnderAnyRoot(cur, projectRoots)) {
+        if (macroImportDirs.exists(cur)) {
+          callers.set(file, true);
+          break;
+        }
+        final parent = stripTrailingSlash(Path.directory(cur));
+        if (parent == cur)
+          break;
+        cur = parent;
+      }
+    }
+
+    return callers;
+  }
+
+  static function collectCandidateModulePathsFromSource(file: String,
+      text: String, projectRoots: Array<String>, out: Map<String, Bool>): Void {
+    // 1. Explicit `import a.b.C` / `using a.b.C` (including optional sub-type
+    //    `import a.b.Module.SubType`).
+    final importRe = ~/\b(?:import|using)\s+([a-z_][a-zA-Z0-9_]*(?:\.[a-z_][a-zA-Z0-9_]*)*\.[A-Z][a-zA-Z0-9_]*|[A-Z][a-zA-Z0-9_]*)(?:\.([A-Z][a-zA-Z0-9_]*))?/g;
+    var rest = text;
+    while (importRe.match(rest)) {
+      addCandidateDotPath(importRe.matched(1), importRe.matched(2), out);
+      rest = importRe.matchedRight();
+    }
+
+    // 2. Wildcard package imports `import a.b.*;`.
+    final wildcardRe = ~/\bimport\s+([a-z_][a-zA-Z0-9_]*(?:\.[a-z_][a-zA-Z0-9_]*)*)\.\*/g;
+    rest = text;
+    while (wildcardRe.match(rest)) {
+      final pkg = wildcardRe.matched(1);
+      if (pkg != null && pkg.length > 0)
+        collectPackageDirModules(pkg, projectRoots, out);
+      rest = wildcardRe.matchedRight();
+    }
+
+    // 3. Qualified references `a.b.C` (or `a.b.Module.SubType`) in code.
+    final qualRe = ~/\b([a-z_][a-zA-Z0-9_]*(?:\.[a-z_][a-zA-Z0-9_]*)*\.[A-Z][a-zA-Z0-9_]*)(?:\.([A-Z][a-zA-Z0-9_]*))?\b/g;
+    rest = text;
+    while (qualRe.match(rest)) {
+      addCandidateDotPath(qualRe.matched(1), qualRe.matched(2), out);
+      rest = qualRe.matchedRight();
+    }
+
+    // 4. Same-package sibling `.hx` files (e.g. `Gen.companion(...)` in `mr.reach`).
+    final pkg = extractPackageFromSource(text);
+    final dir = Path.directory(file);
+    collectDirModules(dir, pkg, out);
+  }
+
+  static function addCandidateDotPath(primary: Null<String>,
+      subType: Null<String>, out: Map<String, Bool>): Void {
+    if (primary == null || primary.length == 0)
+      return;
+    out.set(primary, true);
+    if (subType != null && subType.length > 0) {
+      out.set(primary + '.' + subType, true);
+      final lastDot = primary.lastIndexOf('.');
+      final pack = lastDot >= 0 ? primary.substr(0, lastDot) : '';
+      out.set(pack.length > 0 ? pack + '.' + subType : subType, true);
+    }
+  }
+
+  static function collectPackageDirModules(pkg: String,
+      projectRoots: Array<String>, out: Map<String, Bool>): Void {
+    final relDir = pkg.split('.').join('/');
+    for (root in projectRoots) {
+      final dir = PathUtil.normalize(Path.join([root, relDir]));
+      collectDirModules(dir, pkg, out);
+    }
+  }
+
+  static function collectDirModules(dir: String, pkg: String,
+      out: Map<String, Bool>): Void {
+    if (FileSystem.exists(dir) && FileSystem.isDirectory(dir)) {
+      final entries = try FileSystem.readDirectory(dir)
+      catch (_:haxe.Exception) [];
+      for (entry in entries) {
+        if (!StringTools.endsWith(entry, '.hx') || entry == 'import.hx')
+          continue;
+        final name = entry.substr(0, entry.length - 3);
+        if (name.length == 0 || !isUpperAscii(name.charCodeAt(0)))
+          continue;
+        final dotPath = pkg.length > 0 ? '$pkg.$name' : name;
+        out.set(dotPath, true);
+      }
+    }
+  }
+
+  static function extractPackageFromSource(text: String): String {
+    final pkgRe = ~/\bpackage(?:\s+([a-z_][a-zA-Z0-9_]*(?:\.[a-z_][a-zA-Z0-9_]*)*))?\s*;/;
+    if (!pkgRe.match(text))
+      return '';
+    final matched = pkgRe.matched(1);
+    return matched == null ? '' : matched;
+  }
+
+  static function mentionsAnyMacroSymbol(text: String,
+      dotPaths: Array<String>, shortNames: Array<String>): Bool {
+    for (dotPath in dotPaths) {
+      if (text.indexOf(dotPath) >= 0)
+        return true;
+    }
+    for (sym in shortNames) {
+      if (containsIdentifier(text, sym))
+        return true;
+    }
+    return false;
+  }
+
+  static function containsIdentifier(text: String, ident: String): Bool {
+    final len = ident.length;
+    if (len == 0)
+      return false;
+    var index = text.indexOf(ident, 0);
+    while (index >= 0) {
+      final beforeOk = index == 0 || !isIdentChar(text.charCodeAt(index - 1));
+      final afterPos = index + len;
+      final afterOk = afterPos >= text.length
+        || !isIdentChar(text.charCodeAt(afterPos));
+      if (beforeOk && afterOk)
+        return true;
+      index = text.indexOf(ident, index + 1);
+    }
+    return false;
+  }
+
+  static function hasNonGenesBuildMeta(meta: MetaAccess): Bool {
+    return hasNonGenesBuildTag(meta, ':build')
+      || hasNonGenesBuildTag(meta, ':autoBuild')
+      || hasNonGenesBuildTag(meta, ':genericBuild');
+  }
+
+  static function hasNonGenesBuildTag(meta: MetaAccess, tag: String): Bool {
+    for (entry in meta.extract(tag)) {
+      if (entry.params == null || entry.params.length == 0)
+        return true;
+      final callee = extractBuildMacroCalleePath(entry.params[0]);
+      if (callee == null || !StringTools.startsWith(callee, 'genes.'))
+        return true;
+    }
+    return false;
+  }
+
+  static function extractBuildMacroCalleePath(expr: haxe.macro.Expr): Null<String> {
+    return switch expr.expr {
+      case ECall(target, _): extractExprDotPath(target);
+      case _: extractExprDotPath(expr);
+    };
+  }
+
+  static function extractExprDotPath(expr: haxe.macro.Expr): Null<String> {
+    return switch expr.expr {
+      case EConst(CIdent(name)): name;
+      case EField(owner, field):
+        final prefix = extractExprDotPath(owner);
+        prefix == null ? null : prefix + '.' + field;
+      case EParenthesis(inner) | EMeta(_, inner): extractExprDotPath(inner);
+      case _: null;
+    };
+  }
+
+  static function inheritsNonGenesAutoBuild(cls: ClassType): Bool {
+    if (cls.superClass != null) {
+      final sup = cls.superClass.t.get();
+      if (hasNonGenesBuildTag(sup.meta, ':autoBuild')
+        || inheritsNonGenesAutoBuild(sup))
+        return true;
+    }
+    for (iface in cls.interfaces) {
+      final inf = iface.t.get();
+      if (hasNonGenesBuildTag(inf.meta, ':autoBuild')
+        || inheritsNonGenesAutoBuild(inf))
+        return true;
+    }
+    return false;
+  }
+
+  static function extractStringMeta(meta: MetaAccess,
+      name: String): Null<String> {
+    for (entry in meta.extract(name)) {
+      if (entry.params != null && entry.params.length == 1) {
+        switch entry.params[0].expr {
+          case EConst(CString(value, _)):
+            return value;
+          default:
+        }
+      }
+    }
+    return null;
+  }
+
+  static function moduleBaseType(mt: ModuleType): Null<BaseType> {
+    return switch mt {
+      case TClassDecl(ref): ref.get();
+      case TEnumDecl(ref): ref.get();
+      case TTypeDecl(ref): ref.get();
+      case TAbstract(ref): ref.get();
+    };
+  }
+
+  static function fileMatchesAnyModule(file: String,
+      modules: Array<String>): Bool {
+    for (mod in modules) {
+      if (fileMatchesModule(file, mod))
+        return true;
+    }
+    return false;
+  }
+
+  static function fileMatchesModule(file: String, module: String): Bool {
+    final rel = module.split('.').join('/') + '.hx';
+    final normFile = file.replace('\\', '/').toLowerCase();
+    final normRel = rel.toLowerCase();
+    if (normFile == normRel)
+      return true;
+    return StringTools.endsWith(normFile, '/' + normRel);
+  }
+
+  static function moduleHasSourceFile(module: String,
+      projectRoots: Array<String>): Bool {
+    final rel = module.split('.').join('/') + '.hx';
+    for (root in projectRoots) {
+      final candidate = PathUtil.normalize(Path.join([root, rel]));
+      if (FileSystem.exists(candidate) && !FileSystem.isDirectory(candidate))
+        return true;
+    }
+    return false;
+  }
+
+  static function readSanitizedSource(file: String): Null<String> {
+    final raw = try File.getContent(file) catch (_:haxe.Exception) return null;
+    final buf = new StringBuf();
+    final len = raw.length;
+    var i = 0;
+    while (i < len) {
+      final c = raw.charCodeAt(i);
+      final next = i + 1 < len ? raw.charCodeAt(i + 1) : 0;
+      if (c == '/'.code && next == '/'.code) {
+        i += 2;
+        while (i < len && raw.charCodeAt(i) != '\n'.code)
+          i++;
+        buf.addChar(' '.code);
+      } else if (c == '/'.code && next == '*'.code) {
+        i += 2;
+        while (i + 1 < len
+          && !(raw.charCodeAt(i) == '*'.code
+            && raw.charCodeAt(i + 1) == '/'.code))
+          i++;
+        i += 2;
+        buf.addChar(' '.code);
+      } else if (c == '"'.code || c == '\''.code) {
+        final quote = c;
+        buf.addChar(' '.code);
+        i++;
+        while (i < len) {
+          final ch = raw.charCodeAt(i);
+          if (ch == '\\'.code) {
+            i += 2;
+            continue;
+          }
+          i++;
+          if (ch == quote)
+            break;
+        }
+        buf.addChar(' '.code);
+      } else {
+        buf.addChar(c);
+        i++;
+      }
+    }
+    return buf.toString();
+  }
+
+  static function posFile(pos: Position): Null<String> {
+    final raw = Context.getPosInfos(pos).file;
+    if (raw == null || raw.length == 0 || raw == '?')
+      return null;
+    final resolved = try {
+      FileSystem.exists(raw) ? raw : Context.resolvePath(raw);
+    } catch (_:haxe.Exception) {
+      raw;
+    };
+    if (!FileSystem.exists(resolved) || FileSystem.isDirectory(resolved))
+      return null;
+    return PathUtil.normalize(FileSystem.fullPath(resolved));
+  }
+
+  static function isTransparentFile(file: String): Bool {
+    final norm = file.replace('\\', '/').toLowerCase();
+    final genesRoot = findGenesRoot();
+    if (genesRoot != null
+      && StringTools.startsWith(norm, genesRoot.toLowerCase()))
+      return true;
+    final stdRoots = stdClassPathRoots();
+    for (root in stdRoots) {
+      if (StringTools.startsWith(norm, root.toLowerCase()))
+        return true;
+    }
+    return false;
+  }
+
+  static function findGenesRoot(): Null<String> {
+    if (genesRootChecked)
+      return genesRootCached;
+    genesRootChecked = true;
+    final resolved = try Context.resolvePath('genes/Generator.hx')
+    catch (_:haxe.Exception) null;
+    if (resolved == null || !FileSystem.exists(resolved))
+      return null;
+    final full = PathUtil.normalize(FileSystem.fullPath(resolved));
+    final marker = '/genes/Generator.hx';
+    final idx = full.lastIndexOf(marker);
+    if (idx < 0)
+      return null;
+    genesRootCached = ensureTrailingSlash(full.substr(0, idx) + '/genes');
+    return genesRootCached;
+  }
+
+  static function stdClassPathRoots(): Array<String> {
+    final roots: Array<String> = [];
+    for (cp in Context.getClassPath()) {
+      if (cp == null || cp.length == 0)
+        continue;
+      final norm = cp.replace('\\', '/');
+      if (StringTools.endsWith(stripTrailingSlash(norm), '/std')
+        || norm.indexOf('/std/') >= 0) {
+        final abs = try PathUtil.normalize(FileSystem.fullPath(cp))
+        catch (_:haxe.Exception) null;
+        if (abs != null)
+          roots.push(ensureTrailingSlash(abs));
+      }
+    }
+    return roots;
+  }
+
+  static function projectClassPathRoots(): Array<String> {
+    final roots: Array<String> = [];
+    final genesRoot = findGenesRoot();
+    final stdRoots = stdClassPathRoots();
+    for (cp in Context.getClassPath()) {
+      if (cp == null || cp.length == 0)
+        continue;
+      final abs = try PathUtil.normalize(FileSystem.fullPath(cp))
+      catch (_:haxe.Exception) null;
+      if (abs == null || !FileSystem.exists(abs)
+        || !FileSystem.isDirectory(abs))
+        continue;
+      final withSlash = ensureTrailingSlash(abs);
+      final lower = withSlash.toLowerCase();
+      if (genesRoot != null
+        && StringTools.startsWith(lower, genesRoot.toLowerCase()))
+        continue;
+      var isStd = false;
+      for (std in stdRoots) {
+        if (StringTools.startsWith(lower, std.toLowerCase())) {
+          isStd = true;
+          break;
+        }
+      }
+      if (!isStd && roots.indexOf(abs) < 0)
+        roots.push(abs);
+    }
+    return roots;
+  }
+
+  static function isTransparentModule(module: String): Bool {
+    if (StringTools.startsWith(module, Imports.HOLDER_PACKAGE + '.'))
+      return false;
+    if (StringTools.startsWith(module, 'genes.')
+      || StringTools.startsWith(module, 'haxe.')
+      || StringTools.startsWith(module, 'js.')
+      || StringTools.startsWith(module, 'sys.'))
+      return true;
+    return switch module {
+      case 'Any' | 'Array' | 'Class' | 'Date' | 'DateTools' | 'Dynamic' |
+        'EReg' | 'Enum' | 'EnumValue' | 'IntIterator' | 'Lambda' | 'Map' |
+        'Math' | 'Reflect' | 'Std' | 'StdTypes' | 'String' | 'StringBuf' |
+        'StringTools' | 'Sys' | 'Type' | 'UInt' | 'UnicodeString' | 'Void' |
+        'Xml':
+        true;
+      default:
+        false;
+    };
+  }
+
+  static function computeScopeKey(): String {
+    final cwd = PathUtil.normalize(FileSystem.fullPath(Sys.getCwd()));
+    final cps = [
+      for (cp in Context.getClassPath())
+        if (cp != null && cp.length > 0) try
+          PathUtil.normalize(FileSystem.fullPath(cp))
+        catch (_:haxe.Exception)
+          cp
+    ];
+    return cwd + '\n' + cps.join('\n');
+  }
+
+  static function putScope(key: String, scope: MacroDefinerScope): Void {
+    scopes.set(key, scope);
+    touchScope(key);
+    while (scopeOrder.length > MAX_SCOPES) {
+      final oldest = scopeOrder.shift();
+      if (oldest != null)
+        scopes.remove(oldest);
+    }
+  }
+
+  static function touchScope(key: String): Void {
+    scopeOrder.remove(key);
+    scopeOrder.push(key);
+  }
+
+  static function removeScope(key: String): Void {
+    scopes.remove(key);
+    scopeOrder.remove(key);
+  }
+
+  static function isUnderAnyRoot(dir: String, roots: Array<String>): Bool {
+    final normDir = stripTrailingSlash(dir).toLowerCase();
+    for (root in roots) {
+      final normRoot = stripTrailingSlash(root).toLowerCase();
+      if (normDir == normRoot
+        || StringTools.startsWith(normDir, normRoot + '/'))
+        return true;
+    }
+    return false;
+  }
+
+  static function ensureTrailingSlash(path: String): String {
+    final norm = PathUtil.normalize(path);
+    return StringTools.endsWith(norm, '/') ? norm : norm + '/';
+  }
+
+  static function stripTrailingSlash(path: String): String {
+    var norm = PathUtil.normalize(path);
+    while (norm.length > 1 && StringTools.endsWith(norm, '/'))
+      norm = norm.substr(0, norm.length - 1);
+    return norm;
+  }
+
+  static function hasEntries<T>(map: Map<String, T>): Bool {
+    for (_ in map.keys())
+      return true;
+    return false;
+  }
+
+  static inline function isUpperAscii(code: Null<Int>): Bool {
+    return code != null && code >= 'A'.code && code <= 'Z'.code;
+  }
+
+  static inline function isIdentChar(code: Null<Int>): Bool {
+    if (code == null)
+      return false;
+    return (code >= 'a'.code && code <= 'z'.code)
+      || (code >= 'A'.code && code <= 'Z'.code)
+      || (code >= '0'.code && code <= '9'.code)
+      || code == '_'.code;
+  }
+}
+#end

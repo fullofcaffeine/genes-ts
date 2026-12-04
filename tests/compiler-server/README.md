@@ -1347,12 +1347,15 @@ regardless of caller or callee entry count. The rows:
   and a field of type `mr.reach.Hidden`, which nothing else names. When
   `Definer` stops making the companion (`'on'` to `'of'`, no other typed
   change), cold drops `mr/reach/Hidden.ts`: the row was `STALE` on
-  da5b15e7 and on 979f8a64 and is `module-may-leave` now. The first row is
-  a literal edit of `Definer` (a preview on every commit), not of
-  `mr.Button`: after an edit of `mr.Button`, Haxe reuses `Definer` from its
-  cache without running the macro, so the warm full request has no
-  companion and no `Hidden` while a cold build has both, a difference of
-  Haxe itself (genes-f8vc.14.39);
+  da5b15e7 and on 979f8a64 and is `module-may-leave` now. With
+  `WarmMacroDefinerGuard` (genes-f8vc.14.39), the group also exercises an
+  unrelated edit of `mr.Button` and an edit of `mr.reach.Owner` (the
+  `moduleDependency` target): the module request refuses with
+  `module-may-leave` and the warm full request invalidates `Definer.hx`
+  before typing so `OwnerCompanion` and `Hidden.ts` stay byte-identical
+  to cold. After `Definer` stops making the companion, the guard clears
+  its scope so a subsequent edit of `mr.Button` previews and only retypes
+  `mr.Button` and `mr.Main`;
 - `probe8-displaced-holder-and-module-dependency` (Fable on 932c1823): the
   same with the companion positioned in `Definer.hx`, `mr.reach.Other`
   calling a project macro that returns a `namedImport` call positioned in
