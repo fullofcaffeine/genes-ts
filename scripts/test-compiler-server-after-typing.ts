@@ -2170,7 +2170,124 @@ async function assertWarmMacroDefinerParity(
     }
   }
 
-  return "warm macro definer guard: probe7 (plain+reuse+--no-output), wildcard, regex, cross-define, init-macro, and genes.ts.Imports checks passed";
+  // 7. Coexisting non-built-in CLI `--macro` init flag + typing-time `probe7` orphan
+  //    (plus `-D` interleaving, `Owner.hx` edit, `Helper.hx` dependency edit while pending,
+  //    and `Definer.hx` stopping the companion) must never crash with "Type name ... is redefined".
+  {
+    const root = path.join(baseDir, "init-plus-typing-orphan");
+    const workspace = path.join(root, "workspace");
+    writeSource(workspace, "mr/DummyInit.hx",
+      "package mr;\n#if macro\nclass DummyInit {\n  public static function noop(): Void {}\n}\n#end\n");
+    writeSource(workspace, "mr/Main.hx",
+      "package mr;\nclass Main {\n  static function main() {\n"
+      + "    trace(mr.Button.label());\n    trace(mr.reach.Owner.text());\n"
+      + "    trace(mr.reach.Definer.text());\n  }\n}\n");
+    writeSource(workspace, "mr/Button.hx",
+      "package mr;\nclass Button {\n  public static function label(): String {\n"
+      + "    return 'Save';\n  }\n}\n");
+    writeSource(workspace, "mr/reach/Owner.hx",
+      "package mr.reach;\nclass Owner {\n  public static function text(): String {\n"
+      + "    return 'owner';\n  }\n}\n");
+    writeSource(workspace, "mr/reach/Hidden.hx",
+      "package mr.reach;\nclass Hidden {\n  public function new() {}\n}\n");
+    writeSource(workspace, "mr/reach/Helper.hx",
+      "package mr.reach;\nclass Helper {\n  public static function tag(): String {\n"
+      + "    return 'h1';\n  }\n}\n");
+    writeSource(workspace, "mr/reach/Gen.hx", genHx);
+    writeSource(workspace, "mr/reach/Definer.hx",
+      "package mr.reach;\nimport mr.reach.Helper;\nclass Definer {\n"
+      + "  public static function text(): String {\n"
+      + "    return Helper.tag() + ':' + Gen.companion('on');\n  }\n}\n");
+
+    const outCold = path.join(root, "out/cold/tree");
+    const outWarm = path.join(root, "out/warm/tree");
+    const outOther = path.join(root, "out/other/tree");
+    const descriptor = makeDescriptor(root, "reuse", "macro-definer-coexist");
+    const baseArgs = [...commonArgs(workspace, "mr.Main"), "--macro", "mr.DummyInit.noop()"];
+
+    const checkStep = async (
+      server: OwnedHaxeCompilerServer,
+      label: string,
+      extraArgs: ReadonlyArray<string>,
+      expectHidden: boolean
+    ): Promise<AfterTypingReport> => {
+      coldCount += 1;
+      const cold = await runBoundedProcess(
+        compiler.binary,
+        [...baseArgs, ...extraArgs, "-js", path.join(outCold, "index.ts")],
+        { cwd: workspace, timeoutMs, label: `macro-definer coexist cold ${label}` }
+      );
+      ok(cold.code === 0, `macro-definer coexist cold ${label} failed\n${resultText(cold)}`);
+      const coldTree = hashTree(outCold);
+      strictEqual(
+        coldTree.some((entry) => entry.path === "mr/reach/Hidden.ts"),
+        expectHidden,
+        `macro-definer coexist cold ${label}: Hidden.ts expectation mismatch`
+      );
+      rmSync(`${descriptor}.after-typing.json`, { force: true });
+      requestCount += 1;
+      const warm = await server.compile(
+        [...baseArgs, ...extraArgs, "-js", path.join(outWarm, "index.ts"),
+          "-D", `genes.dev_incremental=${descriptor}`],
+        `macro-definer coexist warm ${label}`,
+        timeoutMs,
+        workspace
+      );
+      ok(warm.code === 0, `macro-definer coexist warm ${label} failed\n${resultText(warm)}`);
+      deepStrictEqual(hashTree(outWarm), coldTree,
+        `macro-definer coexist warm ${label}: warm tree differs from cold`);
+      return reportFor(descriptor);
+    };
+
+    // Pass A: Button edit while pending -> promoted to definers -> second Button edit ->
+    // `-D variant_b` interleave -> Owner edit -> Definer stops companion -> settle.
+    const serverA = await OwnedHaxeCompilerServer.start(repoRoot, compiler);
+    try {
+      await checkStep(serverA, "first", [], true);
+      editSource(workspace, "mr/Button.hx", "return 'Save';", "return 'Store';");
+      await checkStep(serverA, "Button edit while pending", [], true);
+      editSource(workspace, "mr/Button.hx", "return 'Store';", "return 'Keep';");
+      await checkStep(serverA, "Button edit after promotion", [], true);
+
+      requestCount += 1;
+      const otherDef = await serverA.compile(
+        [...baseArgs, "-D", "variant_b", "-js", path.join(outOther, "index.ts")],
+        "macro-definer coexist variant_b",
+        timeoutMs,
+        workspace
+      );
+      ok(otherDef.code === 0, `macro-definer coexist variant_b failed\n${resultText(otherDef)}`);
+      editSource(workspace, "mr/Button.hx", "return 'Keep';", "return 'PostVariant';");
+      await checkStep(serverA, "after variant_b interleave", [], true);
+
+      editSource(workspace, "mr/reach/Owner.hx", "return 'owner';", "return 'owner2';");
+      await checkStep(serverA, "Owner edit", [], true);
+
+      editSource(workspace, "mr/reach/Definer.hx", "Gen.companion('on')", "Gen.companion('of')");
+      await checkStep(serverA, "Definer stops companion", [], false);
+      const settled = await checkStep(serverA, "settled after stop", [], false);
+      strictEqual(settled.typedAgain, 0,
+        `macro-definer coexist: expected typedAgain=0 after stop, got ${JSON.stringify(settled.typedAgainModules)}`);
+    } finally {
+      await serverA.stop();
+    }
+
+    // Pass B: fresh server where Definer's dependency `Helper.hx` is edited immediately
+    // after Build 1 (while `pendingInitOrphans` is still pending) must not collide.
+    editSource(workspace, "mr/reach/Definer.hx", "Gen.companion('of')", "Gen.companion('on')");
+    const serverB = await OwnedHaxeCompilerServer.start(repoRoot, compiler);
+    try {
+      await checkStep(serverB, "dep-edit first", [], true);
+      editSource(workspace, "mr/reach/Helper.hx", "return 'h1';", "return 'h2';");
+      await checkStep(serverB, "Helper dep edit while pending", [], true);
+      editSource(workspace, "mr/reach/Owner.hx", "return 'owner2';", "return 'owner3';");
+      await checkStep(serverB, "Owner edit while pending (evicted cache)", [], true);
+    } finally {
+      await serverB.stop();
+    }
+  }
+
+  return "warm macro definer guard: probe7 (plain+reuse+--no-output), wildcard, regex, cross-define, init-macro, coexist, and genes.ts.Imports checks passed";
 }
 
 function sum(values: ReadonlyArray<number>): number {
