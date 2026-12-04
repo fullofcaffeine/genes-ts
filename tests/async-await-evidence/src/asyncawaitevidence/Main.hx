@@ -33,6 +33,8 @@ typedef AsyncEvidenceReport = {
   final overloadedAnonymousValue: String;
   final expectedLiteralValue: String;
   final nestedPromiseOverloadValue: String;
+  final outerMonoPromiseValue: String;
+  final privateCrossModuleValue: String;
   final authoredCastValue: String;
   final nestedSyncValue: String;
   final defaultValue: Int;
@@ -241,6 +243,31 @@ class Main {
       {attr: "data-role", expectedValue: "primary"})));
   }
 
+  /** Proves expected-first typing keeps outer unbound Promise monomorphs strongly typed. */
+  @:async
+  static function outerMonoPromiseAsync(useHolder: Bool): Promise<String> {
+    final holder = {pending: null};
+    final res: OverloadedElementSnapshot = await(useHolder
+      && holder.pending != null ? holder.pending : Promise.resolve({
+        text: "mono",
+        matched: true,
+        active: true
+      }));
+    holder.pending = Promise.resolve(res);
+    return '${res.text}:${res.matched}:${res.active}';
+  }
+
+  /** Proves awaited cross-module private typedefs expand safely without Dynamic fallback. */
+  @:async
+  static function privateCrossModuleAsync(): Promise<String> {
+    final consumed = OverloadedHandleStub.consumeHidden(await(Promise.resolve({
+      text: "hidden",
+      active: true
+    })));
+    final produced = await(OverloadedHandleStub.produceHidden());
+    return '${consumed}|${produced.text}:${produced.active}';
+  }
+
   static function promisedAsThenable(value: Int): Thenable<Int> {
     return Promise.resolve(value);
   }
@@ -357,6 +384,8 @@ class Main {
     final expectedLiteralValue = @:await expectedLiteralAsync(readyHandle);
     final nestedOverloadSnapshot = @:await nestedPromiseOverloadAsync(readyHandle);
     final nestedPromiseOverloadValue = nestedOverloadSnapshot == null ? "null" : '${nestedOverloadSnapshot.text}:${nestedOverloadSnapshot.matched}:${nestedOverloadSnapshot.active}';
+    final outerMonoPromiseValue = @:await outerMonoPromiseAsync(false);
+    final privateCrossModuleValue = @:await privateCrossModuleAsync();
     final authoredCastValue = @:await authoredCastAsync("42");
     final nestedSyncValue = @:await nestedSyncAsync();
     final defaultValue = @:await defaultAnonymousAsync();
@@ -382,6 +411,8 @@ class Main {
       overloadedAnonymousValue: overloadedAnonymousValue,
       expectedLiteralValue: expectedLiteralValue,
       nestedPromiseOverloadValue: nestedPromiseOverloadValue,
+      outerMonoPromiseValue: outerMonoPromiseValue,
+      privateCrossModuleValue: privateCrossModuleValue,
       authoredCastValue: authoredCastValue,
       nestedSyncValue: nestedSyncValue,
       defaultValue: defaultValue,

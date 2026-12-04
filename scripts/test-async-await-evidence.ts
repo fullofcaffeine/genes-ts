@@ -325,6 +325,8 @@ ok(tsSource.includes(
 ), "native async preserves strong final-field typedef return types for awaited overloaded callbacks");
 ok(tsSource.includes("return await handle.evaluate(function (element: HTMLElement, args: OverloadedEvalArgs)"),
   "awaited overloaded callback did not preserve strong DOM and named-record callback parameter types");
+ok(tsSource.includes("let holder_pending: globalThis.Promise<OverloadedElementSnapshot> | null = null;"),
+  "expected-first await typing polluted an outer unbound Promise monomorph");
 ok(tsSource.includes("NativeAsyncMarker.functionValue(value)"),
   "a same-named user member was incorrectly erased as compiler evidence");
 ok(tsSource.includes("const raw: (() => globalThis.Promise<number>) = async function"),
@@ -374,6 +376,8 @@ const expected = {
   overloadedAnonymousValue: "model:true:true",
   expectedLiteralValue: "guided:model:true:true:0",
   nestedPromiseOverloadValue: "model:true:true",
+  outerMonoPromiseValue: "mono:true:true",
+  privateCrossModuleValue: "hidden:true|produced:true",
   // A targetless Haxe cast is an erased assertion, not a runtime conversion.
   authoredCastValue: "42",
   nestedSyncValue: "42",
@@ -465,7 +469,12 @@ const invalidCases: ReadonlyArray<InvalidCase> = [
   },
   {
     main: "asyncawaitinvalid.WrongOverloadCallbackFieldType",
-    diagnostic: "text : Int",
+    diagnostic: "Int should be String",
+    standardDiagnostic: "[GENES-ASYNC-TARGET-001]"
+  },
+  {
+    main: "asyncawaitinvalid.WrongLocalFinalRecordFieldType",
+    diagnostic: "Int should be String",
     standardDiagnostic: "[GENES-ASYNC-TARGET-001]"
   },
   {

@@ -17,6 +17,12 @@ typedef OverloadedElementSnapshot = {
   final active: Bool;
 }
 
+/** Private final-field record used to test cross-module awaited expected types. */
+private typedef HiddenElementSnapshot = {
+  final text: String;
+  final active: Bool;
+}
+
 /**
  * Framework-neutral overloaded extern handle matching DOM-callback APIs whose
  * second overload accepts an element plus a named anonymous argument structure.
@@ -48,5 +54,13 @@ class OverloadedHandleStub {
         argument));
     };
     return cast {evaluate: evaluate};
+  }
+
+  public static function consumeHidden(snapshot: HiddenElementSnapshot): String {
+    return '${snapshot.text}:${snapshot.active}';
+  }
+
+  public static function produceHidden(): Promise<HiddenElementSnapshot> {
+    return Promise.resolve({text: "produced", active: true});
   }
 }
