@@ -1763,7 +1763,10 @@ class Generator {
           Context.onGenerate(_ -> RequestMeasure.mark('genes.on-generate'));
         }
         ModuleRequest.begin();
-        WarmMonomorphGuard.beginInit(warmServerRequest, requested != null && requested.kind.match(Module(_)));
+        final isModuleRequest = requested != null
+          && requested.kind.match(Module(_));
+        WarmMonomorphGuard.beginInit(warmServerRequest, isModuleRequest);
+        WarmMacroDefinerGuard.beginInit(isModuleRequest);
         TypeUtil.refreshCompilerTypes();
       }
       isolateCompilerOutput(alreadyInstalled);
@@ -1774,6 +1777,7 @@ class Generator {
       if (!alreadyInstalled) {
         TypedModuleInventory.install();
         WarmMonomorphGuard.install();
+        WarmMacroDefinerGuard.install();
         // Module requests (G3) only; without the incremental define this
         // registers nothing. Registered here, after the other installers,
         // as before; `ModuleRequest.begin` above only read the files.
