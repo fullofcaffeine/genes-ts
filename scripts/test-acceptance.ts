@@ -19,7 +19,10 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, "../..");
-const defaultTimeoutMs = 40 * 60_000;
+// Local unsharded runs execute all four acceptance shards serially; give them
+// the same 75-minute aggregate headroom used by the serial hosted smoke lane
+// (genes-59nc, genes-yt5j).
+const defaultTimeoutMs = 75 * 60_000;
 
 function timeoutFromEnvironment(): number {
   const raw = process.env.GENES_ACCEPTANCE_TIMEOUT_MS;

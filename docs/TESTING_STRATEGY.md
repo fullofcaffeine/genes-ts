@@ -1188,13 +1188,18 @@ POSIX ownership also assumes that a process-group identifier is not reused by
 an unrelated process group between continuous liveness checks. A stronger
 adversarial non-reuse guarantee needs a different Linux ownership primitive.
 
-One 40-minute default deadline owns the complete local serial run. The
-initial bound uses ten successful required-job samples. Its p50 was 1,726
-seconds, and its p95 was 1,803
-seconds. Forty minutes adds approximately 33 percent to that whole-job p95.
+One 75-minute default deadline owns the complete local serial run (raised from
+40 minutes to match the serial hosted smoke lane so loaded local runs do not
+expire at the final `examples` gate; see `genes-59nc` and `genes-yt5j`). The
+original 40-minute bound used ten fast hosted samples (p50 1,726 s, p95 1,803 s)
+without headroom for loaded local or slow hosted runners.
 It does not invent unsupported limits for individual subgates. If the deadline
-expires, the runner terminates only the active private process group. The error
-and retained state name the active subgate and its log. `SIGINT` and `SIGTERM`
+expires, the runner terminates only the active private process group. The thrown
+error names the active subgate, the exhausted aggregate owner budget, how many
+prior gates ran and how long they took, and the last meaningful output line (or
+the gate command when no output arrived). Retained `state.json` records the
+active gate, aggregate budget, per-gate statuses and durations, command, and log
+path (where the bounded output lives). `SIGINT` and `SIGTERM`
 use the same owned-tree cleanup before the aggregate exits, so cancelling a
 local run does not leave a compiler server or browser fixture behind. Set
 `GENES_ACCEPTANCE_TIMEOUT_MS` only for a focused owner test, a reviewed local
@@ -1214,9 +1219,9 @@ budgets now have real headroom:
 
 The gap between the owner deadline and the job limit pays for setup and owned
 cleanup, and in the shard lane also for evidence upload. These are safety backstops, not compiler
-performance budgets. The focused test-plan route keeps its existing outer
-bound. Thus, the owner gets the first opportunity to
-clean its tree and publish evidence.
+performance budgets. The focused test-plan route keeps a five-minute outer
+bound above the local owner deadline (80 minutes vs. 75 minutes). Thus, the
+owner gets the first opportunity to clean its tree and publish evidence.
 
 `test:acceptance` is the normal stable pull-request owner for the focused
 direct-module-binding and strict-array-index contracts. The direct-binding

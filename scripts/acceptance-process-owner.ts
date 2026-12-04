@@ -595,10 +595,32 @@ export async function terminateAcceptanceProcessTree(
   );
 }
 
+const maxTimeoutDiagnosticLineChars = 200;
+
+function lastMeaningfulOutputLine(buffer: Buffer): string | null {
+  const lines = buffer.toString("utf8").split(/\r?\n|\r/u);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = (lines[index] ?? "")
+      .replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, "")
+      .replace(/[\u0000-\u001f\u007f]+/gu, " ")
+      .trim();
+    if (line.length === 0) continue;
+    if (line.startsWith("acceptance:")) continue;
+    if (line.startsWith("[genes acceptance output truncated:")) continue;
+    const compact = line.replace(/\s+/gu, " ");
+    const codePoints = Array.from(compact);
+    return codePoints.length <= maxTimeoutDiagnosticLineChars
+      ? compact
+      : `${codePoints.slice(0, maxTimeoutDiagnosticLineChars - 3).join("")}...`;
+  }
+  return null;
+}
+
 /** Internal semantic and adapter seams; production callers cannot replace the observer. */
 export const acceptanceProcessOwnerTestOnly = {
   waitForProcessGroupExit,
-  runProcessProbe
+  runProcessProbe,
+  lastMeaningfulOutputLine
 } as const;
 
 export class AcceptanceInterruptedError extends Error {
@@ -1028,7 +1050,14 @@ export class AcceptanceProcessOwner {
         throw new AcceptanceInterruptedError(facts.interruption);
       }
       if (facts.timedOut) {
-        throw new Error(`Acceptance timed out before ${gate.id} started; log: ${logPath}`);
+        const priorGates = this.states.slice(0, -1);
+        const priorDurationMs = priorGates.reduce((sum, entry) => sum + (entry.durationMs ?? 0), 0);
+        throw new Error(
+          `Acceptance timed out before ${gate.id} started`
+          + ` (aggregate budget ${String(this.options.timeoutMs)}ms exhausted;`
+          + ` ${String(priorGates.length)} prior gate(s) took ${String(priorDurationMs)}ms);`
+          + ` log: ${logPath}`
+        );
       }
       const cause = facts.logError ?? facts.outputError ?? facts.executionError;
       if (cause !== null) throw cause;
@@ -1309,8 +1338,17 @@ export class AcceptanceProcessOwner {
         );
       }
       if (status === "timed-out") {
+        const priorGates = this.states.slice(0, -1);
+        const priorDurationMs = priorGates.reduce((sum, entry) => sum + (entry.durationMs ?? 0), 0);
+        const lastLine = lastMeaningfulOutputLine(output.materialize());
+        const waitingOn = lastLine === null
+          ? `command: ${[gate.command, ...gate.args].join(" ")}`
+          : `last output: ${lastLine}`;
         throw new Error(
-          `Acceptance timed out in ${gate.id} after ${String(terminal.durationMs)}ms; log: ${logPath}`
+          `Acceptance timed out in ${gate.id} after ${String(terminal.durationMs)}ms`
+          + ` (aggregate budget ${String(this.options.timeoutMs)}ms exhausted;`
+          + ` ${String(priorGates.length)} prior gate(s) took ${String(priorDurationMs)}ms;`
+          + ` ${waitingOn}); log: ${logPath}`
         );
       }
       const cause = facts.logError
