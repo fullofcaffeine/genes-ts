@@ -110,10 +110,26 @@ for (const invalid of ["", "\n", "0\n", "1\n", "-2\n", "12", "12x\n", "900719925
 strictEqual(parsePidMarker("12345\n"), 12345);
 
 strictEqual(
+  acceptanceProcessOwnerTestOnly.lastMeaningfulOutputLine(Buffer.alloc(0)),
+  null
+);
+strictEqual(
   acceptanceProcessOwnerTestOnly.lastMeaningfulOutputLine(
     Buffer.from("acceptance:start gate\n\nacceptance:timed-out gate\n")
   ),
   null
+);
+strictEqual(
+  acceptanceProcessOwnerTestOnly.lastMeaningfulOutputLine(
+    Buffer.from("\u0000\u0007\u001b[2K\u007f\r\n")
+  ),
+  null
+);
+strictEqual(
+  acceptanceProcessOwnerTestOnly.lastMeaningfulOutputLine(
+    Buffer.from("spinner 1\r\u001b[32mfinal\u0000step\u001b[0m\n")
+  ),
+  "final step"
 );
 strictEqual(
   acceptanceProcessOwnerTestOnly.lastMeaningfulOutputLine(
@@ -1512,6 +1528,33 @@ try {
       args: [probe, "grandchild"]
     }),
     /Acceptance timed out in second-hung after \d+ms \(aggregate budget 15000ms exhausted; 1 prior gate\(s\) took \d+ms; last output: probe:grandchild:\d+\)/u
+  );
+  await rejects(
+    multiGateTimeout.run({
+      id: "third-pre-start",
+      command: process.execPath,
+      args: [probe, "healthy"]
+    }),
+    /Acceptance timed out before third-pre-start started \(aggregate budget 15000ms exhausted; 2 prior gate\(s\) took \d+ms\)/u
+  );
+
+  const silentTimeoutRoot = path.join(reportRoot, "silent-timeout");
+  const silentTimeout = new AcceptanceProcessOwner({
+    cwd: repoRoot,
+    reportRoot: silentTimeoutRoot,
+    timeoutMs: 1_500,
+    terminationGraceMs: 100,
+    stdout: new ImmediateSink(),
+    stderr: new ImmediateSink(),
+    limits: { statePublicationMs: processStartupTimeoutMs }
+  });
+  await rejects(
+    silentTimeout.run({
+      id: "silent-hung",
+      command: process.execPath,
+      args: ["-e", "setInterval(() => {}, 60000)"]
+    }),
+    /Acceptance timed out in silent-hung after \d+ms \(aggregate budget 1500ms exhausted; 0 prior gate\(s\) took 0ms; command: .* -e setInterval\(\(\) => \{\}, 60000\)\)/u
   );
 
   const healthyRoot = path.join(reportRoot, "healthy");

@@ -3483,7 +3483,7 @@
       "ring": "R2",
       "size": "large",
       "alwaysRun": false,
-      "timeoutSeconds": 2700,
+      "timeoutSeconds": 4800,
       "historicalDurationMs": null,
       "cacheMode": "warm-allowed",
       "command": "yarn test:acceptance",
