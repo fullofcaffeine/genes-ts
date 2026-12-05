@@ -234,6 +234,10 @@ type ModuleReport = {
   readonly hashedSources?: ReadonlyArray<string>;
   /** Files of the stored program that the status rule trusted; absent before genes-f8vc.14.11. */
   readonly trustedSources?: number;
+  /** Stored `--macro include(...)` entries trusted by directory status; absent before genes-f8vc.14.29. */
+  readonly trustedIncludes?: number;
+  /** Stored `--macro include(...)` entries walked in this request; absent before genes-f8vc.14.29. */
+  readonly walkedIncludes?: number;
   /**
    * What the request did with the stored records (genes-f8vc.14.8):
    * `advanced` after a preview, `kept` after a refusal, or `dropped: <why>`
@@ -3418,6 +3422,81 @@ function extraRootGroups(): ReadonlyArray<Group> {
         { id: "wrong argument: an array where include takes a Bool (include-changed)",
           apply: button("return 'Save';", "return 'Save!';"),
           module: "mr.Button", expect: "include-changed" }
+      ]
+    },
+    {
+      // genes-f8vc.14.29: once included directories settle past TIME_GRAIN_MS,
+      // module requests trust their directory status instead of re-walking,
+      // while still checking declaration-less (`empty`) files in place and
+      // re-walking immediately when any included directory changes.
+      name: "roots-include-stat-cache",
+      dce: "std",
+      files: {
+        ...includeFiles,
+        "mr/inc/MacroOnly.hx": "package mr.inc;\n\n#if macro\nclass MacroOnly {}\n#end\n"
+      },
+      programRoots: ["--macro", "include('mr.inc')"],
+      steps: [
+        {
+          id: "include stat cache: directories settle and full request records settled status",
+          apply: () => {},
+          settleMs
+        },
+        {
+          id: "include stat cache: settled recursive include skips directory walk on POSIX",
+          apply: button("return 'Save';", "return 'Save!';"),
+          module: "mr.Button",
+          expect: "preview",
+          check: (report, label) => {
+            if (process.platform === "win32") {
+              strictEqual(report.trustedIncludes, 0, `${label}: Windows never trusts directory status`);
+              strictEqual(report.walkedIncludes, 1, `${label}: Windows walks the include`);
+            } else {
+              strictEqual(report.trustedIncludes, 1, `${label}: expected settled include to hit status cache`);
+              strictEqual(report.walkedIncludes, 0, `${label}: expected settled include to skip directory walk`);
+            }
+          }
+        },
+        {
+          id: "include stat cache: in-place edit of declaration-less file in settled folder still refuses (include-changed)",
+          apply: () => {
+            editSource("mr/inc/MacroOnly.hx", "#if macro\nclass MacroOnly {}\n#end", "class MacroOnly {\n  public static function hi(): String return 'hi';\n}");
+            edit("Button.hx", "return 'Save!';", "return 'Save';");
+          },
+          module: "mr.Button",
+          expect: "include-changed"
+        },
+        {
+          id: "include stat cache: restore declaration-less file and let directories settle",
+          apply: () => {
+            editSource("mr/inc/MacroOnly.hx", "class MacroOnly {\n  public static function hi(): String return 'hi';\n}", "#if macro\nclass MacroOnly {}\n#end");
+          },
+          settleMs
+        },
+        {
+          id: "include stat cache: settled cache hits again after full request",
+          apply: button("return 'Save';", "return 'Save!';"),
+          module: "mr.Button",
+          expect: "preview",
+          check: (report, label) => {
+            if (process.platform !== "win32") {
+              strictEqual(report.trustedIncludes, 1, `${label}: expected settled include to hit status cache again`);
+              strictEqual(report.walkedIncludes, 0, `${label}: expected zero directory walks`);
+            }
+          }
+        },
+        {
+          id: "include stat cache: new file in settled recursive subfolder invalidates folder status (include-changed)",
+          apply: () => {
+            addSource("mr/inc/sub/Fresh.hx", rootClass("mr.inc.sub", "Fresh", "fresh"));
+            edit("Button.hx", "return 'Save!';", "return 'Save';");
+          },
+          module: "mr.Button",
+          expect: "include-changed",
+          check: (report, label) => {
+            strictEqual(report.walkedIncludes, 1, `${label}: changed subfolder must force a live directory walk`);
+          }
+        }
       ]
     },
     caffeineShapedGroup()

@@ -3,6 +3,7 @@ package genes.incremental;
 #if macro
 import genes.incremental.HaxeArguments.HaxeArgument;
 import genes.incremental.ModuleRequest.SourceContent;
+import genes.incremental.ModuleRequest.SourceStat;
 import haxe.macro.Context;
 import haxe.macro.Expr;
 import sys.FileSystem;
@@ -17,6 +18,17 @@ typedef EmptyIncludedModule = {
   final module: String;
   final file: String;
   final digest: String;
+}
+
+/**
+ * One directory path probed while listing an `include` line
+ * (`genes-f8vc.14.29`): `stat` is `null` when the path did not exist or was
+ * not a directory when listed; otherwise it holds the settled directory status
+ * (`size`, `mtime`, `ctime`, `ino`, `readAt`) read around `readDirectory`.
+ */
+typedef IncludeFolderCheck = {
+  final path: String;
+  final stat: Null<SourceStat>;
 }
 
 /**
@@ -51,6 +63,15 @@ typedef IncludeRoot = {
 
   /** The modules of `modules` without a declaration in the program. */
   final empty: Array<EmptyIncludedModule>;
+
+  /**
+   * Directory statuses observed when listing this `include` line, or `null`
+   * if a directory changed while listing it. A later module request skips the
+   * directory walk when every entry is settled and unchanged
+   * (`genes-f8vc.14.29`). Refreshed after an unchanged live re-walk once the
+   * folders settle. Not included in `ProgramRoots.text`.
+   */
+  var folders: Null<Array<IncludeFolderCheck>>;
 }
 
 /**
@@ -203,6 +224,18 @@ class ProgramRoots {
    * Request-local: `beginRequest` replaces it.
    */
   static var beginListed: Map<String, ListedFile> = new Map();
+
+  /** Count of `include` entries trusted via directory status in the last `includeFailure` call (`genes-f8vc.14.29`). */
+  public static var lastTrustedIncludes(default, null) = 0;
+
+  /** Count of `include` entries that walked their directories in the last `includeFailure` call (`genes-f8vc.14.29`). */
+  public static var lastWalkedIncludes(default, null) = 0;
+
+  /** Resets per-request include folder cache counters at the start of a request. */
+  public static function resetMetrics(): Void {
+    lastTrustedIncludes = 0;
+    lastWalkedIncludes = 0;
+  }
 
   /**
    * Walks the folders of the `include` lines of this request, reads each
@@ -365,45 +398,85 @@ class ProgramRoots {
 
   /**
    * Returns why the `include` lines of the stored full request may add
-   * other modules now, or `null` (`include-changed`). It lists each
-   * included folder again with the stored arguments and compares the
-   * modules, and the content of each listed module without a declaration.
+   * other modules now, or `null` (`include-changed`). When every directory
+   * probed for an `include` line has a settled, unchanged status
+   * (`foldersUnchanged`, `genes-f8vc.14.29`), the directory walk is skipped
+   * while still checking every listed module without a declaration (`empty`)
+   * for in-place content edits. Otherwise it walks the folders again, compares
+   * the modules, and refreshes the cached folder statuses when unchanged.
    * Example: a new file `app/domain/Tag.hx` under
-   * `include('app.domain', false)` gives
-   * "`include('app.domain', false)` now adds app.domain.Tag".
+   * `include('app.domain', false)` changes the folder's status, triggers a
+   * re-walk, and gives "`include('app.domain', false)` now adds
+   * app.domain.Tag".
    */
   public static function includeFailure(facts: ProgramRootsFacts): Null<String> {
+    resetMetrics();
     if (facts.unknown.length > 0)
       return facts.unknown[0];
     for (include in facts.includes) {
-      final now = [
-        for (found in includedFiles({
+      if (foldersUnchanged(include.folders)) {
+        lastTrustedIncludes++;
+      } else {
+        lastWalkedIncludes++;
+        final walked = includedFilesWithFolders({
           pack: include.pack,
           recursive: include.recursive,
           ignore: include.ignore,
           classPaths: include.classPaths,
           active: true
-        }))
-          found.module
-      ];
-      final before = new Map<String, Bool>();
-      for (name in include.modules)
-        before.set(name, true);
-      final after = new Map<String, Bool>();
-      for (name in now)
-        after.set(name, true);
-      for (name in now)
-        if (!before.exists(name))
-          return '`${include.text}` now adds $name';
-      for (name in include.modules)
-        if (!after.exists(name))
-          return '`${include.text}` no longer adds $name';
+        });
+        final now = [for (found in walked.files) found.module];
+        final before = new Map<String, Bool>();
+        for (name in include.modules)
+          before.set(name, true);
+        final after = new Map<String, Bool>();
+        for (name in now)
+          after.set(name, true);
+        for (name in now)
+          if (!before.exists(name))
+            return '`${include.text}` now adds $name';
+        for (name in include.modules)
+          if (!after.exists(name))
+            return '`${include.text}` no longer adds $name';
+        include.folders = walked.folders;
+      }
       for (empty in include.empty)
         if (ModuleRequest.readSource(empty.file).digest != empty.digest)
           return '`${include.text}` adds ${empty.module}, which had no '
             + 'declaration, and its file changed';
     }
     return null;
+  }
+
+  /**
+   * Returns true when every probed path in `folders` still has the exact same
+   * settled directory status as when the `include` listing was built
+   * (`genes-f8vc.14.29`). Uses the same racily-clean status rule as
+   * `ModuleRequest.holdsContent`: unsettled folders (modified within
+   * `TIME_GRAIN_MS` of reading) and Windows hosts always return false so a
+   * live walk runs instead.
+   */
+  static function foldersUnchanged(folders: Null<Array<IncludeFolderCheck>>): Bool {
+    if (folders == null || !ModuleRequest.statusRuleApplies())
+      return false;
+    final readAt = Sys.time() * 1000;
+    for (entry in folders) {
+      final kept = entry.stat;
+      if (kept == null) {
+        if (FileSystem.exists(entry.path) && FileSystem.isDirectory(entry.path))
+          return false;
+      } else {
+        if (!ModuleRequest.olderThanGrain(kept, kept.readAt))
+          return false;
+        if (!FileSystem.exists(entry.path)
+          || !FileSystem.isDirectory(entry.path))
+          return false;
+        final now = ModuleRequest.statusOf(entry.path, readAt);
+        if (now == null || !ModuleRequest.sameStatus(kept, now))
+          return false;
+      }
+    }
+    return true;
   }
 
   /** One text per root, sorted by kind, for the records text (`ModuleRequest.recordsText`). */
@@ -437,7 +510,11 @@ class ProgramRoots {
     final call = includeCallOf(text);
     if (call == null)
       return Left('Genes cannot read the arguments of `$text`');
-    final files = call.active ? includedFiles(call) : [];
+    final walked = call.active ? includedFilesWithFolders(call) : {
+      files: [],
+      folders: ([] : Array<IncludeFolderCheck>)
+    };
+    final files = walked.files;
     final modules = [];
     final empty = [];
     for (found in files) {
@@ -482,7 +559,8 @@ class ProgramRoots {
       ignore: call.ignore,
       classPaths: call.classPaths,
       modules: modules,
-      empty: empty
+      empty: empty,
+      folders: walked.folders
     });
   }
 
@@ -573,6 +651,22 @@ class ProgramRoots {
     module: String,
     file: String
   }> {
+    return includedFilesWithFolders(call).files;
+  }
+
+  /**
+   * Walks the directories of `call` (matching `haxe.macro.Compiler.include`)
+   * and records the before/after status of every probed directory so a later
+   * module request can skip `readDirectory` when all probed folders are
+   * settled and unchanged (`genes-f8vc.14.29`).
+   */
+  static function includedFilesWithFolders(call: IncludeCall): {
+    files: Array<{
+      module: String,
+      file: String
+    }>,
+    folders: Null<Array<IncludeFolderCheck>>
+  } {
     final ignore = call.ignore;
     final ignoreWildcard = [];
     final ignoreString = [];
@@ -592,14 +686,34 @@ class ProgramRoots {
           return true;
       return false;
     }
+    final readAt = Sys.time() * 1000;
+    final folders: Array<IncludeFolderCheck> = [];
+    final seenFolders = new Map<String, Bool>();
+    var stable = true;
     final found = [];
+    function recordFolder(path: String, stat: Null<SourceStat>): Void {
+      if (!stable || seenFolders.exists(path))
+        return;
+      seenFolders.set(path, true);
+      folders.push({path: path, stat: stat});
+    }
     function walk(pack: String): Void {
       final prefix = pack == '' ? '' : pack + '.';
       for (cp in call.classPaths) {
         final path = pack == '' ? cp : cp + '/' + pack.split('.').join('/');
-        if (!FileSystem.exists(path) || !FileSystem.isDirectory(path))
+        if (!FileSystem.exists(path) || !FileSystem.isDirectory(path)) {
+          recordFolder(path, null);
           continue;
-        for (file in FileSystem.readDirectory(path)) {
+        }
+        final before = ModuleRequest.statusOf(path, readAt);
+        final entries = FileSystem.readDirectory(path);
+        final after = ModuleRequest.statusOf(path, readAt);
+        if (before == null || after == null
+          || !ModuleRequest.sameStatus(before, after))
+          stable = false;
+        else
+          recordFolder(path, after);
+        for (file in entries) {
           if (StringTools.endsWith(file, '.hx')
             && file.substr(0, file.length - 3).indexOf('.') < 0) {
             if (file == 'import.hx')
@@ -617,7 +731,7 @@ class ProgramRoots {
       }
     }
     walk(call.pack);
-    return found;
+    return {files: found, folders: stable ? folders : null};
   }
 
   /** A string literal without interpolation, or `null`. */
