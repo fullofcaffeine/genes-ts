@@ -154,8 +154,9 @@ typedef ModuleProfile = {
  * text, sorted, each line once.
  *
  * Why per module: an accepted preview replaces the facts of its own module
- * and makes `externalUses` again from the facts of every module
- * (`externalUsesOf`), as a full request makes it from its declarations.
+ * and updates `externalUses` incrementally (`updateExternalUsesForModule`,
+ * genes-f8vc.14.17) to match what a full request makes from its declarations
+ * (`externalUsesOf`).
  * Example: `class Panel extends mr.Base` in `mr.Panel` gives the parent line
  * `mr.Base *`; `@:access(mr.Gadget)` on a class of `mr.GadgetUser` gives the
  * access `mr.Gadget`.
@@ -920,8 +921,9 @@ typedef ModuleRecordsReport = {
  * `IncrementalShadow.previewEntry` as a full request makes it). Every index
  * that reads several modules (`externalUses`, `storedUseCounts`,
  * `storedFeatureAnswers`, `storedReachers` and the others of
- * `commitProfiles`) is then made again from the facts of every module, by
- * the code that a full request uses (`deriveIndexes`). So the next module
+ * `commitProfiles`) is then updated incrementally for that module's old->new
+ * delta (`updateIndexesForModule`, genes-f8vc.14.17) so the indexes equal
+ * what a full request derives (`deriveIndexes`). So the next module
  * request compares with records that match the sources, never with records
  * of an older text. Example: `app.Card` and `app.Deck` both call
  * `StringTools.lpad`. A preview of `app.Card` removes its call (admitted:
@@ -1014,6 +1016,21 @@ class ModuleRequest {
    * (`accessReaches`).
    */
   @:persistent static var externalUses: Map<String, Bool> = new Map();
+
+  /**
+   * Reference counts for `externalUses` entries from foreign field references
+   * (`field <key>`) and subclass parent chains (`ModuleClassFacts.parents`), so
+   * an accepted preview updates `externalUses` incrementally for its one module
+   * (`genes-f8vc.14.17`).
+   */
+  @:persistent static var externalBaseCounts: Map<String, Int> = new Map();
+
+  /**
+   * Classes reached across modules by `@:access` (`<class> *`), kept separate
+   * from `externalBaseCounts` so an ordinary preview that does not change a
+   * module's `@:access` paths or class hierarchy skips the cross-module scan.
+   */
+  @:persistent static var externalAccessHits: Map<String, Bool> = new Map();
 
   /**
    * The proven content (`typedDigests`) of each source file and `import.hx`
@@ -1227,6 +1244,9 @@ class ModuleRequest {
     Array<String>> = new Map();
   @:persistent static var storedHaxePrinter = false;
 
+  /** Count of cached modules with `usedHaxePrinter == true`, for incremental updates (`genes-f8vc.14.17`). */
+  @:persistent static var storedHaxePrinterCount = 0;
+
   /**
    * The extern classes and interfaces (full names) that a class of the
    * stored program extends or implements, when that class is one that
@@ -1234,6 +1254,9 @@ class ModuleRequest {
    * `dependent` use line that names one of them is checked.
    */
   @:persistent static var storedExternBases: Map<String, Bool> = new Map();
+
+  /** Reference counts for `storedExternBases` across stored module profiles (`genes-f8vc.14.17`). */
+  @:persistent static var storedExternBaseCounts: Map<String, Int> = new Map();
 
   /**
    * For each `<class> <name>` of `DceStdUses.extensionCallsOf`, the stored
@@ -3573,8 +3596,9 @@ class ModuleRequest {
    * imported positions), its stored epochs, its declaration facts, its
    * proven file content, its shape, its `-dce std` facts and its class
    * facts, and its generation cache entry (`GenerationCache.advance`). It
-   * then makes every index that reads several modules again
-   * (`deriveIndexes`), notes the module in `advancedModules`, and moves its
+   * then updates every multi-module index incrementally for `module`
+   * (`updateIndexesForModule`, genes-f8vc.14.17), notes the module in
+   * `advancedModules`, and moves its
    * file from `typedAlone` to `deferredFiles`, so that later module requests
    * reuse the module that Haxe typed here.
    *
@@ -3610,6 +3634,7 @@ class ModuleRequest {
     final shape = requestShape;
     final proven = content != null && content.digest != UNKNOWN_DIGEST
       && content.digest != MISSING_DIGEST;
+    final oldEntry = GenerationCache.entry(module);
     var why: Null<String> = null;
     if (entry == null)
       why = 'the request made no cache entry for $module';
@@ -3621,14 +3646,21 @@ class ModuleRequest {
       why = 'the -dce std facts of $module are not known';
     else if (!GenerationCache.advance(module, entry))
       why = 'the generation cache cannot take the entry of $module';
-    if (why != null || file == null || content == null || shape == null) {
+    if (why != null
+      || file == null
+      || content == null
+      || shape == null
+      || entry == null) {
       drop();
       recordsResult = 'dropped: ${why ?? 'unknown'}';
       return;
     }
+    final oldRecord = records.get(module);
+    final oldProfile = profileCache.get(module);
+    final oldClasses = storedClassFacts.get(module);
     final epochs = GenerationChangeSet.epochs(module);
     RequestMeasure.recordsWritten();
-    records.set(module, {
+    final newRecord: ModuleRecord = {
       epochs: epochs,
       kept: keptLines(facts.types),
       foreignRefs: facts.references.foreign,
@@ -3637,7 +3669,8 @@ class ModuleRequest {
       positions: importedPositions(facts.types),
       foreignFacts: genes.ts.SignatureCache.foreignAnonFactsOf(module),
       foreignFields: foreignFieldsOf(facts.types)
-    });
+    };
+    records.set(module, newRecord);
     storedEpochs.set(module, epochs);
     final targetFacts = requestFacts.get(module);
     if (targetFacts == null)
@@ -3658,7 +3691,8 @@ class ModuleRequest {
       storedClassFacts.remove(module);
     else
       storedClassFacts.set(module, classes);
-    deriveIndexes();
+    updateIndexesForModule(module, file, oldRecord, newRecord, oldClasses,
+      classes, oldProfile, profile, oldEntry, entry);
     advancedModules.set(module, true);
     if (typedAlone.indexOf(file) >= 0) {
       typedAlone = [for (item in typedAlone) if (item != file) item];
@@ -3675,13 +3709,345 @@ class ModuleRequest {
    * from the stored facts of each module: `externalUses` from the records
    * and the class facts (`externalUsesOf`), and the `-dce std` indexes from
    * the `-dce std` facts and the generation cache entries
-   * (`commitProfiles`). A full request calls it when it commits, and an
-   * accepted preview after it replaced the facts of its module
-   * (`previewCommitted`), so both make the indexes with the same code.
+   * (`commitProfiles`). A full request calls this when it commits, while an
+   * accepted preview applies the exact one-module delta in
+   * `updateIndexesForModule` (`genes-f8vc.14.17`).
    */
   static function deriveIndexes(): Void {
     externalUses = externalUsesOf();
     commitProfiles(profileCache);
+  }
+
+  /**
+   * Updates every multi-module index for one accepted preview (`module`)
+   * without rebuilding over every stored module (`genes-f8vc.14.17`).
+   *
+   * Why: rebuilding `externalUses` and all `-dce std` indexes across hundreds
+   * of modules takes ~300 ms per preview on production projects, exceeding the
+   * entire preview parity budget. An accepted preview changes only one
+   * module's record, class facts, `-dce std` profile, and generation-cache
+   * entry, so updating each index by the old->new delta produces the exact
+   * same state as `deriveIndexes()` in time proportional to that one module.
+   */
+  static function updateIndexesForModule(module: String, file: String,
+      oldRecord: Null<ModuleRecord>, newRecord: ModuleRecord,
+      oldClasses: Null<ModuleClassFacts>, newClasses: Null<ModuleClassFacts>,
+      oldProfile: Null<ModuleProfile>, newProfile: Null<ModuleProfile>,
+      oldEntry: Null<CachedModule>, newEntry: CachedModule): Void {
+    updateExternalUsesForModule(oldRecord, newRecord, oldClasses, newClasses);
+    if (!DceStdUses.stdProfile())
+      return;
+    if (Path.withoutDirectory(file) == 'import.hx' || newProfile == null) {
+      commitProfiles(profileCache);
+      return;
+    }
+    updateProfilesForModule(module, oldProfile, newProfile, oldEntry, newEntry);
+  }
+
+  /**
+   * Applies one module's old->new delta to `externalUses`, keeping the
+   * invariant `externalUses.exists(k) <=> externalBaseCounts.exists(k) ||
+   * externalAccessHits.exists(k)`.
+   */
+  static function updateExternalUsesForModule(oldRecord: Null<ModuleRecord>,
+      newRecord: ModuleRecord, oldClasses: Null<ModuleClassFacts>,
+      newClasses: Null<ModuleClassFacts>): Void {
+    if (oldRecord != null)
+      for (line in oldRecord.foreignRefs)
+        if (StringTools.startsWith(line, 'field ')) {
+          final key = line.substr('field '.length);
+          if (decrementCount(externalBaseCounts, key) == 0
+            && !externalAccessHits.exists(key))
+            externalUses.remove(key);
+        }
+    if (oldClasses != null)
+      for (line in oldClasses.parents)
+        if (decrementCount(externalBaseCounts, line) == 0
+          && !externalAccessHits.exists(line))
+          externalUses.remove(line);
+    for (line in newRecord.foreignRefs)
+      if (StringTools.startsWith(line, 'field ')) {
+        final key = line.substr('field '.length);
+        incrementCount(externalBaseCounts, key);
+        externalUses.set(key, true);
+      }
+    if (newClasses != null)
+      for (line in newClasses.parents) {
+        incrementCount(externalBaseCounts, line);
+        externalUses.set(line, true);
+      }
+    if (!sameAccessFacts(oldClasses, newClasses)) {
+      for (key in externalAccessHits.keys())
+        if (!externalBaseCounts.exists(key))
+          externalUses.remove(key);
+      externalAccessHits = computeExternalAccessHits();
+      for (key in externalAccessHits.keys())
+        externalUses.set(key, true);
+    }
+  }
+
+  /**
+   * Applies one module's old->new delta to the `-dce std` indexes maintained
+   * by `commitProfiles`.
+   */
+  static function updateProfilesForModule(module: String,
+      oldProfile: Null<ModuleProfile>, newProfile: ModuleProfile,
+      oldEntry: Null<CachedModule>, newEntry: CachedModule): Void {
+    // 1. `storedUses` and `storedUseCounts`.
+    final oldUses = oldProfile == null ? null : oldProfile.uses;
+    final newUses = newProfile.uses;
+    if (oldUses != null)
+      for (line in oldUses)
+        decrementCount(storedUseCounts, line);
+    if (newUses != null) {
+      storedUses.set(module, newUses);
+      for (line in newUses)
+        incrementCount(storedUseCounts, line);
+    } else
+      storedUses.remove(module);
+
+    // 2. `storedDependencies`.
+    storedDependencies.set(module, newProfile.dependencies);
+
+    // 3. `storedListeners`.
+    if (oldProfile != null)
+      for (item in oldProfile.listeners) {
+        final tab = item.indexOf('\t');
+        removeOneFromMapList(storedListeners, item.substr(0, tab),
+          item.substr(tab + 1));
+      }
+    for (item in newProfile.listeners) {
+      final tab = item.indexOf('\t');
+      pushToMapList(storedListeners, item.substr(0, tab), item.substr(tab + 1));
+    }
+
+    // 4. `storedOpaqueMacros`.
+    final wasOpaque = oldProfile != null && oldProfile.opaqueMacro;
+    if (newProfile.opaqueMacro)
+      storedOpaqueMacros.set(module, true);
+    else
+      storedOpaqueMacros.remove(module);
+
+    // 5. `storedExternBases` and `storedExternBaseCounts`.
+    if (oldProfile != null)
+      for (base in oldProfile.externBases)
+        if (decrementCount(storedExternBaseCounts, base) == 0)
+          storedExternBases.remove(base);
+    for (base in newProfile.externBases) {
+      incrementCount(storedExternBaseCounts, base);
+      storedExternBases.set(base, true);
+    }
+
+    // 6. `storedExtensionCalls`.
+    if (oldProfile != null)
+      for (line in oldProfile.extensionCalls)
+        removeOneFromMapList(storedExtensionCalls, line, module);
+    for (line in newProfile.extensionCalls)
+      pushToMapList(storedExtensionCalls, line, module);
+
+    // 7. `storedPrivateAccess`: only `module` can change unless its
+    // `opaqueMacro` bit flipped (which can affect modules depending on it).
+    if (wasOpaque == newProfile.opaqueMacro) {
+      final reason = privateAccessReasonOf(newProfile, profileCache);
+      if (reason != null)
+        storedPrivateAccess.set(module, reason);
+      else
+        storedPrivateAccess.remove(module);
+    } else {
+      for (name => profile in profileCache) {
+        final reason = privateAccessReasonOf(profile, profileCache);
+        if (reason != null)
+          storedPrivateAccess.set(name, reason);
+        else
+          storedPrivateAccess.remove(name);
+      }
+    }
+
+    // 8. `storedPrivateStructures`.
+    if (newProfile.privateStructure)
+      storedPrivateStructures.set(module, true);
+    else
+      storedPrivateStructures.remove(module);
+
+    // 9. `storedFeatureAnswers`: skip full scan when feature answers are
+    // unchanged (the common body-edit case).
+    final answersIdentical = oldEntry != null
+      && sameStrings(oldEntry.answers, newEntry.answers);
+    if (!answersIdentical
+      && !sameStrings(featureAnswersOf(oldEntry), featureAnswersOf(newEntry)))
+      storedFeatureAnswers = rebuildFeatureAnswers();
+
+    // 10. `storedReachers`: diff unique walk steps of `oldEntry` vs `newEntry`.
+    final oldSteps = reacherStepsOf(oldEntry);
+    final newSteps = reacherStepsOf(newEntry);
+    for (step in oldSteps.keys())
+      if (!newSteps.exists(step))
+        removeOneFromMapList(storedReachers, step, module);
+    for (step in newSteps.keys())
+      if (!oldSteps.exists(step)) {
+        final list = storedReachers.get(step);
+        if (list == null)
+          storedReachers.set(step, [module]);
+        else if (list.indexOf(module) < 0)
+          list.push(module);
+      }
+
+    // 11. `storedHaxePrinter` and `storedHaxePrinterCount`.
+    if (oldEntry != null && oldEntry.usedHaxePrinter)
+      storedHaxePrinterCount--;
+    if (newEntry.usedHaxePrinter)
+      storedHaxePrinterCount++;
+    storedHaxePrinter = storedHaxePrinterCount > 0;
+  }
+
+  static function incrementCount(counts: Map<String, Int>, key: String): Int {
+    final next = (counts.get(key) ?? 0) + 1;
+    counts.set(key, next);
+    return next;
+  }
+
+  static function decrementCount(counts: Map<String, Int>, key: String): Int {
+    final next = (counts.get(key) ?? 0) - 1;
+    if (next <= 0) {
+      counts.remove(key);
+      return 0;
+    }
+    counts.set(key, next);
+    return next;
+  }
+
+  static function pushToMapList(map: Map<String, Array<String>>, key: String,
+      value: String): Void {
+    final list = map.get(key);
+    if (list == null)
+      map.set(key, [value]);
+    else
+      list.push(value);
+  }
+
+  static function removeOneFromMapList(map: Map<String, Array<String>>,
+      key: String, value: String): Void {
+    final list = map.get(key);
+    if (list == null)
+      return;
+    final index = list.indexOf(value);
+    if (index < 0)
+      return;
+    list.splice(index, 1);
+    if (list.length == 0)
+      map.remove(key);
+  }
+
+  static function sameStrings(left: Array<String>, right: Array<String>): Bool {
+    if (left.length != right.length)
+      return false;
+    for (i in 0...left.length)
+      if (left[i] != right[i])
+        return false;
+    return true;
+  }
+
+  static function sameNullableStrings(left: Null<Array<String>>,
+      right: Null<Array<String>>): Bool {
+    if (left == null && right == null)
+      return true;
+    if (left == null || right == null)
+      return false;
+    return sameStrings(left, right);
+  }
+
+  static function sameAccessFacts(left: Null<ModuleClassFacts>,
+      right: Null<ModuleClassFacts>): Bool {
+    if (left == null && right == null)
+      return true;
+    if (left == null || right == null)
+      return false;
+    if (!sameStrings(left.accesses, right.accesses))
+      return false;
+    if (left.classes.length != right.classes.length)
+      return false;
+    for (i in 0...left.classes.length) {
+      final a = left.classes[i];
+      final b = right.classes[i];
+      if (a.name != b.name || !sameNullableStrings(a.reach, b.reach))
+        return false;
+    }
+    return true;
+  }
+
+  static function featureAnswersOf(entry: Null<CachedModule>): Array<String> {
+    if (entry == null)
+      return [];
+    final out = [];
+    for (line in entry.answers)
+      if (GenerationCache.parseAnswer(line).kind == 'feature')
+        out.push(line);
+    out.sort(compareStrings);
+    return out;
+  }
+
+  static function reacherStepsOf(entry: Null<CachedModule>): Map<String, Bool> {
+    final steps = new Map<String, Bool>();
+    if (entry == null)
+      return steps;
+    for (visit in entry.visits)
+      for (step in visit.steps)
+        steps.set('${step.module}|${step.key}', true);
+    return steps;
+  }
+
+  static function privateAccessReasonOf(profile: ModuleProfile,
+      profiles: Map<String, ModuleProfile>): Null<String> {
+    var reason = profile.privateReach;
+    // A project macro can return private-access code from a file that
+    // is not a module of the program, or read the fields of any class
+    // (a serializer that lists them).
+    if (reason == null && profile.opaqueMacro)
+      reason = 'defines a project macro function';
+    if (reason == null)
+      for (dependency in profile.dependencies) {
+        final loaded = profiles.get(dependency);
+        if (loaded != null && loaded.opaqueMacro) {
+          reason = 'loads the project macro module $dependency';
+          break;
+        }
+      }
+    return reason;
+  }
+
+  static function rebuildFeatureAnswers(): Map<String, String> {
+    final answers = new Map<String, String>();
+    function addAnswer(line: String): Void {
+      final answer = GenerationCache.parseAnswer(line);
+      if (answer.kind == 'feature')
+        answers.set(answer.name, answer.answer);
+    }
+    for (line in GenerationCache.globalAnswers())
+      addAnswer(line);
+    for (name in GenerationCache.storedModules()) {
+      final stored = GenerationCache.entry(name);
+      if (stored == null)
+        continue;
+      for (line in stored.answers)
+        addAnswer(line);
+    }
+    return answers;
+  }
+
+  static function computeExternalAccessHits(): Map<String, Bool> {
+    final accesses: Array<{path: String, module: String}> = [];
+    for (module => facts in storedClassFacts)
+      for (path in facts.accesses)
+        accesses.push({path: path, module: module});
+    final hits = new Map<String, Bool>();
+    if (accesses.length > 0)
+      for (module => facts in storedClassFacts)
+        for (cls in facts.classes)
+          for (access in accesses)
+            if (access.module != module
+              && accessReaches(access.path, cls.reach))
+              hits.set('${cls.name} *', true);
+    return hits;
   }
 
   /**
@@ -3759,25 +4125,25 @@ class ModuleRequest {
    *   (`visibleShape`).
    */
   static function externalUsesOf(): Map<String, Bool> {
+    final baseCounts = new Map<String, Int>();
     final uses = new Map<String, Bool>();
     for (record in records)
       for (line in record.foreignRefs)
-        if (StringTools.startsWith(line, 'field '))
-          uses.set(line.substr('field '.length), true);
-    final accesses: Array<{path: String, module: String}> = [];
-    for (module => facts in storedClassFacts) {
-      for (line in facts.parents)
+        if (StringTools.startsWith(line, 'field ')) {
+          final key = line.substr('field '.length);
+          incrementCount(baseCounts, key);
+          uses.set(key, true);
+        }
+    for (_ => facts in storedClassFacts)
+      for (line in facts.parents) {
+        incrementCount(baseCounts, line);
         uses.set(line, true);
-      for (path in facts.accesses)
-        accesses.push({path: path, module: module});
-    }
-    if (accesses.length > 0)
-      for (module => facts in storedClassFacts)
-        for (cls in facts.classes)
-          for (access in accesses)
-            if (access.module != module
-              && accessReaches(access.path, cls.reach))
-              uses.set('${cls.name} *', true);
+      }
+    final accessHits = computeExternalAccessHits();
+    for (key in accessHits.keys())
+      uses.set(key, true);
+    externalBaseCounts = baseCounts;
+    externalAccessHits = accessHits;
     return uses;
   }
 
@@ -3841,9 +4207,9 @@ class ModuleRequest {
   /**
    * Makes the `-dce std` indexes (`storedUses` and the maps beside it) from
    * `profiles`, the `-dce std` facts of every module of the stored program,
-   * and from the generation cache entries. A full request passes its own
-   * facts (`requestProfiles`); an accepted preview passes the stored facts
-   * with those of its module replaced (`deriveIndexes`). Under another
+   * and from the generation cache entries. A full request calls this via
+   * `deriveIndexes`; an accepted preview applies the exact single-module delta
+   * in `updateProfilesForModule` (`genes-f8vc.14.17`). Under another
    * profile it keeps none, so a module request there takes the strict rule.
    */
   static function commitProfiles(profiles: Map<String, ModuleProfile>): Void {
@@ -3874,21 +4240,20 @@ class ModuleRequest {
     storedListeners = listeners;
     storedOpaqueMacros = opaque;
     final bases = new Map<String, Bool>();
+    final baseCounts = new Map<String, Int>();
     if (DceStdUses.stdProfile())
       for (_ => profile in profiles)
-        for (base in profile.externBases)
+        for (base in profile.externBases) {
+          incrementCount(baseCounts, base);
           bases.set(base, true);
+        }
     storedExternBases = bases;
+    storedExternBaseCounts = baseCounts;
     final calls = new Map<String, Array<String>>();
     if (DceStdUses.stdProfile())
       for (module => profile in profiles)
-        for (line in profile.extensionCalls) {
-          final list = calls.get(line);
-          if (list == null)
-            calls.set(line, [module]);
-          else
-            list.push(module);
-        }
+        for (line in profile.extensionCalls)
+          pushToMapList(calls, line, module);
     storedExtensionCalls = calls;
     // The modules whose code may see private fields of other modules
     // (`privateAccessors`). A module of the standard library or of Genes'
@@ -3898,20 +4263,7 @@ class ModuleRequest {
     final structures = new Map<String, Bool>();
     if (DceStdUses.stdProfile()) {
       for (module => profile in profiles) {
-        var reason = profile.privateReach;
-        // A project macro can return private-access code from a file that
-        // is not a module of the program, or read the fields of any class
-        // (a serializer that lists them).
-        if (reason == null && profile.opaqueMacro)
-          reason = 'defines a project macro function';
-        if (reason == null)
-          for (dependency in profile.dependencies) {
-            final loaded = profiles.get(dependency);
-            if (loaded != null && loaded.opaqueMacro) {
-              reason = 'loads the project macro module $dependency';
-              break;
-            }
-          }
+        final reason = privateAccessReasonOf(profile, profiles);
         if (reason != null)
           accessors.set(module, reason);
       }
@@ -3943,27 +4295,19 @@ class ModuleRequest {
     final counts = new Map<String, Int>();
     for (_ => lines in uses)
       for (line in lines)
-        counts.set(line, (counts.exists(line) ? counts.get(line) : 0) + 1);
+        incrementCount(counts, line);
     storedUseCounts = counts;
-    final answers = new Map<String, String>();
+    final answers = DceStdUses.stdProfile() ? rebuildFeatureAnswers() : new Map<String,
+      String>();
     final reachers = new Map<String, Array<String>>();
-    var printer = false;
+    var printerCount = 0;
     if (DceStdUses.stdProfile()) {
-      function addAnswer(line: String): Void {
-        final answer = GenerationCache.parseAnswer(line);
-        if (answer.kind == 'feature')
-          answers.set(answer.name, answer.answer);
-      }
-      for (line in GenerationCache.globalAnswers())
-        addAnswer(line);
       for (name in GenerationCache.storedModules()) {
         final stored = GenerationCache.entry(name);
         if (stored == null)
           continue;
         if (stored.usedHaxePrinter)
-          printer = true;
-        for (line in stored.answers)
-          addAnswer(line);
+          printerCount++;
         for (visit in stored.visits)
           for (step in visit.steps) {
             final text = '${step.module}|${step.key}';
@@ -3977,7 +4321,8 @@ class ModuleRequest {
     }
     storedFeatureAnswers = answers;
     storedReachers = reachers;
-    storedHaxePrinter = printer;
+    storedHaxePrinterCount = printerCount;
+    storedHaxePrinter = printerCount > 0;
   }
 
   /**
@@ -4048,6 +4393,8 @@ class ModuleRequest {
     storedHolders = new Map();
     storedTargetFacts = new Map();
     externalUses = new Map();
+    externalBaseCounts = new Map();
+    externalAccessHits = new Map();
     storedFiles = new Map();
     shapeCache = new Map();
     storedUses = new Map();
@@ -4060,7 +4407,9 @@ class ModuleRequest {
     storedUseCounts = new Map();
     storedReachers = new Map();
     storedHaxePrinter = false;
+    storedHaxePrinterCount = 0;
     storedExternBases = new Map();
+    storedExternBaseCounts = new Map();
     storedExtensionCalls = new Map();
     storedPrivateAccess = new Map();
     storedPrivateStructures = new Map();
