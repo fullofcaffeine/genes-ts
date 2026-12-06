@@ -149,6 +149,18 @@ typedef ModuleProfile = {
 }
 
 /**
+ * A non-requested module that Haxe typed again during a module request whose
+ * source file still holds its stored content digest (`genes-f8vc.14.13`).
+ */
+typedef SameBytesCandidate = {
+  final file: String;
+  final content: SourceContent;
+  final statChanged: Bool;
+  final dependencies: Array<String>;
+  final profile: Null<ModuleProfile>;
+}
+
+/**
  * What the classes of one module add to `ModuleRequest.externalUses`
  * besides the foreign references of its record (genes-f8vc.14.8). Plain
  * text, sorted, each line once.
@@ -1358,11 +1370,40 @@ class ModuleRequest {
   static var recordsResult = 'kept';
 
   /**
-   * The mark of the requested module that `retypeLater` started in this
-   * module request, with the module's file, until `settleRetypeMark` fires
-   * or keeps it; `null` when Haxe did not type the requested module.
+   * The mark of the requested module (and any proven same-bytes-retyped
+   * modules, `genes-f8vc.14.13`) that `retypeLater` started in this module
+   * request, with their files, until `settleRetypeMark` fires or keeps it;
+   * `null` when no waiting mark was armed.
    */
-  static var pendingRetype: Null<{token: String, file: Null<String>}> = null;
+  static var pendingRetype: Null<{token: String, files: Array<String>}> = null;
+
+  /**
+   * Non-requested modules retyped in this module request that passed the
+   * pre-DCE same-bytes checks in `afterSaveSteps` (`genes-f8vc.14.13`).
+   */
+  static var sameBytesCandidates: Map<String, SameBytesCandidate> = new Map();
+
+  /**
+   * Subset of `sameBytesCandidates` that passed every generator check in
+   * `decide` (`genes-f8vc.14.13`) and whose epochs/file stats `advance`
+   * refreshes when the preview commits.
+   */
+  static var sameBytesProven: Map<String, SameBytesCandidate> = new Map();
+
+  /**
+   * Redefined `genes.ts.Imports` holders whose definer is in `sameBytesProven`
+   * (`genes-f8vc.14.13`); `advance` records their live epochs in
+   * `sameBytesEpochs` so chained previews keep them cached.
+   */
+  static var sameBytesHolders: Array<String> = [];
+
+  /**
+   * Bookkeeping for epochs of modules retyped unchanged due to same-bytes
+   * saves (`genes-f8vc.14.13`). Kept separate from `storedEpochs` so
+   * `recordsText` stays equal to a full request and `GenerationCache` still
+   * re-emits them on the next full request. Cleared with `advancedModules`.
+   */
+  @:persistent static var sameBytesEpochs: Map<String, String> = new Map();
 
   /** The `-dce std` facts of each module of this request (see `storedUses`). */
   static var requestProfiles: Map<String, ModuleProfile> = new Map();
@@ -1464,6 +1505,9 @@ class ModuleRequest {
     advancedSnapshot = null;
     recordsResult = 'kept';
     pendingRetype = null;
+    sameBytesCandidates = new Map();
+    sameBytesProven = new Map();
+    sameBytesHolders = [];
     if (!Context.defined(IncrementalRequest.DEFINE))
       return;
     // Before any define is read (`definesKey`): Haxe's own dependency list
@@ -1657,6 +1701,49 @@ class ModuleRequest {
             stale.push(file);
           if (typed == null || !sameSinceRead(typed, now))
             changed.push({file: file, content: now});
+        }
+        // Snapshot any other stored source whose file status changed (for
+        // example a same-bytes save whose mtime moved, genes-f8vc.14.13)
+        // before Haxe types so `provenSource` can prove what bytes Haxe read.
+        // Only `-dce std` admits same-bytes retyped modules (it has
+        // `HaxeDependencies` for full dependency and macro-file proof).
+        // Nonexistent `import.hx` entries (`MISSING_DIGEST`) that stay missing
+        // do not trigger reads; `alone` files are always snapshotted before
+        // `invalidate`.
+        if (storedKey != null && DceStdUses.stdProfile()) {
+          final nowMs = Sys.time() * 1000;
+          final changedOther: Array<String> = [];
+          final unsettledOther: Array<String> = [];
+          for (other => stored in storedFiles) {
+            if (other == targetFile || preDigests.exists(other))
+              continue;
+            if (stored.digest == MISSING_DIGEST) {
+              if (statusOf(other, nowMs) == null)
+                preDigests.set(other, stored);
+              else
+                changedOther.push(other);
+              continue;
+            }
+            final kept = stored.stat;
+            final live = kept == null ? null : statusOf(other, nowMs);
+            if (kept != null && live != null && sameStatus(kept, live)) {
+              if (statusRuleApplies() && olderThanGrain(kept, kept.readAt))
+                preDigests.set(other, {digest: stored.digest, stat: live});
+              else
+                unsettledOther.push(other);
+            } else {
+              changedOther.push(other);
+            }
+          }
+          if (changedOther.length > 0) {
+            for (other in changedOther)
+              preDigests.set(other, readSource(other));
+            for (other in unsettledOther)
+              preDigests.set(other, readSource(other));
+          }
+          for (other in alone)
+            if (!preDigests.exists(other))
+              preDigests.set(other, readSource(other));
         }
         if (changed.length + alone.length > 0 || cacheFactsLost) {
           final early = typingMacrosBeforeGenes();
@@ -2812,6 +2899,7 @@ class ModuleRequest {
           profileSeconds += haxe.Timer.stamp() - profileStart;
         }
         final rootStart = haxe.Timer.stamp();
+        collectSameBytesCandidates(module, grouped);
         // Typed without the rest of the program, a type that another
         // module's use decides (a monomorph, for example
         // `static final items = []`) closes differently. The next full
@@ -3009,6 +3097,253 @@ class ModuleRequest {
   }
 
   /**
+   * Collects non-requested modules that Haxe typed again during a module
+   * request whose source file still holds its stored content digest and whose
+   * pre-DCE shape and profile match the stored program (`genes-f8vc.14.13`).
+   *
+   * `retypeLater` includes these candidates in the waiting retype mark so that
+   * an accepted preview does not force the next module request to retype them
+   * again, while a refused preview fires the mark immediately. Final generator
+   * checks (including `HaxeDependencies`, target/declaration facts, foreign
+   * anonymous facts, dependency closure, and same-bytes stat causality) run in
+   * `verifySameBytesRetyped`.
+   */
+  static function collectSameBytesCandidates(module: String,
+      grouped: Map<String, Array<Type>>): Void {
+    if (!DceStdUses.stdProfile())
+      return;
+    if (storedKey == null || storedKey != GenerationChangeSet.sessionKey())
+      return;
+    if (typingMacrosBeforeGenes().length > 0)
+      return;
+    final retyped = GenerationChangeSet.retypedModules();
+    final ownFile = moduleFiles.get(module);
+    for (name in retyped) {
+      if (name == module)
+        continue;
+      final otherList = grouped.get(name);
+      if (otherList == null || otherList.foreach(isExternClass))
+        continue;
+      final otherRecord = recordOf(name);
+      final otherEntry = GenerationCache.entry(name);
+      if (otherRecord == null || otherEntry == null
+        || otherEntry.epochs != otherRecord.epochs)
+        continue;
+      final storedShape = otherRecord.shape;
+      if (storedShape == null || storedShape.indexOf(MACRO_MARK) >= 0
+        || storedShape.indexOf(GENERIC_MARK) >= 0)
+        continue;
+      final otherFile = moduleFiles.get(name);
+      if (otherFile == null || otherFile == ownFile || otherFile == targetFile)
+        continue;
+      final stored = storedFiles.get(otherFile);
+      final typed = typedDigests.get(otherFile);
+      if (stored == null || typed == null || typed.digest == UNKNOWN_DIGEST
+        || typed.digest == MISSING_DIGEST || typed.digest != stored.digest)
+        continue;
+      if (opaqueBuildMacro(otherList) != null
+        || opaqueMacroModule(otherList, otherFile))
+        continue;
+      if (shapeOf(otherList) != storedShape)
+        continue;
+      final deps = DceStdUses.dependenciesOf(name, otherList,
+        DceStdUses.sourceText(otherFile));
+      var blockedDep = false;
+      for (dep in deps) {
+        if (dep == module || advancedModules.exists(dep)
+          || storedOpaqueMacros.exists(dep)) {
+          blockedDep = true;
+          break;
+        }
+        final depList = grouped.get(dep);
+        if (depList != null) {
+          if (opaqueMacroModule(depList, moduleFiles.get(dep))) {
+            blockedDep = true;
+            break;
+          }
+        } else {
+          // A `#if macro`-only class emits no JS declarations so it is absent
+          // from `grouped`; resolve its source file and block non-transparent
+          // project files.
+          final resolved = try Context.resolvePath(dep.split('.').join('/')
+            + '.hx') catch (_:haxe.Exception) null;
+          if (resolved != null && !transparentFile(resolved)) {
+            blockedDep = true;
+            break;
+          }
+        }
+      }
+      if (blockedDep)
+        continue;
+      final storedProfile = profileCache.get(name);
+      if (storedProfile == null)
+        continue;
+      final liveProfile = profileOf(name, otherList, '');
+      if (!sameStaticModuleProfile(liveProfile, storedProfile))
+        continue;
+      final typedStat = typed.stat;
+      final storedStat = stored.stat;
+      final statChanged = typedStat != null && storedStat != null
+        && !sameStatus(storedStat, typedStat);
+      sameBytesCandidates.set(name, {
+        file: otherFile,
+        content: typed,
+        statChanged: statChanged,
+        dependencies: deps,
+        profile: liveProfile
+      });
+    }
+  }
+
+  /**
+   * True when every pre-DCE `-dce std` fact of `live` except `epochs` and
+   * Haxe-added `dependencies` (verified in `verifySameBytesRetyped`) equals
+   * `stored`.
+   */
+  static function sameStaticModuleProfile(live: ModuleProfile,
+      stored: ModuleProfile): Bool {
+    return sameNullableStrings(live.uses, stored.uses)
+      && sameStrings(live.listeners, stored.listeners)
+      && live.opaqueMacro == stored.opaqueMacro
+      && sameStrings(live.externBases, stored.externBases)
+      && sameStrings(live.extensionCalls, stored.extensionCalls)
+      && live.privateReach == stored.privateReach
+      && live.privateStructure == stored.privateStructure;
+  }
+
+  /**
+   * Proves which non-requested retyped modules (`candidateNames`) were retyped
+   * solely due to a same-bytes file-time change (`genes-f8vc.14.13`) without
+   * changing any compiled shape, declaration facts, foreign anonymous facts,
+   * or dependency/macro invariants.
+   */
+  static function verifySameBytesRetyped(module: String,
+      candidateNames: Array<String>): Map<String, SameBytesCandidate> {
+    sameBytesProven = new Map();
+    if (!DceStdUses.stdProfile() || candidateNames.length == 0
+      || !sameBytesCandidates.keys().hasNext())
+      return sameBytesProven;
+    final listed = HaxeDependencies.edges(module, candidateNames);
+    if (!listed.hasMacroList)
+      return sameBytesProven;
+    final candidateSet = new Map<String, Bool>();
+    for (name in candidateNames)
+      candidateSet.set(name, true);
+    final passing = new Map<String,
+      {cand: SameBytesCandidate, deps: Array<String>}>();
+    for (name in candidateNames) {
+      final cand = sameBytesCandidates.get(name);
+      if (cand == null)
+        continue;
+      final otherRecord = recordOf(name);
+      final stored = storedFiles.get(cand.file);
+      if (otherRecord == null || stored == null)
+        continue;
+      if (readSource(cand.file).digest != stored.digest)
+        continue;
+      if (targetFactsFailure(name) != null
+        || declarationFactsFailure(name) != null)
+        continue;
+      if (!sameStrings(genes.ts.SignatureCache.foreignAnonFactsOf(name),
+        otherRecord.foreignFacts))
+        continue;
+      final macroMods = listed.macroModules.get(name);
+      var opaque = false;
+      if (macroMods != null)
+        for (macroMod in macroMods)
+          if (!transparentFile(moduleFiles.get(macroMod))) {
+            opaque = true;
+            break;
+          }
+      if (!opaque) {
+        final mFiles = listed.macroFiles.get(name);
+        if (mFiles != null)
+          for (macroFile in mFiles)
+            if (!transparentFile(macroFile)) {
+              opaque = true;
+              break;
+            }
+      }
+      if (opaque)
+        continue;
+      final deps = cand.dependencies.copy();
+      final extra = listed.edges.get(name);
+      if (extra != null) {
+        final seen = new Map<String, Bool>();
+        for (dep in deps)
+          seen.set(dep, true);
+        for (dep in extra)
+          if (!seen.exists(dep)) {
+            seen.set(dep, true);
+            deps.push(dep);
+          }
+        deps.sort(compareStrings);
+      }
+      final storedProfile = profileCache.get(name);
+      if (storedProfile == null
+        || !sameStrings(deps, storedProfile.dependencies))
+        continue;
+      var blockedDep = false;
+      for (dep in deps) {
+        if (dep == module || advancedModules.exists(dep)
+          || storedOpaqueMacros.exists(dep)) {
+          blockedDep = true;
+          break;
+        }
+        if (HaxeDependencies.hasMacroFunction(dep)
+          && !transparentFile(moduleFiles.get(dep))) {
+          blockedDep = true;
+          break;
+        }
+      }
+      if (blockedDep)
+        continue;
+      passing.set(name, {cand: cand, deps: deps});
+    }
+    // Fixed-point prune: a passing module cannot depend on any rejected
+    // retyped module.
+    var changed = true;
+    while (changed) {
+      changed = false;
+      final dropNames: Array<String> = [];
+      for (name => info in passing)
+        for (dep in info.deps)
+          if (candidateSet.exists(dep) && !passing.exists(dep)) {
+            dropNames.push(name);
+            break;
+          }
+      for (name in dropNames) {
+        passing.remove(name);
+        changed = true;
+      }
+    }
+    // Causality closure: accept only modules whose own file status changed
+    // with identical bytes, or that transitively depend on one.
+    final explained = new Map<String, Bool>();
+    for (name => info in passing)
+      if (info.cand.statChanged)
+        explained.set(name, true);
+    changed = true;
+    while (changed) {
+      changed = false;
+      for (name => info in passing) {
+        if (explained.exists(name))
+          continue;
+        for (dep in info.deps)
+          if (explained.exists(dep)) {
+            explained.set(name, true);
+            changed = true;
+            break;
+          }
+      }
+    }
+    for (name => info in passing)
+      if (explained.exists(name))
+        sameBytesProven.set(name, info.cand);
+    return sameBytesProven;
+  }
+
+  /**
    * Marks each of `modules`, which this module request typed alone, for a
    * new typing: each gets a dependency on the two files of a mark,
    * `<descriptor>.module-retype-<token>`, which does not exist when Haxe
@@ -3064,14 +3399,26 @@ class ModuleRequest {
    * then only `deferredFiles` makes the next full request type the module
    * again.
    */
+  /** True when `module` is a `genes.ts.Imports` holder defined by a same-bytes candidate. */
+  static function isSameBytesHolder(module: String): Bool {
+    final holder = requestHolders.get(module);
+    return holder != null && sameBytesCandidates.exists(holder.definer);
+  }
+
   static function retypeLater(modules: Array<String>,
       descriptorPath: String): Void {
     if (modules.length == 0)
       return;
     final requested = target();
-    final waits = typingMacrosBeforeGenes().length == 0
-      && requested != null && modules.indexOf(requested) >= 0;
-    final others = [for (module in modules) if (!waits || module != requested) module];
+    final waitModules = typingMacrosBeforeGenes().length == 0 ? [
+      for (module in modules)
+        if (module == requested || sameBytesCandidates.exists(module)
+          || isSameBytesHolder(module)) module
+    ] : [];
+    final others = [
+      for (module in modules)
+        if (waitModules.indexOf(module) < 0) module
+    ];
     try {
       // Two files, so that deleting or writing either one by hand cannot
       // hide the change: Haxe notes `appears` while it is missing and
@@ -3082,15 +3429,21 @@ class ModuleRequest {
         registerRetype(others, descriptorPath, token);
         fireRetypeToken(descriptorPath, token);
       }
-      if (waits && requested != null) {
+      if (waitModules.length > 0) {
         final token = armRetypeToken(descriptorPath);
-        registerRetype([requested], descriptorPath, token);
-        final file = moduleFiles.get(requested);
-        pendingRetype = {token: token, file: file};
-        if (file != null && typedAlone.indexOf(file) < 0) {
-          typedAlone = typedAlone.concat([file]);
-          cacheFactsChanged = true;
+        registerRetype(waitModules, descriptorPath, token);
+        final waitFiles: Array<String> = [];
+        for (module in waitModules) {
+          final file = moduleFiles.get(module);
+          if (file != null && waitFiles.indexOf(file) < 0) {
+            waitFiles.push(file);
+            if (typedAlone.indexOf(file) < 0) {
+              typedAlone = typedAlone.concat([file]);
+              cacheFactsChanged = true;
+            }
+          }
         }
+        pendingRetype = {token: token, files: waitFiles};
       }
     } catch (error:haxe.Exception) {
       // The request publishes nothing (`decide` refuses), and the next
@@ -3144,9 +3497,13 @@ class ModuleRequest {
         Context.currentPos());
       return;
     }
-    final file = pending.file;
-    if (file != null && typedAlone.indexOf(file) >= 0) {
-      typedAlone = [for (item in typedAlone) if (item != file) item];
+    var removed = false;
+    for (file in pending.files)
+      if (typedAlone.indexOf(file) >= 0) {
+        typedAlone = [for (item in typedAlone) if (item != file) item];
+        removed = true;
+      }
+    if (removed) {
       cacheFactsChanged = true;
       storeCacheFacts();
     }
@@ -3541,6 +3898,7 @@ class ModuleRequest {
         + 'them, and its output does not depend on them.',
         Context.currentPos());
     advancedModules = new Map();
+    sameBytesEpochs = new Map();
     advancedSnapshot = null;
     writeRecordsReport(descriptor, true, null, walked, shapesComputed,
       started, advanced, check);
@@ -3715,10 +4073,34 @@ class ModuleRequest {
     updateIndexesForModule(module, file, oldRecord, newRecord, oldClasses,
       classes, oldProfile, profile, oldEntry, entry);
     advancedModules.set(module, true);
+    sameBytesEpochs.remove(module);
+    var moved = false;
     if (typedAlone.indexOf(file) >= 0) {
       typedAlone = [for (item in typedAlone) if (item != file) item];
       if (deferredFiles.indexOf(file) < 0)
         deferredFiles = deferredFiles.concat([file]);
+      moved = true;
+    }
+    // Same-bytes retyped modules proven unchanged (`genes-f8vc.14.13`): keep
+    // `storedEpochs`, `GenerationCache.entry(other)`, and `records.get(other)`
+    // untouched so `recordsText` stays consistent, Stage 3 still re-emits them
+    // on the next full request, and editing them directly stays valid, while
+    // recording their live epochs in `sameBytesEpochs`, refreshing the settled
+    // stat in `storedFiles`, and deferring their retype to the next full
+    // request.
+    for (other => cand in sameBytesProven) {
+      sameBytesEpochs.set(other, GenerationChangeSet.epochs(other));
+      storedFiles.set(cand.file, cand.content);
+      if (typedAlone.indexOf(cand.file) >= 0) {
+        typedAlone = [for (item in typedAlone) if (item != cand.file) item];
+        if (deferredFiles.indexOf(cand.file) < 0)
+          deferredFiles = deferredFiles.concat([cand.file]);
+        moved = true;
+      }
+    }
+    for (holder in sameBytesHolders)
+      sameBytesEpochs.set(holder, GenerationChangeSet.epochs(holder));
+    if (moved) {
       cacheFactsChanged = true;
       storeCacheFacts();
     }
@@ -4437,6 +4819,7 @@ class ModuleRequest {
     storedClassFacts = new Map();
     storedInitMacros = [];
     advancedModules = new Map();
+    sameBytesEpochs = new Map();
     advancedSnapshot = null;
     storedRoots = {classNames: [], includes: [], unknown: []};
   }
@@ -4633,9 +5016,11 @@ class ModuleRequest {
     // A macro can define a module of extern classes again while Haxe types
     // the requested module, for example a `genes.ts.imports` holder of
     // `genes.ts.Imports`. Such a module is the stored one when its extern
-    // fingerprint is the stored one.
+    // fingerprint is the stored one. A non-requested module whose file time
+    // moved without changing bytes (`genes-f8vc.14.13`) is also accepted once
+    // `verifySameBytesRetyped` proves its digest, shape, facts, and causality.
     final redefined = new Map<String, Bool>();
-    final others = [];
+    final candidateNames: Array<String> = [];
     for (name in GenerationChangeSet.retypedModules()) {
       if (name == module)
         continue;
@@ -4646,8 +5031,20 @@ class ModuleRequest {
         && IncrementalShadow.previewExternFingerprint(name, externs) == stored)
         redefined.set(name, true);
       else
-        others.push(name);
+        candidateNames.push(name);
     }
+    final verifiedSameBytes = verifySameBytesRetyped(module, candidateNames);
+    sameBytesHolders = [
+      for (holderName in redefined.keys()) {
+        final holder = requestHolders.get(holderName);
+        if (holder != null && verifiedSameBytes.exists(holder.definer))
+          holderName;
+      }
+    ];
+    final others = [
+      for (name in candidateNames)
+        if (!verifiedSameBytes.exists(name)) name
+    ];
     if (others.length > 0)
       return refuse('other-modules-typed',
         'Haxe typed other modules again: ' + others.slice(0, 5)
@@ -4658,10 +5055,15 @@ class ModuleRequest {
     // request either (its stamp would then be newer), unless a published
     // preview of that request advanced its records (genes-f8vc.14.8).
     for (name in GenerationChangeSet.observedModules()) {
-      if (name == module || redefined.exists(name))
+      if (name == module || redefined.exists(name)
+        || verifiedSameBytes.exists(name))
         continue;
       final stored = storedEpochs.get(name);
-      if (stored == null || stored != GenerationChangeSet.epochs(name))
+      final live = GenerationChangeSet.epochs(name);
+      final acceptedSameBytes = sameBytesEpochs.get(name);
+      if (stored == null
+        || (stored != live
+          && (acceptedSameBytes == null || acceptedSameBytes != live)))
         return refuse('other-modules-changed',
           '$name is not the module of ' +
           'the stored records (${stored == null ? 'it was not in that program' : 'Haxe typed it since'})');

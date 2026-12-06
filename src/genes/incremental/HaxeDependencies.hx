@@ -451,25 +451,27 @@ class HaxeDependencies {
    *
    * Example: `edges.get("genes.ts.Json")` holds `"genes.ts.JsonCodec"`.
    */
-  public static function edges(only: Null<String>): HaxeDependencyEdges {
+  public static function edges(only: Null<String>,
+      ?extra: Array<String>): HaxeDependencyEdges {
     final known = read;
     if (known != null)
       return known;
     final started = haxe.Timer.stamp();
-    final result: HaxeDependencyEdges = {
-      edges: new Map(),
-      macroModules: new Map()
-    };
-    read = result;
     final base = folder;
     final macroBase = macroFolder;
-    if (base != null && macroBase != null) {
-      final main = readText(Path.join([base, 'js', 'dependencies.dump']));
-      final macroList = readText(Path.join([macroBase, 'macro', 'dependencies.dump']));
+    final main = base == null ? null : readText(Path.join([base, 'js', 'dependencies.dump']));
+    final macroList = macroBase == null ? null : readText(Path.join([macroBase, 'macro', 'dependencies.dump']));
+    if (base != null && macroBase != null)
       removeFiles();
-      if (main != null)
-        collect(result, main, macroList, only);
-    }
+    final result: HaxeDependencyEdges = {
+      edges: new Map(),
+      macroModules: new Map(),
+      macroFiles: new Map(),
+      hasMacroList: macroList != null
+    };
+    read = result;
+    if (main != null)
+      collect(result, main, macroList, only, extra);
     seconds += haxe.Timer.stamp() - started;
     return result;
   }
@@ -541,7 +543,8 @@ class HaxeDependencies {
    * every module (see `edges`).
    */
   static function collect(result: HaxeDependencyEdges, main: String,
-      macroList: Null<String>, only: Null<String>): Void {
+      macroList: Null<String>, only: Null<String>,
+      ?extra: Array<String>): Void {
     // The module of each file: exactly one module of the program, outside
     // the standard library, whose path the file ends with. A module of
     // Haxe's standard library is left out: Haxe adds some of them to
@@ -592,15 +595,22 @@ class HaxeDependencies {
     final facts = macroFiles;
     var wanted: Null<Map<String, Bool>> = null;
     if (only != null) {
-      final source = files.get(only);
-      final file = source == null ? null : fullPath(source);
       wanted = new Map();
-      if (file != null && byFile.get(file) == only)
-        wanted.set(file, true);
+      function addWanted(target: String): Void {
+        final source = files.get(target);
+        final file = source == null ? null : fullPath(source);
+        if (file != null && byFile.get(file) == target)
+          wanted.set(file, true);
+      }
+      addWanted(only);
+      if (extra != null)
+        for (target in extra)
+          addWanted(target);
     }
     final scanned = scan(main, wanted, WINDOWS);
     final entries = scanned.entries;
     final macroSets = new Map<String, Map<String, Bool>>();
+    final macroFileSets = new Map<String, Map<String, Bool>>();
     // The blocks of each file, in the order of the list.
     final blocksOfFile = new Map<String, Array<Array<String>>>();
     final order = [];
@@ -626,6 +636,24 @@ class HaxeDependencies {
       // macro function regardless of caller or callee entry count.
       for (lines in blocks) {
         for (line in lines) {
+          final isImportHx = line == 'import.hx'
+            || StringTools.endsWith(line, '/import.hx');
+          final isMacroFile = macroKeys != null
+            && line != file
+            && !isImportHx
+            && (macroKeys.exists(line)
+              || (byFile.exists(line) && macroModule(macroKeys, line))
+              || (!byFile.exists(line) && !DceStdUses.isStdPath(line)
+                && StringTools.endsWith(line, '.hx')));
+          if (isMacroFile) {
+            final existingFiles = macroFileSets.get(module);
+            final seenFiles = if (existingFiles != null) existingFiles else {
+              final created = new Map<String, Bool>();
+              macroFileSets.set(module, created);
+              created;
+            };
+            seenFiles.set(line, true);
+          }
           final dependency = byFile.get(line);
           if (dependency == null || dependency == module
             || macroFunctions.get(dependency) != true)
@@ -747,6 +775,11 @@ class HaxeDependencies {
       final macros = [for (dependency in seen.keys()) dependency];
       macros.sort(compareStrings);
       result.macroModules.set(module, macros);
+    }
+    for (module => seen in macroFileSets) {
+      final list = [for (path in seen.keys()) path];
+      list.sort(compareStrings);
+      result.macroFiles.set(module, list);
     }
     // Forget the facts of modules that are no longer in the program.
     if (only == null && facts != null)
@@ -930,5 +963,15 @@ typedef HaxeDependencyEdges = {
    * macro module among them as opaque.
    */
   final macroModules: Map<String, Array<String>>;
+
+  /**
+   * Every file listed in a dependent module's program blocks that also
+   * appeared in Haxe's macro dependency dump (including `#if macro`-only
+   * classes with no JS declarations), deduplicated and sorted.
+   */
+  final macroFiles: Map<String, Array<String>>;
+
+  /** True when Haxe's macro dependency dump was read in this request. */
+  final hasMacroList: Bool;
 }
 #end
