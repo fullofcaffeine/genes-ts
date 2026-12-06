@@ -101,6 +101,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync
 } from "node:fs";
@@ -3427,77 +3428,192 @@ function extraRootGroups(): ReadonlyArray<Group> {
     {
       // genes-f8vc.14.29: once included directories settle past TIME_GRAIN_MS,
       // module requests trust their directory status instead of re-walking,
-      // while still checking declaration-less (`empty`) files in place and
-      // re-walking immediately when any included directory changes.
+      // refresh stored folder statuses after an unsettled re-walk without a
+      // full request, still check declaration-less (`empty`) files in place,
+      // and re-walk immediately when any included, missing, or symlinked
+      // directory changes.
       name: "roots-include-stat-cache",
       dce: "std",
+      extraArgs: ["-cp", "extra-lib"],
       files: {
         ...includeFiles,
-        "mr/inc/MacroOnly.hx": "package mr.inc;\n\n#if macro\nclass MacroOnly {}\n#end\n"
+        "mr/inc/MacroOnly.hx": "package mr.inc;\n\n#if macro\nclass MacroOnly {}\n#end\n",
+        "../extra-lib/Keep.hx": "package;\nclass Keep {}\n"
       },
       programRoots: ["--macro", "include('mr.inc')"],
-      steps: [
-        {
-          id: "include stat cache: directories settle and full request records settled status",
-          apply: () => {},
-          settleMs
-        },
-        {
-          id: "include stat cache: settled recursive include skips directory walk on POSIX",
-          apply: button("return 'Save';", "return 'Save!';"),
-          module: "mr.Button",
-          expect: "preview",
-          check: (report, label) => {
-            if (process.platform === "win32") {
-              strictEqual(report.trustedIncludes, 0, `${label}: Windows never trusts directory status`);
-              strictEqual(report.walkedIncludes, 1, `${label}: Windows walks the include`);
-            } else {
-              strictEqual(report.trustedIncludes, 1, `${label}: expected settled include to hit status cache`);
-              strictEqual(report.walkedIncludes, 0, `${label}: expected settled include to skip directory walk`);
-            }
-          }
-        },
-        {
-          id: "include stat cache: in-place edit of declaration-less file in settled folder still refuses (include-changed)",
-          apply: () => {
-            editSource("mr/inc/MacroOnly.hx", "#if macro\nclass MacroOnly {}\n#end", "class MacroOnly {\n  public static function hi(): String return 'hi';\n}");
-            edit("Button.hx", "return 'Save!';", "return 'Save';");
+      steps: (() => {
+        const extLinkTarget = path.join(tempRoot, "roots-include-ext-link");
+        const extMissingTarget = path.join(tempRoot, "roots-include-ext-missing");
+        const linkPath = path.join(workspace, "src/mr/inc/extlink");
+        const brokenPath = path.join(workspace, "src/mr/inc/broken");
+        const posixSteps: Step[] = process.platform === "win32" ? [] : [
+          {
+            id: "include stat cache: add symlinked folder and dangling symlink, then settle",
+            apply: () => {
+              rmSync(extLinkTarget, { recursive: true, force: true });
+              rmSync(extMissingTarget, { recursive: true, force: true });
+              mkdirSync(extLinkTarget, { recursive: true });
+              writeFileSync(path.join(extLinkTarget, "Linked.hx"), rootClass("mr.inc.extlink", "Linked", "linked"));
+              rmSync(linkPath, { force: true });
+              rmSync(brokenPath, { force: true });
+              symlinkSync(extLinkTarget, linkPath);
+              symlinkSync(extMissingTarget, brokenPath);
+            },
+            settleMs
           },
-          module: "mr.Button",
-          expect: "include-changed"
-        },
-        {
-          id: "include stat cache: restore declaration-less file and let directories settle",
-          apply: () => {
-            editSource("mr/inc/MacroOnly.hx", "class MacroOnly {\n  public static function hi(): String return 'hi';\n}", "#if macro\nclass MacroOnly {}\n#end");
-          },
-          settleMs
-        },
-        {
-          id: "include stat cache: settled cache hits again after full request",
-          apply: button("return 'Save';", "return 'Save!';"),
-          module: "mr.Button",
-          expect: "preview",
-          check: (report, label) => {
-            if (process.platform !== "win32") {
-              strictEqual(report.trustedIncludes, 1, `${label}: expected settled include to hit status cache again`);
+          {
+            id: "include stat cache: settled cache hits with symlinked and dangling entries present",
+            apply: button("return 'Save';", "return 'Save!';"),
+            module: "mr.Button",
+            expect: "preview",
+            skipProgram: true,
+            check: (report, label) => {
+              strictEqual(report.trustedIncludes, 1, `${label}: expected settled cache hit with symlinks`);
               strictEqual(report.walkedIncludes, 0, `${label}: expected zero directory walks`);
             }
-          }
-        },
-        {
-          id: "include stat cache: new file in settled recursive subfolder invalidates folder status (include-changed)",
-          apply: () => {
-            addSource("mr/inc/sub/Fresh.hx", rootClass("mr.inc.sub", "Fresh", "fresh"));
-            edit("Button.hx", "return 'Save!';", "return 'Save';");
           },
-          module: "mr.Button",
-          expect: "include-changed",
-          check: (report, label) => {
-            strictEqual(report.walkedIncludes, 1, `${label}: changed subfolder must force a live directory walk`);
+          {
+            id: "include stat cache: new file in external symlink target invalidates without touching parent (include-changed)",
+            apply: () => {
+              writeFileSync(path.join(extLinkTarget, "Added.hx"), rootClass("mr.inc.extlink", "Added", "added"));
+              edit("Button.hx", "return 'Save!';", "return 'Save';");
+            },
+            module: "mr.Button",
+            expect: "include-changed",
+            check: (report, label) => {
+              strictEqual(report.walkedIncludes, 1, `${label}: changed symlink target must force a live walk`);
+            }
+          },
+          {
+            id: "include stat cache: settle after symlink target change",
+            apply: () => {},
+            settleMs
+          },
+          {
+            id: "include stat cache: creating directory behind dangling symlink invalidates without touching parent (include-changed)",
+            apply: () => {
+              mkdirSync(extMissingTarget, { recursive: true });
+              writeFileSync(path.join(extMissingTarget, "Born.hx"), rootClass("mr.inc.broken", "Born", "born"));
+              edit("Button.hx", "return 'Save';", "return 'Save!';");
+            },
+            module: "mr.Button",
+            expect: "include-changed",
+            check: (report, label) => {
+              strictEqual(report.walkedIncludes, 1, `${label}: newly resolved dangling symlink must force a live walk`);
+            }
+          },
+          {
+            id: "include stat cache: clean up external symlink test targets",
+            apply: () => {
+              rmSync(linkPath, { force: true });
+              rmSync(brokenPath, { force: true });
+              rmSync(extLinkTarget, { recursive: true, force: true });
+              rmSync(extMissingTarget, { recursive: true, force: true });
+            }
           }
-        }
-      ]
+        ];
+        return [
+          {
+            // Force the full request to record an unsettled directory status by
+            // setting mr/inc's mtime in the future (same technique as stat-rule).
+            id: "include stat cache: record unsettled folder status in full request (future mtime)",
+            apply: () => {
+              const future = Date.now() / 1000 + 60;
+              utimesSync(path.join(workspace, "src/mr/inc"), future, future);
+            }
+          },
+          {
+            // Restore mr/inc's mtime to the past and let ctime settle without
+            // running a full request: the first module request must walk
+            // (because the stored status is unsettled) and refresh
+            // include.folders in place.
+            id: "include stat cache: first module request after settle walks and refreshes stored folder statuses",
+            apply: () => {
+              const past = Date.now() / 1000 - 60;
+              utimesSync(path.join(workspace, "src/mr/inc"), past, past);
+              edit("Button.hx", "return 'Save';", "return 'Save!';");
+            },
+            module: "mr.Button",
+            expect: "preview",
+            settleMs,
+            skipProgram: true,
+            check: (report, label) => {
+              strictEqual(report.trustedIncludes, 0, `${label}: unsettled stored status must not be trusted yet`);
+              strictEqual(report.walkedIncludes, 1, `${label}: expected live walk to refresh settled folder statuses`);
+            }
+          },
+          {
+            id: "include stat cache: second module request hits refreshed cache without a full request",
+            apply: button("return 'Save!';", "return 'Save';"),
+            module: "mr.Button",
+            expect: "preview",
+            skipProgram: true,
+            check: (report, label) => {
+              if (process.platform === "win32") {
+                strictEqual(report.trustedIncludes, 0, `${label}: Windows never trusts directory status`);
+                strictEqual(report.walkedIncludes, 1, `${label}: Windows walks the include`);
+              } else {
+                strictEqual(report.trustedIncludes, 1, `${label}: expected refreshed include status cache to hit`);
+                strictEqual(report.walkedIncludes, 0, `${label}: expected zero directory walks after refresh`);
+              }
+            }
+          },
+          {
+            id: "include stat cache: in-place edit of declaration-less file in settled folder still refuses (include-changed)",
+            apply: () => {
+              editSource("mr/inc/MacroOnly.hx", "#if macro\nclass MacroOnly {}\n#end", "class MacroOnly {\n  public static function hi(): String return 'hi';\n}");
+              edit("Button.hx", "return 'Save';", "return 'Save!';");
+            },
+            module: "mr.Button",
+            expect: "include-changed"
+          },
+          {
+            id: "include stat cache: restore declaration-less file and let directories settle",
+            apply: () => {
+              editSource("mr/inc/MacroOnly.hx", "class MacroOnly {\n  public static function hi(): String return 'hi';\n}", "#if macro\nclass MacroOnly {}\n#end");
+              edit("Button.hx", "return 'Save!';", "return 'Save';");
+            },
+            settleMs
+          },
+          {
+            id: "include stat cache: creating previously missing package folder on extra -cp invalidates cache (include-changed)",
+            apply: () => {
+              addSource("../extra-lib/mr/inc/Extra.hx", rootClass("mr.inc", "Extra", "extra"));
+              edit("Button.hx", "return 'Save';", "return 'Save!';");
+            },
+            module: "mr.Button",
+            expect: "include-changed",
+            check: (report, label) => {
+              strictEqual(report.walkedIncludes, 1, `${label}: newly created package folder must force a live walk`);
+            }
+          },
+          {
+            id: "include stat cache: remove extra -cp package folder and settle",
+            apply: () => {
+              rmSync(path.join(workspace, "extra-lib/mr"), { recursive: true, force: true });
+              edit("Button.hx", "return 'Save!';", "return 'Save';");
+            },
+            settleMs
+          },
+          {
+            id: "include stat cache: new file in settled recursive subfolder invalidates folder status (include-changed)",
+            apply: () => {
+              addSource("mr/inc/sub/Fresh.hx", rootClass("mr.inc.sub", "Fresh", "fresh"));
+              edit("Button.hx", "return 'Save';", "return 'Save!';");
+            },
+            module: "mr.Button",
+            expect: "include-changed",
+            check: (report, label) => {
+              strictEqual(report.walkedIncludes, 1, `${label}: changed subfolder must force a live directory walk`);
+            }
+          },
+          {
+            id: "include stat cache: reset Button before symlink checks",
+            apply: button("return 'Save!';", "return 'Save';")
+          },
+          ...posixSteps
+        ];
+      })()
     },
     caffeineShapedGroup()
   ];

@@ -203,8 +203,10 @@ private typedef IncludeCall = {
  * and exFAT may not) and that nobody restores a file below the file
  * system. A file without a declaration is parsed again in a full request
  * only when Genes has not proven its content (the first time, or after it
- * changed). A module request reads every included folder and each file
- * without a declaration again. A full request that fails before typing
+ * changed). A module request trusts settled, unchanged included folders by
+ * directory status (re-listing any unsettled or changed folder) and still
+ * checks each file without a declaration by content digest. A full request
+ * that fails before typing
  * ends (a type error) notes nothing, as for every other file that changes
  * while Haxe reads it.
  *
@@ -722,11 +724,13 @@ class ProgramRoots {
             if (skip(name))
               continue;
             found.push({module: name, file: path + '/' + file});
-          } else if (call.recursive
-            && FileSystem.isDirectory(path
-              + '/'
-              + file) && !skip(prefix + file))
-            walk(prefix + file);
+          } else if (call.recursive && !skip(prefix + file)) {
+            final child = path + '/' + file;
+            if (FileSystem.isDirectory(child))
+              walk(prefix + file);
+            else if (!FileSystem.exists(child) || file.indexOf('.') < 0)
+              recordFolder(child, null);
+          }
         }
       }
     }

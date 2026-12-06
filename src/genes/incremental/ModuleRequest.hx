@@ -706,7 +706,9 @@ typedef ModuleRecordsReport = {
  *   (`source-changed`);
  * - each `--macro include(...)` line of the stored full request adds the
  *   same modules now (`include-changed`, `ProgramRoots.includeFailure`,
- *   genes-f8vc.14.12): Genes lists the included folders again, so a new file
+ *   genes-f8vc.14.12, genes-f8vc.14.29): Genes trusts settled, unchanged
+ *   included folders by directory status or lists them again, and checks
+ *   declaration-less files by content digest, so a new file
  *   there is refused, also under `-dce full`, where a new `@:keep` class can
  *   keep a field of this module. A module request has no such line (the
  *   session leaves the roots of the program out), so it checks the stored
