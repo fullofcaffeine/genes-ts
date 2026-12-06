@@ -310,6 +310,22 @@ typedef ModuleRequestReport = {
   final trustedSources: Int;
 
   /**
+   * The number of stored `--macro include(...)` entries whose folder listing
+   * was trusted by the settled directory status rule without calling
+   * `FileSystem.readDirectory` (`ProgramRoots.includeFailure`,
+   * genes-f8vc.14.29). Additive diagnostic field on format 3.
+   */
+  final trustedIncludes: Int;
+
+  /**
+   * The number of stored `--macro include(...)` entries that walked their
+   * folders during this module request because the directory status was
+   * unsettled, changed, or unavailable (`genes-f8vc.14.29`). Additive
+   * diagnostic field on format 3.
+   */
+  final walkedIncludes: Int;
+
+  /**
    * What the request did with the stored records (format 3,
    * genes-f8vc.14.8): `advanced` after a published preview (the records of
    * its module now describe the sources, `previewCommitted`), `kept` after a
@@ -690,7 +706,9 @@ typedef ModuleRecordsReport = {
  *   (`source-changed`);
  * - each `--macro include(...)` line of the stored full request adds the
  *   same modules now (`include-changed`, `ProgramRoots.includeFailure`,
- *   genes-f8vc.14.12): Genes lists the included folders again, so a new file
+ *   genes-f8vc.14.12, genes-f8vc.14.29): Genes trusts settled, unchanged
+ *   included folders by directory status or lists them again, and checks
+ *   declaration-less files by content digest, so a new file
  *   there is refused, also under `-dce full`, where a new `@:keep` class can
  *   keep a field of this module. A module request has no such line (the
  *   session leaves the roots of the program out), so it checks the stored
@@ -1433,6 +1451,7 @@ class ModuleRequest {
     digestSeconds = 0.0;
     hashedSources = [];
     trustedSources = 0;
+    ProgramRoots.resetMetrics();
     targetFile = null;
     retypeFailure = null;
     surfaceOwners = null;
@@ -2508,6 +2527,7 @@ class ModuleRequest {
    * Returns true when the modification and change times of `stat` are
    * older than `moment` by more than the grain (`TIME_GRAIN_MS`).
    */
+  @:allow(genes.incremental.ProgramRoots)
   static function olderThanGrain(stat: SourceStat, moment: Float): Bool {
     return stat.mtime < moment - TIME_GRAIN_MS
       && stat.ctime < moment - TIME_GRAIN_MS;
@@ -2518,6 +2538,7 @@ class ModuleRequest {
    * creation time and does not change when the file is saved: the status
    * rule then never trusts a file status.
    */
+  @:allow(genes.incremental.ProgramRoots)
   static function statusRuleApplies(): Bool {
     return Sys.systemName() != 'Windows';
   }
@@ -6057,6 +6078,8 @@ class ModuleRequest {
       digestMs: GenerationChangeSet.milliseconds(digestSeconds),
       hashedSources: hashed,
       trustedSources: trustedSources,
+      trustedIncludes: ProgramRoots.lastTrustedIncludes,
+      walkedIncludes: ProgramRoots.lastWalkedIncludes,
       records: recordsResult,
       measure: measure
     };
