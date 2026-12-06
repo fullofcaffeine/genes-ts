@@ -1148,6 +1148,138 @@ function readTheme(report: ModuleReport, label: string): void {
  *   by its missing status (`source-changed`), and the full request after
  *   the next one does not make Haxe type its folder again.
  */
+function sameBytesGroups(): ReadonlyArray<Group> {
+  const now = (): number => Math.floor(Date.now() / 1000);
+  return [
+    {
+      // genes-f8vc.14.13: a same-bytes save changes file time so Haxe 4.3.7
+      // retypes the saved module (and transitive dependents) on the next
+      // importer module request. With proven unchanged digest, shape, facts,
+      // profile, and causality, the importer previews cleanly without
+      // refusing `other-modules-typed`.
+      name: "same-bytes-save-std",
+      dce: "std",
+      noInvalidate: true,
+      steps: [
+        {
+          id: "same-bytes save of Theme then Button edit previews (Theme retyped unchanged)",
+          apply: () => {
+            setTime("Theme.hx", now() + 5);
+            edit("Button.hx", "return 'Save';", "return 'Save!';");
+          },
+          module: "mr.Button",
+          expect: "preview",
+          skipProgram: true,
+          check: (report, label) => {
+            ok(report.typedAgainModules.includes("mr.Theme"),
+              `${label}: expected Haxe to retype mr.Theme after mtime move (${report.typedAgainModules.join(", ")})`);
+          }
+        },
+        {
+          id: "second Button edit without full request previews without retyping Theme again",
+          apply: () => edit("Button.hx", "return 'Save!';", "return 'Save?';"),
+          module: "mr.Button",
+          expect: "preview",
+          skipProgram: true,
+          check: (report, label) => {
+            ok(!report.typedAgainModules.includes("mr.Theme"),
+              `${label}: expected mr.Theme to stay cached between previews (${report.typedAgainModules.join(", ")})`);
+          }
+        },
+        {
+          id: "direct edit of Theme itself after same-bytes acceptance still previews",
+          apply: () => edit("Theme.hx", "return 'blue';", "return 'cyan';"),
+          module: "mr.Theme",
+          expect: "preview",
+          skipProgram: true
+        },
+        {
+          id: "Button edit after Theme preview previews and advances cleanly into full request",
+          apply: () => edit("Button.hx", "return 'Save?';", "return 'Save';"),
+          module: "mr.Button",
+          expect: "preview"
+        },
+        {
+          id: "transitive same-bytes save of Theme then Panel edit previews (Theme and Button retyped unchanged)",
+          apply: () => {
+            setTime("Theme.hx", now() + 10);
+            edit("Panel.hx", "return 'panel '", "return 'panel! '");
+          },
+          module: "mr.Panel",
+          expect: "preview",
+          check: (report, label) => {
+            ok(report.typedAgainModules.includes("mr.Theme") && report.typedAgainModules.includes("mr.Button"),
+              `${label}: expected Haxe to retype mr.Theme and mr.Button (${report.typedAgainModules.join(", ")})`);
+          }
+        }
+      ]
+    },
+    {
+      name: "same-bytes-save-full",
+      dce: "full",
+      noInvalidate: true,
+      steps: [
+        {
+          id: "same-bytes save of Theme then Button edit previews under -dce full",
+          apply: () => {
+            setTime("Theme.hx", now() + 5);
+            edit("Button.hx", "return 'Save';", "return 'Save!';");
+          },
+          module: "mr.Button",
+          expect: "preview",
+          check: (report, label) => {
+            ok(report.typedAgainModules.includes("mr.Theme"),
+              `${label}: expected Haxe to retype mr.Theme after mtime move (${report.typedAgainModules.join(", ")})`);
+          }
+        }
+      ]
+    },
+    {
+      name: "same-bytes-save-monomorph-guard",
+      dce: "std",
+      noInvalidate: true,
+      files: {
+        "mr/Main.hx": mainWith(["Mono.items.push('hi');", "trace(Button.render() + Mono.label());"]),
+        "mr/Mono.hx": "package mr;\n\nclass Mono {\n  public static final items = [];\n  public static function label(): String return 'mono';\n}\n",
+        "mr/Button.hx": "package mr;\n\nclass Button {\n  public static function render(): String return 'Save ' + Mono.label();\n}\n"
+      },
+      steps: [
+        {
+          id: "same-bytes save of Mono whose monomorph Main closed refuses (other-modules-typed)",
+          apply: () => {
+            setTime("Mono.hx", now() + 5);
+            edit("Button.hx", "'Save '", "'Save! '");
+          },
+          module: "mr.Button",
+          expect: "other-modules-typed"
+        }
+      ]
+    },
+    {
+      name: "same-bytes-save-opaque-build-guard",
+      dce: "std",
+      noInvalidate: true,
+      files: {
+        "mr/Main.hx": mainWith(["trace(Button.render());"]),
+        "mr/OpaqueBuild.hx": "package mr;\n\n#if macro\nimport haxe.macro.Context;\nimport haxe.macro.Expr;\n#end\nclass OpaqueBuild {\n  public static macro function add(): Array<Field> return Context.getBuildFields();\n}\n",
+        "mr/Built.hx": "package mr;\n\n@:build(mr.OpaqueBuild.add())\nclass Built {\n  public static function tag(): String return 'built';\n}\n",
+        "mr/Button.hx": "package mr;\n\nclass Button {\n  public static function render(): String return 'Save ' + Built.tag();\n}\n"
+      },
+      steps: [
+        {
+          id: "same-bytes save of module with project @:build macro refuses (other-modules-typed)",
+          apply: () => {
+            setTime("Built.hx", now() + 5);
+            edit("Button.hx", "'Save '", "'Save! '");
+          },
+          module: "mr.Button",
+          expect: "other-modules-typed"
+        }
+      ]
+    }
+  ];
+}
+
 function statGroups(): ReadonlyArray<Group> {
   const now = (): number => Math.floor(Date.now() / 1000);
   return [
@@ -5094,6 +5226,7 @@ function holderReviewGroups(): ReadonlyArray<Group> {
 
 const groups: ReadonlyArray<Group> = [
   { name: "base", steps: baseSteps },
+  ...sameBytesGroups(),
   ...chainGroups(),
   ...stdGroups(),
   ...extraRootGroups(),
