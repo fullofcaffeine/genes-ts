@@ -1099,6 +1099,7 @@ class Generator {
     }
     // Stage 3: compare and store only after the complete tree is public, so
     // a failed request keeps the cache of the last successful generation.
+    ModuleRequest.beforeShadowCommit();
     final endShadowCommitTimer = timer('genes.shadow.commit');
     IncrementalShadow.committed();
     endShadowCommitTimer();
@@ -1140,6 +1141,55 @@ class Generator {
     // The roots of dead-code elimination must not reach any printer.
     ModuleRequest.removeRoots();
     endRootsTimer();
+    final outputFolder = ModuleRequest.absoluteFolder(outputFile);
+    final hasMain = haxeApi.main != null;
+    final declarations = ModuleRequest.typesOf(haxeApi.types, target);
+    final hasOwn = hasEmittableDeclarations(declarations);
+    final targetTypes = (hasOwn && target != output) ? declarations : [];
+    var checkSeconds = 0.0;
+    function finishRefusal(refusal: genes.incremental.ModuleRequest.ModuleRefusal): Void {
+      final kept = ModuleRequest.keptLines(declarations).length;
+      outputTransaction.abort();
+      // Leave no file of an earlier preview in the folder: publish an empty
+      // tree, but only into a folder that is not the program's.
+      if (ModuleRequest.mayEmptyFolder(outputFolder, hasMain))
+        new OutputTransaction(Path.directory(outputFile),
+          Path.withoutDirectory(Path.normalize(outputFile))).commit();
+      IncrementalShadow.committed();
+      ModuleRequest.writeReport(target,
+        refusal.code == 'off' ? 'off' : 'refused', refusal, [], kept,
+        haxe.Timer.stamp() - started, checkSeconds);
+    }
+
+    // Stage 1: decide every check that does not need references, inventory,
+    // planning, reachability, validation, or emission.
+    final stage1Start = haxe.Timer.stamp();
+    final endStage1Timer = timer('genes.module.check');
+    final prePlan = ModuleRequest.decideBeforePlan(target, output,
+      targetTypes, haxeApi.types, outputFolder, hasMain);
+    endStage1Timer();
+    checkSeconds += haxe.Timer.stamp() - stage1Start;
+    if (prePlan.refusal != null) {
+      finishRefusal(prePlan.refusal);
+      return;
+    }
+
+    // Stage 2: read kept body references and skeleton for `target` alone and
+    // decide `uses-changed` / pre-plan structural checks before inventory.
+    final endReferencesTimer = timer('genes.module.references');
+    final references = ModuleRequest.referencesOf(target, targetTypes);
+    endReferencesTimer();
+    final stage2Start = haxe.Timer.stamp();
+    final endStage2Timer = timer('genes.module.check');
+    final preInv = ModuleRequest.decideBeforeInventory(target, targetTypes,
+      prePlan, references);
+    endStage2Timer();
+    checkSeconds += haxe.Timer.stamp() - stage2Start;
+    if (preInv.refusal != null) {
+      finishRefusal(preInv.refusal);
+      return;
+    }
+
     final endInventoryTimer = timer('genes.plan.inventory');
     TypeUtil.startGenerationNames();
     ModuleDirectivePlan.validate();
@@ -1200,10 +1250,6 @@ class Generator {
         case v: v;
       }
     final own = toGenerate.get(target);
-    final endReferencesTimer = timer('genes.module.references');
-    final declarations = ModuleRequest.typesOf(api.types, target);
-    final references = ModuleRequest.referencesOf(target, declarations);
-    endReferencesTimer();
     var module: Null<Module> = null;
     var exposed = false;
     var emits = false;
@@ -1364,70 +1410,79 @@ class Generator {
       endValidationTimer();
 
       emits = module.path != 'StdTypes' && hasImplementation(module);
-      if (emits) {
-        final endImplementationTimer = timer('genes.emit.implementation');
-        IncrementalShadow.enter(target, Emit);
-        generateImplementation(api, module, outputDir, outputTransaction);
-        // As in a full request: the runtime requests of the printed module,
-        // for the cache entry that an accepted preview stores.
-        if (IncrementalShadow.recording()) {
-          IncrementalShadow.recordRuntimeRequests(target,
-            module.internalRuntimeRequests());
-          IncrementalShadow.recordReactRefreshComponents(target,
-            ReactRefreshModulePlan.enabled() ? module.reactRefreshComponents() : null);
-        }
-        IncrementalShadow.enter(null, Emit);
-        endImplementationTimer();
-      }
     }
 
-    final checkStart = haxe.Timer.stamp();
-    final endCheckTimer = timer('genes.module.check');
+    final members = module == null ? '' : genes.incremental.ModuleFingerprint.members(module.members,
+      IncrementalShadow.listed);
+    final rootFlags = module == null ? '' : IncrementalShadow.rootFlags(isTypedImplementationRoot(module,
+      exposed), exposed,
+      module.expose.length, emits);
+    final steps = [for (step in requestSteps.keys()) step];
+    steps.sort(Reflect.compare);
+    final runtimeRequests = module == null ? [] : module.internalRuntimeRequests();
+
+    // Stage 3: decide walk, import-cycle, DCE-use, exposure, kept, member,
+    // root-flag, foreign-reference, and position checks before printing files.
+    final stage3Start = haxe.Timer.stamp();
+    final endStage3Timer = timer('genes.module.check');
+    final preEmit = ModuleRequest.decideBeforeEmit(target, targetTypes,
+      prePlan, preInv, references, members, rootFlags, emits, exposed, steps,
+      runtimeRequests);
+    endStage3Timer();
+    checkSeconds += haxe.Timer.stamp() - stage3Start;
+    if (preEmit.refusal != null) {
+      finishRefusal(preEmit.refusal);
+      return;
+    }
+
+    if (module != null && emits) {
+      final endImplementationTimer = timer('genes.emit.implementation');
+      IncrementalShadow.enter(target, Emit);
+      generateImplementation(api, module, outputDir, outputTransaction);
+      // As in a full request: the runtime requests of the printed module,
+      // for the cache entry that an accepted preview stores.
+      if (IncrementalShadow.recording()) {
+        IncrementalShadow.recordRuntimeRequests(target, runtimeRequests);
+        IncrementalShadow.recordReactRefreshComponents(target,
+          ReactRefreshModulePlan.enabled() ? module.reactRefreshComponents() : null);
+      }
+      IncrementalShadow.enter(null, Emit);
+      endImplementationTimer();
+    }
+
+    // Stage 4: decide emission-dependent answers, foreign typedef facts/fields,
+    // printer checks, lookups, and source-map paths.
+    final stage4Start = haxe.Timer.stamp();
+    final endStage4Timer = timer('genes.module.check');
     final facts: genes.incremental.ModuleRequest.ModuleRequestFacts = {
       module: target,
       rootModule: output,
-      types: module == null ? [] : declarations,
+      types: targetTypes,
       allTypes: api.types,
       references: references,
-      members: module == null ? '' : genes.incremental.ModuleFingerprint.members(module.members,
-        IncrementalShadow.listed),
-      rootFlags: module == null ? '' : IncrementalShadow.rootFlags(isTypedImplementationRoot(module,
-        exposed), exposed,
-        module.expose.length, emits),
+      members: members,
+      rootFlags: rootFlags,
       emits: emits,
       exposed: exposed,
-      outputFolder: ModuleRequest.absoluteFolder(outputFile),
-      hasMain: api.main != null,
-      steps: {
-        final list = [for (step in requestSteps.keys()) step];
-        list.sort(Reflect.compare);
-        list;
-      },
-      runtimeRequests: module == null ? [] : module.internalRuntimeRequests()
+      outputFolder: outputFolder,
+      hasMain: hasMain,
+      steps: steps,
+      runtimeRequests: runtimeRequests
     };
-    final refusal = ModuleRequest.decide(facts);
-    endCheckTimer();
-    final checkSeconds = haxe.Timer.stamp() - checkStart;
+    final refusal = ModuleRequest.decideAfterEmit(facts, prePlan, preInv,
+      preEmit);
+    endStage4Timer();
+    checkSeconds += haxe.Timer.stamp() - stage4Start;
     final files = IncrementalShadow.recordedModule(target).files;
     final kept = ModuleRequest.keptLines(declarations).length;
     if (refusal != null) {
-      outputTransaction.abort();
-      // Leave no file of an earlier preview in the folder: publish an empty
-      // tree, but only into a folder that is not the program's.
-      if (ModuleRequest.mayEmptyFolder(ModuleRequest.absoluteFolder(outputFile),
-        api.main != null))
-        new OutputTransaction(Path.directory(outputFile),
-          Path.withoutDirectory(Path.normalize(outputFile))).commit();
-      IncrementalShadow.committed();
-      ModuleRequest.writeReport(target,
-        refusal.code == 'off' ? 'off' : 'refused', refusal, [], kept,
-        haxe.Timer.stamp() - started, checkSeconds);
+      finishRefusal(refusal);
       return;
     }
     final endPublicationTimer = timer('genes.publish.transaction');
     outputTransaction.commit();
     endPublicationTimer();
-    ModuleRequest.markPreviewFolder(ModuleRequest.absoluteFolder(outputFile));
+    ModuleRequest.markPreviewFolder(outputFolder);
     // genes-f8vc.14.8: the preview is published, so its module's records
     // advance to what a full request stores for these sources. The entry is
     // made while the shadow still holds what this request recorded.
@@ -1439,6 +1494,21 @@ class Generator {
     endRecordsTimer();
     ModuleRequest.writeReport(target, 'preview', null, files, kept,
       haxe.Timer.stamp() - started, checkSeconds);
+  }
+
+  /**
+   * True when `declarations` contains at least one declaration that
+   * `typesPerModule` keeps (a non-extern class, non-extern enum, or typedef).
+   */
+  static function hasEmittableDeclarations(declarations: Array<Type>): Bool {
+    for (type in declarations)
+      switch type {
+        case TInst(_.get() => {isExtern: false}, _) |
+          TEnum(_.get() => {isExtern: false}, _) | TType(_, _):
+          return true;
+        default:
+      }
+    return false;
   }
 
   /**

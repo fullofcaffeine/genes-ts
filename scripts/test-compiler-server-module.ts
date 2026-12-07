@@ -326,6 +326,8 @@ type Step = {
   readonly fullTypedAgainModules?: ReadonlyArray<string>;
   /** More checks of the module request's report. */
   readonly check?: (report: ModuleReport, label: string) => void;
+  /** More checks of the full request's module-records report. */
+  readonly checkFull?: (report: RecordsReport, label: string) => void;
   /**
    * The request of this step that Genes refuses once because Haxe may have
    * typed old text of a changed file (genes-v54c): an init macro given
@@ -427,6 +429,8 @@ type Group = {
    * session that forgot): Genes must then notice stale content itself.
    */
   readonly noInvalidate?: boolean;
+  /** Request `requestMeasure: true` on every descriptor of the group. */
+  readonly measure?: boolean;
   readonly steps: ReadonlyArray<Step>;
 };
 
@@ -5997,8 +6001,240 @@ const groups: ReadonlyArray<Group> = [
   ...statGroups(),
   ...earlyInitMacroGroups(),
   ...displayRequestGroups(),
-  ...failedRequestGroups()
+  ...failedRequestGroups(),
+  ...earlyRefusalGroups()
 ];
+
+/**
+ * Verifies staged early refusal (`genes-f8vc.14.28`) and warm full-request
+ * record/stat caching using deterministic `RequestMeasure` work counts and
+ * phase lists (valid at any host load).
+ */
+function earlyRefusalGroups(): ReadonlyArray<Group> {
+  function generatePhaseWork(measure: RequestMeasure, counter: string): number {
+    const start = measure.phases.findIndex((p) => p.name === "genes.generate");
+    if (start < 0)
+      return 0;
+    return measure.phases.slice(start)
+      .reduce((sum, phase) => sum + (phase.work[counter] ?? 0), 0);
+  }
+  function afterSaveWork(measure: RequestMeasure, counter: string): number {
+    return measure.phases.find((p) => p.name === "genes.module.after-save")?.work[counter] ?? 0;
+  }
+  function assertStage1(report: ModuleReport, label: string, expectZeroAfterSaveBodies = false): void {
+    const measure = report.measure;
+    ok(measure !== undefined && measure !== null, `${label}: missing requestMeasure`);
+    strictEqual(measure.work.generateDeclarations, 0, `${label}: Stage 1 must skip typesPerModule`);
+    strictEqual(generatePhaseWork(measure, "plannerNodes"), 0, `${label}: Stage 1 must skip planning`);
+    strictEqual(generatePhaseWork(measure, "printerNodes"), 0, `${label}: Stage 1 must skip emission`);
+    strictEqual(generatePhaseWork(measure, "factNodes"), 0, `${label}: Stage 1 must skip referencesOf`);
+    strictEqual(generatePhaseWork(measure, "bodyReads"), 0, `${label}: Stage 1 must read no typed body in generate`);
+    ok(!measure.phases.some((p) => p.name === "genes.plan.inventory"),
+      `${label}: Stage 1 must not enter genes.plan.inventory`);
+    ok(!measure.phases.some((p) => p.name === "genes.module.references"),
+      `${label}: Stage 1 must not enter genes.module.references`);
+    ok(!measure.phases.some((p) => p.name === "genes.emit.implementation"),
+      `${label}: Stage 1 must not enter genes.emit.implementation`);
+    if (expectZeroAfterSaveBodies) {
+      strictEqual(afterSaveWork(measure, "bodyReads"), 0,
+        `${label}: Stage 1 refusal must skip after-save body reads`);
+      strictEqual(afterSaveWork(measure, "factNodes"), 0,
+        `${label}: Stage 1 refusal must skip after-save profile walks`);
+    }
+  }
+  function assertStage1NoAfterSaveBodies(report: ModuleReport, label: string): void {
+    assertStage1(report, label, true);
+  }
+  function assertStage2(report: ModuleReport, label: string): void {
+    const measure = report.measure;
+    ok(measure !== undefined && measure !== null, `${label}: missing requestMeasure`);
+    strictEqual(measure.work.generateDeclarations, 0, `${label}: Stage 2 must skip typesPerModule`);
+    strictEqual(generatePhaseWork(measure, "plannerNodes"), 0, `${label}: Stage 2 must skip planning`);
+    strictEqual(generatePhaseWork(measure, "printerNodes"), 0, `${label}: Stage 2 must skip emission`);
+    ok(generatePhaseWork(measure, "factNodes") > 0, `${label}: Stage 2 should run referencesOf before refusing`);
+    ok(!measure.phases.some((p) => p.name === "genes.plan.inventory"),
+      `${label}: Stage 2 must not enter genes.plan.inventory`);
+    ok(!measure.phases.some((p) => p.name === "genes.emit.implementation"),
+      `${label}: Stage 2 must not enter genes.emit.implementation`);
+  }
+  function assertStage3(report: ModuleReport, label: string): void {
+    const measure = report.measure;
+    ok(measure !== undefined && measure !== null, `${label}: missing requestMeasure`);
+    strictEqual(measure.work.printerNodes, 0, `${label}: Stage 3 must skip emission`);
+    ok(!measure.phases.some((p) => p.name === "genes.emit.implementation"),
+      `${label}: Stage 3 must not enter genes.emit.implementation`);
+  }
+  return [
+    {
+      name: "early-refusal-std",
+      dce: "std",
+      measure: true,
+      files: {
+        "mr/Main.hx": mainWith([
+          "trace(Exposed.tag());",
+          "trace(new Panel('main').describe());",
+          "trace(StringTools.trim(' x '));"
+        ]),
+        "mr/Exposed.hx": `package mr;\n\n@:expose\nclass Exposed {\n`
+          + `  public static function tag(): String {\n    return 'exposed';\n  }\n}\n`,
+        "mr/OnlyUsedHere.hx": `package mr;\n\nclass OnlyUsedHere {\n`
+          + `  public static function mark(): String {\n    return 'mark';\n  }\n}\n`,
+        "mr/Button.hx": `package mr;\n\nclass Button {\n`
+          + `  public static function render(): String {\n    return label() + ':' + helper() + ':' + OnlyUsedHere.mark();\n  }\n`
+          + `  static function label(): String {\n    return 'Save';\n  }\n`
+          + `  static function helper(): String {\n    return Theme.color();\n  }\n}\n`
+      },
+      steps: [
+        {
+          id: "Stage 1: public-shape-changed skips references, inventory, planning, and emission",
+          apply: () => edit("Button.hx", "  static function label(): String {",
+            "  public static function extra(): String return 'x';\n  static function label(): String {"),
+          module: "mr.Button",
+          expect: "public-shape-changed",
+          check: assertStage1NoAfterSaveBodies
+        },
+        {
+          id: "Stage 1 (doomed): same-folder skips after-save facts, inventory, planning, and emission",
+          apply: () => edit("Button.hx", "return 'Save';", "return 'Save1';"),
+          module: "mr.Button",
+          sameFolder: true,
+          expect: "same-folder",
+          check: assertStage1NoAfterSaveBodies
+        },
+        {
+          id: "Stage 1: source-changed skips references, inventory, planning, and emission",
+          apply: () => {
+            edit("Panel.hx", "return 'panel '", "return 'panel! '");
+            edit("Button.hx", "return 'Save1';", "return 'Save2';");
+          },
+          module: "mr.Button",
+          expect: "source-changed",
+          check: assertStage1
+        },
+        {
+          id: "Stage 1: module-may-leave skips references, inventory, planning, and emission",
+          apply: () => edit("Button.hx", "+ ':' + OnlyUsedHere.mark()", "+ ':none'"),
+          module: "mr.Button",
+          expect: "module-may-leave",
+          check: assertStage1
+        },
+        {
+          id: "Stage 3: position-changed skips emission",
+          apply: () => edit("Button.hx", "class Button {", "\nclass Button {"),
+          module: "mr.Button",
+          expect: "position-changed",
+          check: assertStage3
+        },
+        {
+          id: "Stage 3: dce-use-added skips emission",
+          apply: () => edit("Button.hx", "return 'Save2';", "return StringTools.lpad('Save2', '0', 6);"),
+          module: "mr.Button",
+          expect: "dce-use-added",
+          check: assertStage3
+        },
+        {
+          id: "Stage 3: exposed skips emission",
+          apply: () => edit("Exposed.hx", "return 'exposed';", "return 'exposed!';"),
+          module: "mr.Exposed",
+          expect: "exposed",
+          check: assertStage3
+        },
+        {
+          id: "Accepted preview after refusals still emits and matches cold",
+          apply: () => edit("Button.hx", "StringTools.lpad('Save2', '0', 6)", "StringTools.lpad('Save3', '0', 6)"),
+          module: "mr.Button",
+          expect: "preview",
+          settleMs: settleMs,
+          checkFull: (recordsReport, label) => {
+            const digestPhase = recordsReport.measure?.phases.find((p) => p.name === "genes.module.digest");
+            const digestCalls = digestPhase?.calls ?? 0;
+            ok(digestCalls <= 4,
+              `${label}: warm settled full request hashed ${digestCalls} files (expected <= 4)`);
+          }
+        }
+      ]
+    },
+    {
+      name: "early-refusal-full",
+      dce: "full",
+      measure: true,
+      steps: [
+        {
+          id: "Stage 1 (-dce full): signature-changed skips references, inventory, planning, and emission",
+          apply: () => edit("Button.hx", "  static function unused(): String {",
+            "  static function addedPriv(): String return 'p';\n  static function unused(): String {"),
+          module: "mr.Button",
+          expect: "signature-changed",
+          check: assertStage1
+        },
+        {
+          id: "Stage 2 (-dce full): uses-changed runs referencesOf then skips inventory, planning, and emission",
+          apply: () => edit("Button.hx", "return 'Save';", "return 'Save' + unused();"),
+          module: "mr.Button",
+          expect: "uses-changed",
+          check: assertStage2
+        }
+      ]
+    },
+    {
+      name: "early-refusal-records-cache",
+      dce: "std",
+      measure: true,
+      files: {
+        "mr/Main.hx": mainWith(["trace(new Child().info() + ':' + new BaseA().kind() + ':' + new BaseB().kind() + ':' + Reader.read() + ':' + Secret.pub());"]),
+        "mr/BaseA.hx": `package mr;\n\nclass BaseA {\n  public function new() {}\n  public function kind(): String return privA();\n  function privA(): String return 'A';\n}\n`,
+        "mr/BaseB.hx": `package mr;\n\nclass BaseB {\n  public function new() {}\n  public function kind(): String return privB();\n  function privB(): String return 'B';\n}\n`,
+        "mr/Child.hx": `package mr;\n\nclass Child extends BaseA {\n  public function new() super();\n  public function info(): String return kind();\n}\n`,
+        "mr/Secret.hx": `package mr;\n\nclass Secret {\n  public static function pub(): String return hidden();\n  static function hidden(): String return 'h';\n}\n`,
+        "mr/Reader.hx": `package mr;\n\nclass Reader {\n  public static function read(): String return 'r';\n}\n`
+      },
+      steps: [
+        {
+          id: "Changing Child superclass from BaseA to BaseB updates externalUses incrementally",
+          apply: () => edit("Child.hx", "class Child extends BaseA", "class Child extends BaseB")
+        },
+        {
+          id: "BaseB now has an external subclass so private field addition refuses public-shape-changed",
+          apply: () => edit("BaseB.hx", "  function privB(): String return 'B';",
+            "  function privB(): String return 'B';\n  function privB2(): String return 'B2';"),
+          module: "mr.BaseB",
+          expect: "public-shape-changed",
+          check: assertStage1
+        },
+        {
+          id: "BaseA no longer has an external subclass so private field addition previews",
+          apply: () => edit("BaseA.hx", "  function privA(): String return 'A';",
+            "  function privA(): String return 'A';\n  function privA2(): String return 'A2';"),
+          module: "mr.BaseA",
+          expect: "preview"
+        },
+        {
+          id: "Adding @:access(mr.Secret) on Reader updates externalUses incrementally",
+          apply: () => edit("Reader.hx", "class Reader {", "@:access(mr.Secret)\nclass Reader {")
+        },
+        {
+          id: "Secret private field addition now refuses public-shape-changed",
+          apply: () => edit("Secret.hx", "  static function hidden(): String return 'h';",
+            "  static function hidden(): String return 'h';\n  static function hidden2(): String return 'h2';"),
+          module: "mr.Secret",
+          expect: "public-shape-changed",
+          check: assertStage1
+        },
+        {
+          id: "Removing @:access(mr.Secret) from Reader removes Secret from externalUses",
+          apply: () => edit("Reader.hx", "@:access(mr.Secret)\nclass Reader {", "class Reader {")
+        },
+        {
+          id: "Secret private field addition now previews after @:access removal",
+          apply: () => edit("Secret.hx", "  static function hidden2(): String return 'h2';",
+            "  static function hidden2(): String return 'h2';\n  static function hidden3(): String return 'h3';"),
+          module: "mr.Secret",
+          expect: "preview"
+        }
+      ]
+    }
+  ];
+}
 
 function folder(name: string): string {
   return path.join(tempRoot, "out", name);
@@ -6554,6 +6790,8 @@ async function runGroup(group: Group,
     compiler: ReturnType<typeof selectedHaxeCompiler>,
     rows: Row[]): Promise<{ previews: number, refusals: number }> {
   prepare(group);
+  const previousMeasure = measureRequests;
+  measureRequests = group.measure === true;
   let server = await OwnedHaxeCompilerServer.start(repoRoot, compiler);
   let previews = 0;
   let refusals = 0;
@@ -6712,6 +6950,8 @@ async function runGroup(group: Group,
         if (step.fullTypedAgainModules !== undefined)
           deepStrictEqual(readAfterTypingReport().typedAgainModules, step.fullTypedAgainModules,
             `${label}: Haxe typed other modules again in the full request`);
+        if (step.checkFull !== undefined && !observe)
+          step.checkFull(readRecordsReport(), label);
       }
       rows.push({
         group: group.name,
@@ -6728,6 +6968,7 @@ async function runGroup(group: Group,
       });
     }
   } finally {
+    measureRequests = previousMeasure;
     await server.stop();
   }
   return { previews, refusals };

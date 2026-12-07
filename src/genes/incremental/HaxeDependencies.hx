@@ -353,14 +353,13 @@ class HaxeDependencies {
    * their classes and enums, and whether each one has a macro function.
    * `grouped` holds every declaration by module, before dead-code
    * elimination (which can remove a macro function); `moduleFiles` holds
-   * each module's file. `ModuleRequest.afterSaveSteps` calls it.
+   * each module's file.
    */
   public static function noteModules(grouped: Map<String, Array<Type>>,
       moduleFiles: Map<String, String>): Void {
-    files = moduleFiles;
-    macroFunctions = new Map();
-    holdersMadeBy = new Map();
-    typeNames = new Map();
+    final namesByModule = new Map<String, Array<String>>();
+    final holders = new Map<String, Int>();
+    final macros = new Map<String, Bool>();
     for (module => types in grouped) {
       final names = [];
       for (type in types)
@@ -370,13 +369,13 @@ class HaxeDependencies {
             names.push(cls.pack.concat([cls.name]).join('.'));
             final definer = holderDefiner(cls);
             if (definer != null)
-              holdersMadeBy.set(definer, (holdersMadeBy.get(definer) ?? 0) + 1);
+              holders.set(definer, (holders.get(definer) ?? 0) + 1);
           case TEnum(reference, _):
             final enm = reference.get();
             names.push(enm.pack.concat([enm.name]).join('.'));
           default:
         }
-      typeNames.set(module, names);
+      namesByModule.set(module, names);
       final epochs = GenerationChangeSet.epochs(module);
       final known = noted.get(module);
       final has = if (known != null && epochs.length > 0
@@ -386,8 +385,63 @@ class HaxeDependencies {
           noted.set(module, {epochs: epochs, macroFunction: found});
         found;
       }
-      macroFunctions.set(module, has);
+      macros.set(module, has);
     }
+    notePreparedModules(moduleFiles, namesByModule, holders, macros);
+  }
+
+  /**
+   * Records module facts already extracted during `ModuleRequest.afterSaveSteps`
+   * so declarations are not unwrapped a second time.
+   */
+  public static function notePreparedModules(moduleFiles: Map<String, String>,
+      namesByModule: Map<String, Array<String>>, holders: Map<String, Int>,
+      macros: Map<String, Bool>): Void {
+    files = moduleFiles;
+    typeNames = namesByModule;
+    holdersMadeBy = holders;
+    macroFunctions = macros;
+  }
+
+  /**
+   * Returns the cached macro-function flag for `module` when its `epochs`
+   * match `noted`, or `null` on a cache miss.
+   */
+  public static function cachedMacroFunction(module: String,
+      epochs: String): Null<Bool> {
+    if (epochs.length == 0)
+      return null;
+    final known = noted.get(module);
+    return known != null && known.epochs == epochs ? known.macroFunction : null;
+  }
+
+  /** Caches the computed macro-function flag for `module` under `epochs`. */
+  public static function rememberMacroFunction(module: String, epochs: String,
+      hasMacro: Bool): Void {
+    if (epochs.length > 0)
+      noted.set(module, {epochs: epochs, macroFunction: hasMacro});
+  }
+
+  /** Returns true when any static or instance field in `parts` is a macro function. */
+  public static function partsHaveMacroField(parts: ModuleFingerprint.ClassParts): Bool {
+    for (field in parts.statics)
+      if (field.kind.match(FMethod(MethMacro)))
+        return true;
+    for (field in parts.fields)
+      if (field.kind.match(FMethod(MethMacro)))
+        return true;
+    return false;
+  }
+
+  /** Returns true when any static or instance field of `cls` is a macro function. */
+  public static function classHasMacroField(cls: ClassType): Bool {
+    for (field in cls.statics.get())
+      if (field.kind.match(FMethod(MethMacro)))
+        return true;
+    for (field in cls.fields.get())
+      if (field.kind.match(FMethod(MethMacro)))
+        return true;
+    return false;
   }
 
   /**

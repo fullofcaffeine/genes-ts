@@ -448,6 +448,15 @@ class GenerationCache {
   }
 
   /**
+   * Returns a shallow copy of the stored module-entry map (plain data only),
+   * or `null` when no cache is stored. Used by `ModuleRequest.beforeShadowCommit`
+   * so `programCommitted` can diff changed modules incrementally.
+   */
+  public static function entriesCopy(): Null<Map<String, CachedModule>> {
+    return storedKey == null ? null : entries.copy();
+  }
+
+  /**
    * Returns the stored fingerprint of one module, also of a module without
    * an output file (`CachedInventoryModule`), or `null`. A module request
    * (`ModuleRequest`) reads it for a module of extern classes that a macro

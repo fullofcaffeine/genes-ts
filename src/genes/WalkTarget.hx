@@ -62,21 +62,44 @@ typedef StepInputs = {
  * reads nothing else, and changes nothing.
  */
 function inputsOf(type: ModuleType): StepInputs {
-  final base = DependencyPlan.moduleTypeBase(type);
-  final kind = switch type {
-    case TClassDecl(_.get() => {kind: KTypeParameter(_)}): TypeParameterTarget;
-    case TClassDecl(_): ClassTarget;
-    case TEnumDecl(_): EnumTarget;
-    case TTypeDecl(_): TypedefTarget;
-    case TAbstract(_): AbstractTarget;
+  return switch type {
+    case TClassDecl(ref):
+      final cls = ref.get();
+      {
+        kind: cls.kind.match(KTypeParameter(_)) ? TypeParameterTarget : ClassTarget,
+        isExtern: cls.isExtern,
+        module: cls.module,
+        name: cls.name,
+        meta: cls.meta
+      };
+    case TEnumDecl(ref):
+      final enm = ref.get();
+      {
+        kind: EnumTarget,
+        isExtern: enm.isExtern,
+        module: enm.module,
+        name: enm.name,
+        meta: enm.meta
+      };
+    case TTypeDecl(ref):
+      final def = ref.get();
+      {
+        kind: TypedefTarget,
+        isExtern: def.isExtern,
+        module: def.module,
+        name: def.name,
+        meta: def.meta
+      };
+    case TAbstract(ref):
+      final abs = ref.get();
+      {
+        kind: AbstractTarget,
+        isExtern: abs.isExtern,
+        module: abs.module,
+        name: abs.name,
+        meta: abs.meta
+      };
   }
-  return {
-    kind: kind,
-    isExtern: base.isExtern,
-    module: base.module,
-    name: base.name,
-    meta: base.meta
-  };
 }
 
 /**
@@ -99,8 +122,39 @@ function takesStep(inputs: StepInputs): Bool {
  * this text for each step, and the walk with stored edges compares it.
  */
 function inputsText(inputs: StepInputs): String {
-  return '${inputs.kind}${inputs.isExtern ? ' extern' : ''} '
-    + '${inputs.module}.${inputs.name}'
-    + ModuleFingerprint.metaText(inputs.meta);
+  return formatInputsText(inputs.kind, inputs.isExtern, inputs.module,
+    inputs.name, inputs.meta);
+}
+
+/** Formats `inputsText` directly for an already-unwrapped `ClassType`. */
+function classInputsText(cls: ClassType): String {
+  return
+    formatInputsText(cls.kind.match(KTypeParameter(_)) ? TypeParameterTarget : ClassTarget,
+    cls.isExtern, cls.module, cls.name, cls.meta);
+}
+
+/** Formats `inputsText` directly for an already-unwrapped `EnumType`. */
+function enumInputsText(enm: EnumType): String {
+  return formatInputsText(EnumTarget, enm.isExtern, enm.module, enm.name,
+    enm.meta);
+}
+
+/** Formats `inputsText` directly for an already-unwrapped `DefType`. */
+function typedefInputsText(def: DefType): String {
+  return formatInputsText(TypedefTarget, def.isExtern, def.module, def.name,
+    def.meta);
+}
+
+/** Formats `inputsText` directly for an already-unwrapped `AbstractType`. */
+function abstractInputsText(abs: AbstractType): String {
+  return formatInputsText(AbstractTarget, abs.isExtern, abs.module, abs.name,
+    abs.meta);
+}
+
+function formatInputsText(kind: StepTargetKind, isExtern: Bool,
+    module: Null<String>, name: String, meta: MetaAccess): String {
+  return '$kind${isExtern ? ' extern' : ''} '
+    + '$module.$name'
+    + ModuleFingerprint.metaText(meta);
 }
 #end

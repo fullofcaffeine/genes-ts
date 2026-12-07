@@ -252,6 +252,43 @@ typedef ModuleReferences = {
   final modules: Array<String>;
 }
 
+/** One refusal code and human-readable reason from `ModuleRequest`. */
+typedef ModuleRefusal = {
+  code: String,
+  reason: String
+}
+
+/**
+ * Result of Stage 1 (`decideBeforePlan`), run before `referencesOf`,
+ * inventory, planning, reachability, validation, and emission.
+ */
+typedef PrePlanDecision = {
+  final refusal: Null<ModuleRefusal>;
+  final record: Null<ModuleRecord>;
+  final entry: Null<CachedModule>;
+  final sameSignature: Bool;
+  final preCheckedStructural: Bool;
+}
+
+/**
+ * Result of Stage 2 (`decideBeforeInventory`), run after `referencesOf` and
+ * before inventory (`typesPerModule`, `WarmFeatureGuard`, `new Module`),
+ * reachability, validation, and emission.
+ */
+typedef PreInventoryDecision = {
+  final refusal: Null<ModuleRefusal>;
+  final structural: Bool;
+}
+
+/**
+ * Result of Stage 3 (`decideBeforeEmit`), run after reachability and
+ * validation and before `generateImplementation`.
+ */
+typedef PreEmitDecision = {
+  final refusal: Null<ModuleRefusal>;
+  final deferredUsesCheck: Bool;
+}
+
 /** The report of one module request, written beside the request descriptor. */
 typedef ModuleRequestReport = {
   final format: Int;
@@ -1455,6 +1492,19 @@ class ModuleRequest {
    * the walk of an `include` line on the class path of the request's folder
    * (`./mr/A.hx`) and Haxe's positions (`mr/A.hx`) name one file.
    */
+  /** True when the requested module holds a structure type with a private field (`afterSaveSteps`). */
+  static var requestPrivateStructure = false;
+
+  /**
+   * Snapshot of `GenerationCache` entries and global answers captured right
+   * before `IncrementalShadow.committed()` so `programCommitted` can update
+   * multi-module indexes incrementally. Cleared at the end of `programCommitted`
+   * and in `begin`.
+   */
+  static var previousEntries: Null<Map<String, CachedModule>> = null;
+
+  static var previousGlobalAnswers: Null<Array<String>> = null;
+
   static var invalidatedFiles: Map<String, Bool> = new Map();
 
   /**
@@ -1481,6 +1531,9 @@ class ModuleRequest {
     requestProfiles = new Map();
     requestMacroModules = [];
     requestDeclared = null;
+    requestPrivateStructure = false;
+    previousEntries = null;
+    previousGlobalAnswers = null;
     profileSeconds = 0.0;
     DceStdUses.reset();
     factsSeconds = 0.0;
@@ -1764,8 +1817,33 @@ class ModuleRequest {
             scanSources(root.length == 0 ? '.' : root);
         if (descriptor.moduleRecords == true) {
           final started = haxe.Timer.stamp();
+          final nowMs = Sys.time() * 1000;
+          final canTrustStat = statusRuleApplies();
           final newer: Array<{file: String, content: SourceContent}> = [];
           for (file => typed in typedDigests) {
+            // Fast path using the git-index status rule: a missing file that
+            // is still missing or a settled file whose (size, mtime, ctime,
+            // ino) did not move holds the exact proven digest and status.
+            if (typed.digest == MISSING_DIGEST) {
+              final statStart = haxe.Timer.stamp();
+              final live = statusOf(file, nowMs);
+              digestSeconds += haxe.Timer.stamp() - statStart;
+              if (live == null) {
+                preDigests.set(file, typed);
+                continue;
+              }
+            } else if (canTrustStat) {
+              final kept = typed.stat;
+              if (kept != null && olderThanGrain(kept, kept.readAt)) {
+                final statStart = haxe.Timer.stamp();
+                final live = statusOf(file, nowMs);
+                digestSeconds += haxe.Timer.stamp() - statStart;
+                if (live != null && sameStatus(kept, live)) {
+                  preDigests.set(file, {digest: typed.digest, stat: live});
+                  continue;
+                }
+              }
+            }
             final now = readSource(file);
             preDigests.set(file, now);
             final same = sameSinceRead(typed, now);
@@ -2514,8 +2592,28 @@ class ModuleRequest {
    * file that is missing before and after stays `missing`.
    */
   static function provenSource(file: String): SourceContent {
-    final after = readSource(file);
     final before = preDigests.get(file);
+    if (before != null) {
+      final nowMs = Sys.time() * 1000;
+      if (before.digest == MISSING_DIGEST) {
+        final statStart = haxe.Timer.stamp();
+        final live = statusOf(file, nowMs);
+        digestSeconds += haxe.Timer.stamp() - statStart;
+        if (live == null)
+          return before;
+      } else if (statusRuleApplies()) {
+        final beforeStat = before.stat;
+        if (beforeStat != null && olderThanGrain(beforeStat,
+          beforeStat.readAt)) {
+          final statStart = haxe.Timer.stamp();
+          final live = statusOf(file, nowMs);
+          digestSeconds += haxe.Timer.stamp() - statStart;
+          if (live != null && sameStatus(beforeStat, live))
+            return {digest: before.digest, stat: live};
+        }
+      }
+    }
+    final after = readSource(file);
     if (after.digest == MISSING_DIGEST) {
       final missingBefore = before == null || before.digest == MISSING_DIGEST;
       return missingBefore ? after : unknownSource();
@@ -2798,6 +2896,69 @@ class ModuleRequest {
     end();
   }
 
+  /**
+   * True when a module request is already guaranteed to refuse in Stage 1
+   * before `other-modules-typed` (`decideBeforePlan`), so `afterSaveSteps`
+   * can skip whole-program fact collection, shape, profile, and roots while
+   * still recording `noteTyped` and `retypeLater`.
+   */
+  static function isDoomedModuleRequest(descriptor: IncrementalDescriptor,
+      module: String): Bool {
+    if (earlyRefusal != null)
+      return true;
+    if (descriptor.generation != ReuseClean || descriptor.afterTyping != Reuse)
+      return true;
+    if (GenerationChangeSet.definesChangedAfterTyping())
+      return true;
+    if (storedKey == null || GenerationChangeSet.sessionKey() != storedKey)
+      return true;
+    final configured = Generator.configuredOutput();
+    if (configured != null) {
+      final rootModule = Path.withoutExtension(Path.withoutDirectory(configured));
+      if (module == rootModule)
+        return true;
+      if (absoluteFolder(configured) == storedOutputFolder)
+        return true;
+    }
+    final record = records.get(module);
+    final entry = GenerationCache.entry(module);
+    if (record == null || entry == null || entry.epochs != record.epochs)
+      return true;
+    return false;
+  }
+
+  /**
+   * True when the requested module's shape already triggers `no-shape`,
+   * `macro-or-generic`, or a non-private `public-shape-changed` before
+   * `privateStructureOf` or `-dce std` profile body walks ever run.
+   */
+  static function shapeRefusalBeforePrivateStructure(shape: Null<String>,
+      record: Null<ModuleRecord>): Bool {
+    if (shape == null || record == null || record.shape == null)
+      return true;
+    if (shape.indexOf(MACRO_MARK) >= 0 || shape.indexOf(GENERIC_MARK) >= 0)
+      return true;
+    return visibleShape(shape, false) != visibleShape(record.shape, false);
+  }
+
+  /**
+   * True when the requested module's shape already triggers `no-shape`,
+   * `macro-or-generic`, or `public-shape-changed` (including private fields
+   * when `privateAccessors(module)` is non-empty) before `-dce std` profile
+   * rules ever run in `decideBeforePlan`.
+   */
+  static function shapeRefusalBeforeProfile(module: String,
+      shape: Null<String>, record: Null<ModuleRecord>): Bool {
+    if (shapeRefusalBeforePrivateStructure(shape, record))
+      return true;
+    final rec = record;
+    if (shape == null || rec == null || rec.shape == null)
+      return true;
+    final allPrivate = privateAccessors(module).length > 0;
+    return allPrivate
+      && visibleShape(shape, true) != visibleShape(rec.shape, true);
+  }
+
   /** The steps of `afterSave`, which then stores the cache facts that they changed. */
   static function afterSaveSteps(types: Array<Type>): Void {
     removeLeftoverRoots(types);
@@ -2805,40 +2966,214 @@ class ModuleRequest {
     if (descriptor == null)
       return;
     final started = haxe.Timer.stamp();
-    final grouped = new Map<String, Array<Type>>();
-    for (type in types) {
-      final module = moduleOf(type);
-      if (module == null)
-        continue;
-      final list = grouped.get(module);
-      if (list == null) {
-        grouped.set(module, [type]);
-        loadedModules.set(module, true);
-        final pos = positionOf(type);
-        if (pos != null)
-          moduleFiles.set(module, Context.getPosInfos(pos).file);
-      } else {
-        list.push(type);
-      }
+    switch descriptor.kind {
+      case Module(module) if (isDoomedModuleRequest(descriptor, module)):
+        final retyped = GenerationChangeSet.retypedModules();
+        if (retyped.length > 0) {
+          final wanted = new Map<String, Bool>();
+          for (name in retyped)
+            wanted.set(name, true);
+          for (type in types) {
+            final name = moduleOf(type);
+            if (name != null && wanted.exists(name)
+              && !moduleFiles.exists(name)) {
+              final pos = positionOf(type);
+              if (pos != null)
+                moduleFiles.set(name, Context.getPosInfos(pos).file);
+            }
+          }
+          for (name in retyped) {
+            final file = moduleFiles.get(name);
+            if (file != null)
+              noteTyped(file, provenSource(file));
+          }
+          retypeLater(retyped, descriptor.path);
+        }
+        return;
+      default:
     }
-    // What tells whether a line of Haxe's dependency list can be trusted,
-    // read before dead-code elimination (genes-f8vc.14.26).
-    if (DceStdUses.stdProfile()
-      && (descriptor.kind.match(Module(_)) || descriptor.moduleRecords == true))
-      HaxeDependencies.noteModules(grouped, moduleFiles);
-    // The declaration facts of every module (`targetFactsOf`): after every
-    // after-typing macro, before dead-code elimination and before the roots.
-    if (descriptor.kind.match(Module(_)) || descriptor.moduleRecords == true) {
-      final factsStart = haxe.Timer.stamp();
-      for (module => list in grouped) {
-        requestFacts.set(module, targetFactsOf(list));
-        requestDeclarationFacts.set(module, declarationFactsOf(list));
-        for (type in list) {
-          final holder = holderOf(type);
-          if (holder != null)
-            requestHolders.set(module, holder);
+    final needFacts = descriptor.kind.match(Module(_))
+      || descriptor.moduleRecords == true;
+    final stdProfile = DceStdUses.stdProfile();
+    final grouped = new Map<String, Array<Type>>();
+    if (!needFacts) {
+      for (type in types) {
+        final module = moduleOf(type);
+        if (module == null)
+          continue;
+        final list = grouped.get(module);
+        if (list == null) {
+          grouped.set(module, [type]);
+          loadedModules.set(module, true);
+          final pos = positionOf(type);
+          if (pos != null)
+            moduleFiles.set(module, Context.getPosInfos(pos).file);
+        } else {
+          list.push(type);
         }
       }
+    } else {
+      // Single-pass extraction: unwrap each declaration once (`ref.get()`)
+      // for grouping, `moduleFiles`, `WalkTarget`, `ModuleFingerprint`,
+      // `requestHolders`, and `HaxeDependencies`.
+      final factsStart = haxe.Timer.stamp();
+      final targetTextsByModule = new Map<String, Array<String>>();
+      final declTextsByModule = new Map<String, Array<String>>();
+      final typeNamesByModule = new Map<String, Array<String>>();
+      final holdersByDefiner = new Map<String, Int>();
+      final macroEpochs = new Map<String, String>();
+      final macroCached = new Map<String, Bool>();
+      final macroFound = new Map<String, Bool>();
+      final abstractImpls = new Map<String, Array<Ref<ClassType>>>();
+      function registerModule(module: String, type: Type,
+          pos: haxe.macro.Expr.Position): Void {
+        final list = grouped.get(module);
+        if (list == null) {
+          grouped.set(module, [type]);
+          loadedModules.set(module, true);
+          moduleFiles.set(module, Context.getPosInfos(pos).file);
+          targetTextsByModule.set(module, []);
+          declTextsByModule.set(module, []);
+          if (stdProfile) {
+            typeNamesByModule.set(module, []);
+            final epochs = GenerationChangeSet.epochs(module);
+            macroEpochs.set(module, epochs);
+            final cached = HaxeDependencies.cachedMacroFunction(module, epochs);
+            if (cached != null)
+              macroCached.set(module, cached);
+          }
+        } else {
+          list.push(type);
+        }
+      }
+      for (type in types)
+        switch type {
+          case TInst(reference, _):
+            final cls = reference.get();
+            final module = cls.module;
+            registerModule(module, type, cls.pos);
+            final parts = ModuleFingerprint.classParts(cls);
+            final walkText = WalkTarget.classInputsText(cls);
+            final buffer = new StringBuf();
+            buffer.add(walkText);
+            buffer.add('\n');
+            ModuleFingerprint.addClassDeclaration(buffer, cls, parts);
+            final targetTexts = targetTextsByModule.get(module);
+            if (targetTexts != null)
+              targetTexts.push(buffer.toString());
+            final declTexts = declTextsByModule.get(module);
+            if (declTexts != null)
+              declTexts.push(walkText);
+            final definer = HaxeDependencies.holderDefiner(cls);
+            if (definer != null) {
+              requestHolders.set(module, holderFromClass(cls, definer));
+              if (stdProfile)
+                holdersByDefiner.set(definer,
+                  (holdersByDefiner.get(definer) ?? 0) + 1);
+            }
+            if (stdProfile) {
+              final names = typeNamesByModule.get(module);
+              if (names != null)
+                names.push(cls.pack.concat([cls.name]).join('.'));
+              if (!macroCached.exists(module) && !macroFound.exists(module)
+                && HaxeDependencies.partsHaveMacroField(parts))
+                macroFound.set(module, true);
+            }
+          case TEnum(reference, _):
+            final enm = reference.get();
+            final module = enm.module;
+            registerModule(module, type, enm.pos);
+            final walkText = WalkTarget.enumInputsText(enm);
+            final buffer = new StringBuf();
+            buffer.add(walkText);
+            buffer.add('\n');
+            ModuleFingerprint.addEnumDeclaration(buffer, enm);
+            final targetTexts = targetTextsByModule.get(module);
+            if (targetTexts != null)
+              targetTexts.push(buffer.toString());
+            final declTexts = declTextsByModule.get(module);
+            if (declTexts != null)
+              declTexts.push(walkText);
+            if (stdProfile) {
+              final names = typeNamesByModule.get(module);
+              if (names != null)
+                names.push(enm.pack.concat([enm.name]).join('.'));
+            }
+          case TType(reference, _):
+            final def = reference.get();
+            final module = def.module;
+            registerModule(module, type, def.pos);
+            final walkText = WalkTarget.typedefInputsText(def);
+            final buffer = new StringBuf();
+            buffer.add(walkText);
+            buffer.add('\n');
+            ModuleFingerprint.addTypedefDeclaration(buffer, def);
+            final targetTexts = targetTextsByModule.get(module);
+            if (targetTexts != null)
+              targetTexts.push(buffer.toString());
+            final declTexts = declTextsByModule.get(module);
+            if (declTexts != null)
+              declTexts.push(walkText);
+          case TAbstract(reference, _):
+            final abs = reference.get();
+            final module = abs.module;
+            registerModule(module, type, abs.pos);
+            final walkText = WalkTarget.abstractInputsText(abs);
+            final buffer = new StringBuf();
+            buffer.add(walkText);
+            buffer.add('\n');
+            ModuleFingerprint.addAbstractDeclaration(buffer, abs);
+            final targetTexts = targetTextsByModule.get(module);
+            if (targetTexts != null)
+              targetTexts.push(buffer.toString());
+            final declTexts = declTextsByModule.get(module);
+            if (declTexts != null)
+              declTexts.push(walkText);
+            if (stdProfile && !macroCached.exists(module)
+              && !macroFound.exists(module)) {
+              final impl = abs.impl;
+              if (impl != null) {
+                final impls = abstractImpls.get(module);
+                if (impls == null)
+                  abstractImpls.set(module, [impl]);
+                else
+                  impls.push(impl);
+              }
+            }
+          default:
+        }
+      final macroByModule = new Map<String, Bool>();
+      for (module => _ in grouped) {
+        final targetTexts = targetTextsByModule.get(module) ?? [];
+        targetTexts.sort(compareStrings);
+        requestFacts.set(module, Context.signature(targetTexts.join('')));
+        final declTexts = declTextsByModule.get(module) ?? [];
+        declTexts.sort(compareStrings);
+        requestDeclarationFacts.set(module,
+          Context.signature(declTexts.join('\n')));
+        if (stdProfile) {
+          final cached = macroCached.get(module);
+          final has = if (cached != null) cached else {
+            var found = macroFound.exists(module);
+            if (!found) {
+              final impls = abstractImpls.get(module);
+              if (impls != null)
+                for (impl in impls)
+                  if (HaxeDependencies.classHasMacroField(impl.get())) {
+                    found = true;
+                    break;
+                  }
+            }
+            HaxeDependencies.rememberMacroFunction(module,
+              macroEpochs.get(module) ?? '', found);
+            found;
+          }
+          macroByModule.set(module, has);
+        }
+      }
+      if (stdProfile)
+        HaxeDependencies.notePreparedModules(moduleFiles, typeNamesByModule,
+          holdersByDefiner, macroByModule);
       factsSeconds += haxe.Timer.stamp() - factsStart;
     }
     // Haxe can load a module from its cache before `beginRequest` made it
@@ -2868,33 +3203,41 @@ class ModuleRequest {
     }
     switch descriptor.kind {
       case Module(module):
-        final own = typesOf(types, module);
+        final own = grouped.get(module) ?? [];
         requestShape = shapeOf(own);
         shapeSeconds += haxe.Timer.stamp() - started;
+        final record = storedKey == null ? null : recordOf(module);
         // The `-dce std` facts of the requested module, read before the
         // roots below exist, and whether each module that it loads has a
-        // macro function that Genes cannot see into.
-        if (DceStdUses.stdProfile()) {
+        // macro function that Genes cannot see into. Skipped when the shape
+        // already triggers a Stage 1 refusal before `-dce std` rules run.
+        if (stdProfile) {
           final profileStart = haxe.Timer.stamp();
-          requestDeclared = keptWholeLines(own);
-          final profile = profileOf(module, own,
-            GenerationChangeSet.epochs(module));
-          requestProfiles.set(module, profile);
-          for (dependency in profile.dependencies) {
-            final list = grouped.get(dependency);
-            if (list != null)
-              requestProfiles.set(dependency, {
-                epochs: '',
-                uses: null,
-                dependencies: [],
-                listeners: [],
-                opaqueMacro: opaqueMacroModule(list,
-                  moduleFiles.get(dependency)),
-                externBases: [],
-                extensionCalls: [],
-                privateReach: null,
-                privateStructure: false
-              });
+          if (!shapeRefusalBeforePrivateStructure(requestShape, record)) {
+            requestPrivateStructure = !transparentFile(moduleFiles.get(module))
+              && DceStdUses.privateStructureOf(own);
+            if (!shapeRefusalBeforeProfile(module, requestShape, record)) {
+              requestDeclared = keptWholeLines(own);
+              final profile = profileOf(module, own,
+                GenerationChangeSet.epochs(module));
+              requestProfiles.set(module, profile);
+              for (dependency in profile.dependencies) {
+                final list = grouped.get(dependency);
+                if (list != null)
+                  requestProfiles.set(dependency, {
+                    epochs: '',
+                    uses: null,
+                    dependencies: [],
+                    listeners: [],
+                    opaqueMacro: opaqueMacroModule(list,
+                      moduleFiles.get(dependency)),
+                    externBases: [],
+                    extensionCalls: [],
+                    privateReach: null,
+                    privateStructure: false
+                  });
+              }
+            }
           }
           profileSeconds += haxe.Timer.stamp() - profileStart;
         }
@@ -2905,7 +3248,6 @@ class ModuleRequest {
         // `static final items = []`) closes differently. The next full
         // request must type every module that this request typed again.
         retypeLater(GenerationChangeSet.retypedModules(), descriptor.path);
-        final record = storedKey == null ? null : recordOf(module);
         if (record != null)
           addRoots(module, own, record.kept);
         rootSeconds += haxe.Timer.stamp() - rootStart;
@@ -3769,8 +4111,31 @@ class ModuleRequest {
    * such a module again here (`retypeLater`), and its records are then read
    * again from its bodies.
    */
+  /**
+   * Captures a shallow pointer copy of the stored `GenerationCache` entries
+   * and global answers right before `IncrementalShadow.committed()` replaces
+   * them, so `programCommitted` can update multi-module indexes incrementally.
+   */
+  public static function beforeShadowCommit(): Void {
+    final descriptor = IncrementalRequest.descriptor();
+    if (descriptor == null
+      || descriptor.moduleRecords != true
+      || !descriptor.kind.match(Full)
+      || storedKey == null) {
+      previousEntries = null;
+      previousGlobalAnswers = null;
+      return;
+    }
+    previousEntries = GenerationCache.entriesCopy();
+    previousGlobalAnswers = GenerationCache.globalAnswers().copy();
+  }
+
   public static function programCommitted(types: Array<Type>,
       main: Null<TypedExpr>, outputFile: String): Void {
+    final prevEntries = previousEntries;
+    final prevGlobalAnswers = previousGlobalAnswers;
+    previousEntries = null;
+    previousGlobalAnswers = null;
     final descriptor = IncrementalRequest.descriptor();
     if (descriptor == null || descriptor.moduleRecords != true)
       return;
@@ -3791,6 +4156,15 @@ class ModuleRequest {
       writeRecordsText(descriptor);
       return;
     }
+    final previousKey = storedKey;
+    final sameKey = previousKey != null && previousKey == key;
+    final previousEpochs = storedEpochs;
+    final previousTargetFacts = storedTargetFacts;
+    final previousClassFacts = storedClassFacts;
+    final previousRecords = records;
+    final previousProfiles = profileCache;
+    final previousInitMacros = storedInitMacros;
+    final previousFiles = storedFiles;
     final grouped = new Map<String, Array<Type>>();
     for (type in types) {
       final module = moduleOf(type);
@@ -3802,7 +4176,17 @@ class ModuleRequest {
       else
         list.push(type);
     }
+    final seen = new Map<String, String>();
+    for (module in GenerationChangeSet.observedModules())
+      seen.set(module, GenerationChangeSet.epochs(module));
+    final facts = new Map<String, String>();
+    for (module in seen.keys()) {
+      final known = requestFacts.get(module);
+      if (known != null)
+        facts.set(module, known);
+    }
     final made = new Map<String, ModuleRecord>();
+    final reusedClassModules = new Map<String, Bool>();
     var walked = 0;
     for (module in GenerationCache.storedModules()) {
       final entry = GenerationCache.entry(module);
@@ -3812,9 +4196,9 @@ class ModuleRequest {
       final list = grouped.get(module);
       final own = list == null ? [] : list;
       final kept = keptLines(own);
-      final earlier = storedKey == key ? recordOf(module) : null;
+      final earlier = sameKey ? recordOf(module) : null;
       final sameEarlier = earlier != null && earlier.epochs == epochs;
-      final reuse = sameEarlier && earlier.kept.join('\n') == kept.join('\n');
+      final reuse = sameEarlier && sameStrings(earlier.kept, kept);
       final references: ModuleReferences = if (reuse) {
         foreign: earlier.foreignRefs,
         skeleton: earlier.skeleton,
@@ -3822,6 +4206,11 @@ class ModuleRequest {
       } else {
         walked++;
         referencesOf(module, own);
+      }
+      if (reuse && previousEpochs.get(module) == epochs) {
+        final prevFact = previousTargetFacts.get(module);
+        if (prevFact != null && prevFact == facts.get(module))
+          reusedClassModules.set(module, true);
       }
       made.set(module, {
         epochs: epochs,
@@ -3834,17 +4223,8 @@ class ModuleRequest {
         foreignFields: reuse ? earlier.foreignFields : foreignFieldsOf(own)
       });
     }
-    final seen = new Map<String, String>();
-    for (module in GenerationChangeSet.observedModules())
-      seen.set(module, GenerationChangeSet.epochs(module));
     storedEpochs = seen;
     storedHolders = requestHolders.copy();
-    final facts = new Map<String, String>();
-    for (module in seen.keys()) {
-      final known = requestFacts.get(module);
-      if (known != null)
-        facts.set(module, known);
-    }
     storedTargetFacts = facts;
     final declarationFacts = new Map<String, String>();
     for (module in seen.keys()) {
@@ -3863,11 +4243,37 @@ class ModuleRequest {
     // again with the same code (genes-f8vc.14.8).
     addHaxeDependencies(null);
     profileCache = requestProfiles.copy();
-    storedClassFacts = classFactsOf(types);
-    storedInitMacros = initMacros();
+    final nextClassFacts = new Map<String, ModuleClassFacts>();
+    final uncachedTypes: Array<Type> = [];
+    for (module => own in grouped) {
+      if (reusedClassModules.exists(module)) {
+        final prev = previousClassFacts.get(module);
+        if (prev != null)
+          nextClassFacts.set(module, prev);
+      } else {
+        for (type in own)
+          uncachedTypes.push(type);
+      }
+    }
+    if (uncachedTypes.length > 0)
+      for (module => clsFacts in classFactsOf(uncachedTypes))
+        nextClassFacts.set(module, clsFacts);
+    storedClassFacts = nextClassFacts;
+    final nextInitMacros = initMacros();
+    storedInitMacros = nextInitMacros;
     records = made;
     RequestMeasure.recordsWritten(Lambda.count(made));
-    deriveIndexes();
+    final canUpdateIncrementally = sameKey
+      && sameStrings(previousInitMacros, nextInitMacros)
+      && sameImportFiles(previousFiles, requestDigests)
+      && prevEntries != null
+      && prevGlobalAnswers != null
+      && sameStrings(prevGlobalAnswers, GenerationCache.globalAnswers());
+    if (!canUpdateIncrementally
+      || !tryUpdateIndexesForProgramCommit(previousRecords, made,
+        previousClassFacts, nextClassFacts, previousProfiles, profileCache,
+        prevEntries))
+      deriveIndexes();
     storedMain = '';
     if (main != null) {
       function findMain(expression: TypedExpr): Void {
@@ -4119,6 +4525,262 @@ class ModuleRequest {
   static function deriveIndexes(): Void {
     externalUses = externalUsesOf();
     commitProfiles(profileCache);
+  }
+
+  /**
+   * Maximum changed modules handled incrementally in `programCommitted` before
+   * falling back to a full `deriveIndexes()` pass.
+   */
+  static inline final INCREMENTAL_INDEX_COMMIT_LIMIT = 64;
+
+  /**
+   * True when `left` and `right` hold the exact same set of `import.hx` paths
+   * with identical proven (non-`UNKNOWN_DIGEST`) digests.
+   */
+  static function sameImportFiles(left: Map<String, SourceContent>,
+      right: Map<String, SourceContent>): Bool {
+    var leftCount = 0;
+    for (file => content in left)
+      if (Path.withoutDirectory(file) == 'import.hx') {
+        leftCount++;
+        if (content.digest == UNKNOWN_DIGEST)
+          return false;
+        final other = right.get(file);
+        if (other == null || other.digest != content.digest)
+          return false;
+      }
+    var rightCount = 0;
+    for (file => _ in right)
+      if (Path.withoutDirectory(file) == 'import.hx')
+        rightCount++;
+    return leftCount == rightCount;
+  }
+
+  /**
+   * Updates `externalUses` and the `-dce std` indexes incrementally across
+   * only the modules that changed since the previous commit (or preview),
+   * returning `false` if a full `deriveIndexes()` should run instead.
+   */
+  static function tryUpdateIndexesForProgramCommit(previousRecords: Map<String,
+    ModuleRecord>,
+      nextRecords: Map<String, ModuleRecord>,
+      previousClasses: Map<String, ModuleClassFacts>,
+      nextClasses: Map<String, ModuleClassFacts>,
+      previousProfiles: Map<String, ModuleProfile>,
+      nextProfiles: Map<String, ModuleProfile>,
+      previousEntriesMap: Map<String, CachedModule>): Bool {
+    final externalCandidates = new Map<String, Bool>();
+    for (module in previousRecords.keys())
+      externalCandidates.set(module, true);
+    for (module in nextRecords.keys())
+      externalCandidates.set(module, true);
+    for (module in previousClasses.keys())
+      externalCandidates.set(module, true);
+    for (module in nextClasses.keys())
+      externalCandidates.set(module, true);
+    final changedExternal: Array<String> = [];
+    for (module in externalCandidates.keys()) {
+      final oldRec = previousRecords.get(module);
+      final newRec = nextRecords.get(module);
+      final oldCls = previousClasses.get(module);
+      final newCls = nextClasses.get(module);
+      final recChanged = oldRec != newRec
+        && (oldRec == null || newRec == null
+          || !sameStrings(oldRec.foreignRefs, newRec.foreignRefs));
+      if (recChanged || oldCls != newCls) {
+        changedExternal.push(module);
+        if (changedExternal.length > INCREMENTAL_INDEX_COMMIT_LIMIT)
+          return false;
+      }
+    }
+    final stdProfile = DceStdUses.stdProfile();
+    final nextEntriesMap = stdProfile ? (GenerationCache.entriesCopy() ?? new Map()) : new Map<String,
+      CachedModule>();
+    final changedProfiles: Array<String> = [];
+    if (stdProfile) {
+      final profileCandidates = new Map<String, Bool>();
+      for (module in previousProfiles.keys())
+        profileCandidates.set(module, true);
+      for (module in nextProfiles.keys())
+        profileCandidates.set(module, true);
+      for (module in previousEntriesMap.keys())
+        profileCandidates.set(module, true);
+      for (module in nextEntriesMap.keys())
+        profileCandidates.set(module, true);
+      for (module in profileCandidates.keys()) {
+        if (previousProfiles.get(module) != nextProfiles.get(module)
+          || previousEntriesMap.get(module) != nextEntriesMap.get(module)) {
+          changedProfiles.push(module);
+          if (changedProfiles.length > INCREMENTAL_INDEX_COMMIT_LIMIT)
+            return false;
+        }
+      }
+    }
+    var accessChanged = false;
+    for (module in changedExternal) {
+      final oldRec = previousRecords.get(module);
+      final newRec = nextRecords.get(module);
+      final oldCls = previousClasses.get(module);
+      final newCls = nextClasses.get(module);
+      if (oldRec != null)
+        for (line in oldRec.foreignRefs)
+          if (StringTools.startsWith(line, 'field ')) {
+            final key = line.substr('field '.length);
+            if (decrementCount(externalBaseCounts, key) == 0
+              && !externalAccessHits.exists(key))
+              externalUses.remove(key);
+          }
+      if (oldCls != null)
+        for (line in oldCls.parents)
+          if (decrementCount(externalBaseCounts, line) == 0
+            && !externalAccessHits.exists(line))
+            externalUses.remove(line);
+      if (newRec != null)
+        for (line in newRec.foreignRefs)
+          if (StringTools.startsWith(line, 'field ')) {
+            final key = line.substr('field '.length);
+            incrementCount(externalBaseCounts, key);
+            externalUses.set(key, true);
+          }
+      if (newCls != null)
+        for (line in newCls.parents) {
+          incrementCount(externalBaseCounts, line);
+          externalUses.set(line, true);
+        }
+      if (!accessChanged && !sameAccessFacts(oldCls, newCls))
+        accessChanged = true;
+    }
+    if (accessChanged) {
+      for (key in externalAccessHits.keys())
+        if (!externalBaseCounts.exists(key))
+          externalUses.remove(key);
+      externalAccessHits = computeExternalAccessHits();
+      for (key in externalAccessHits.keys())
+        externalUses.set(key, true);
+    }
+    if (!stdProfile || changedProfiles.length == 0)
+      return true;
+    var opaqueFlipped = false;
+    var featuresChanged = false;
+    for (module in changedProfiles) {
+      final oldProfile = previousProfiles.get(module);
+      final newProfile = nextProfiles.get(module);
+      final oldEntry = previousEntriesMap.get(module);
+      final newEntry = nextEntriesMap.get(module);
+      if (oldProfile != newProfile) {
+        final oldUses = oldProfile == null ? null : oldProfile.uses;
+        final newUses = newProfile == null ? null : newProfile.uses;
+        if (oldUses != null)
+          for (line in oldUses)
+            decrementCount(storedUseCounts, line);
+        if (newUses != null) {
+          storedUses.set(module, newUses);
+          for (line in newUses)
+            incrementCount(storedUseCounts, line);
+        } else {
+          storedUses.remove(module);
+        }
+        if (newProfile != null)
+          storedDependencies.set(module, newProfile.dependencies);
+        else
+          storedDependencies.remove(module);
+        if (oldProfile != null)
+          for (item in oldProfile.listeners) {
+            final tab = item.indexOf('\t');
+            removeOneFromMapList(storedListeners, item.substr(0, tab),
+              item.substr(tab + 1));
+          }
+        if (newProfile != null)
+          for (item in newProfile.listeners) {
+            final tab = item.indexOf('\t');
+            pushToMapList(storedListeners, item.substr(0, tab),
+              item.substr(tab + 1));
+          }
+        final wasOpaque = oldProfile != null && oldProfile.opaqueMacro;
+        final isOpaque = newProfile != null && newProfile.opaqueMacro;
+        if (isOpaque)
+          storedOpaqueMacros.set(module, true);
+        else
+          storedOpaqueMacros.remove(module);
+        if (wasOpaque != isOpaque)
+          opaqueFlipped = true;
+        if (oldProfile != null)
+          for (base in oldProfile.externBases)
+            if (decrementCount(storedExternBaseCounts, base) == 0)
+              storedExternBases.remove(base);
+        if (newProfile != null)
+          for (base in newProfile.externBases) {
+            incrementCount(storedExternBaseCounts, base);
+            storedExternBases.set(base, true);
+          }
+        if (oldProfile != null)
+          for (line in oldProfile.extensionCalls)
+            removeOneFromMapList(storedExtensionCalls, line, module);
+        if (newProfile != null)
+          for (line in newProfile.extensionCalls)
+            pushToMapList(storedExtensionCalls, line, module);
+        if (newProfile != null && newProfile.privateStructure)
+          storedPrivateStructures.set(module, true);
+        else
+          storedPrivateStructures.remove(module);
+      }
+      if (oldEntry != newEntry) {
+        if (!featuresChanged) {
+          final sameAnswers = oldEntry != null && newEntry != null
+            && sameStrings(oldEntry.answers, newEntry.answers);
+          if (!sameAnswers
+            && !sameStrings(featureAnswersOf(oldEntry),
+              featureAnswersOf(newEntry)))
+            featuresChanged = true;
+        }
+        final oldSteps = reacherStepsOf(oldEntry);
+        final newSteps = reacherStepsOf(newEntry);
+        for (step in oldSteps.keys())
+          if (!newSteps.exists(step))
+            removeOneFromMapList(storedReachers, step, module);
+        for (step in newSteps.keys())
+          if (!oldSteps.exists(step)) {
+            final list = storedReachers.get(step);
+            if (list == null)
+              storedReachers.set(step, [module]);
+            else if (list.indexOf(module) < 0)
+              list.push(module);
+          }
+        if (oldEntry != null && oldEntry.usedHaxePrinter)
+          storedHaxePrinterCount--;
+        if (newEntry != null && newEntry.usedHaxePrinter)
+          storedHaxePrinterCount++;
+      }
+    }
+    storedHaxePrinter = storedHaxePrinterCount > 0;
+    if (opaqueFlipped) {
+      for (module in changedProfiles)
+        if (!nextProfiles.exists(module))
+          storedPrivateAccess.remove(module);
+      for (name => profile in profileCache) {
+        final reason = privateAccessReasonOf(profile, profileCache);
+        if (reason != null)
+          storedPrivateAccess.set(name, reason);
+        else
+          storedPrivateAccess.remove(name);
+      }
+    } else {
+      for (module in changedProfiles) {
+        final newProfile = nextProfiles.get(module);
+        if (newProfile == null) {
+          storedPrivateAccess.remove(module);
+        } else {
+          final reason = privateAccessReasonOf(newProfile, profileCache);
+          if (reason != null)
+            storedPrivateAccess.set(module, reason);
+          else
+            storedPrivateAccess.remove(module);
+        }
+      }
+    }
+    if (featuresChanged)
+      storedFeatureAnswers = rebuildFeatureAnswers();
+    return true;
   }
 
   /**
@@ -4938,7 +5600,7 @@ class ModuleRequest {
     // other modules unify with it (`DceStdUses.privateStructureOf`); its other
     // reasons only change its own code, which the request types again.
     final own = requestProfiles.get(module);
-    if ((own != null && own.privateStructure)
+    if ((own != null && own.privateStructure) || requestPrivateStructure
       || storedPrivateStructures.exists(module))
       found.set(module, STRUCTURE_REASON);
     final names = [for (name in found.keys()) name];
@@ -4950,26 +5612,31 @@ class ModuleRequest {
   }
 
   /**
-   * Decides whether the module request may publish the files that it
-   * printed for `facts.module`. Returns `null` when every check of the class
-   * comment holds, else the refusal code and the reason.
+   * Stage 1 of module-request refusal checks: runs right after `removeRoots()`,
+   * before `referencesOf`, inventory, planning, reachability, validation, and
+   * emission. Preserves the exact refusal code and reason precedence of
+   * `decide`.
    */
-  public static function decide(facts: ModuleRequestFacts): Null<{
-    code: String,
-    reason: String
-  }> {
-    function refuse(code: String, reason: String) {
-      return {code: code, reason: reason};
+  public static function decideBeforePlan(module: String, rootModule: String,
+      targetTypes: Array<Type>, allTypes: Array<Type>, outputFolder: String,
+      hasMain: Bool): PrePlanDecision {
+    function stop(code: String, reason: String): PrePlanDecision {
+      return {
+        refusal: {code: code, reason: reason},
+        record: null,
+        entry: null,
+        sameSignature: false,
+        preCheckedStructural: false
+      };
     }
-    final module = facts.module;
     final descriptor = IncrementalRequest.descriptor();
     if (descriptor == null)
-      return refuse('off', 'the request left the incremental path');
+      return stop('off', 'the request left the incremental path');
     // A module request has no `--main`. With one, the descriptor most
     // likely belongs to another request: the session rewrote the one file
     // while this request was queued on the server.
-    if (facts.hasMain)
-      return refuse('has-main',
+    if (hasMain)
+      return stop('has-main',
         'the request has a --main, so it is not the ' +
         'module request that its descriptor names; write the descriptor only ' +
         'while no request is in flight');
@@ -4977,40 +5644,40 @@ class ModuleRequest {
     // requested module from Haxe's cached text (`beginRequest`).
     final early = earlyRefusal;
     if (early != null)
-      return refuse('init-macro-before-genes', early);
+      return stop('init-macro-before-genes', early);
     final failedMark = retypeFailure;
     if (failedMark != null)
-      return refuse('retype-mark-failed', failedMark);
+      return stop('retype-mark-failed', failedMark);
     if (descriptor.generation != ReuseClean || descriptor.afterTyping != Reuse)
-      return refuse('needs-reuse',
+      return stop('needs-reuse',
         'a module request needs "generation": "reuse" and "afterTyping": "reuse"');
     // Printing reads the defines of this moment; the session key holds the
     // ones of the first after-typing callback.
     if (GenerationChangeSet.definesChangedAfterTyping())
-      return refuse('defines-changed',
+      return stop('defines-changed',
         'a macro changed the defines after typing, so the session key does ' +
         'not describe them');
     final shadowOff = IncrementalShadow.inactiveReason();
     if (shadowOff != null)
-      return refuse('shadow-off', shadowOff);
+      return stop('shadow-off', shadowOff);
     final key = GenerationChangeSet.sessionKey();
     if (storedKey == null)
-      return refuse('no-records',
+      return stop('no-records',
         'no full request with "moduleRecords": true stored records');
     if (key != storedKey)
-      return refuse('session-changed',
+      return stop('session-changed',
         'the session key differs from the one of the stored records');
-    if (module == facts.rootModule)
-      return refuse('root-module', '$module is the output root module');
+    if (module == rootModule)
+      return stop('root-module', '$module is the output root module');
     final record = recordOf(module);
     final entry = GenerationCache.entry(module);
     if (record == null || entry == null)
-      return refuse('no-record', 'the last full request emitted no $module');
+      return stop('no-record', 'the last full request emitted no $module');
     if (entry.epochs != record.epochs)
-      return refuse('no-record',
+      return stop('no-record',
         'the record of $module is not the one of ' + 'the stored generation');
-    if (facts.outputFolder == storedOutputFolder)
-      return refuse('same-folder',
+    if (outputFolder == storedOutputFolder)
+      return stop('same-folder',
         'the module request writes to the output ' +
         'folder of the full request; it needs a folder of its own');
     // A macro can define a module of extern classes again while Haxe types
@@ -5024,7 +5691,7 @@ class ModuleRequest {
     for (name in GenerationChangeSet.retypedModules()) {
       if (name == module)
         continue;
-      final declarations = typesOf(facts.allTypes, name);
+      final declarations = typesOf(allTypes, name);
       final stored = GenerationCache.storedFingerprint(name);
       final externs = externClassesOf(declarations);
       if (externs != null && stored != null
@@ -5046,7 +5713,7 @@ class ModuleRequest {
         if (!verifiedSameBytes.exists(name)) name
     ];
     if (others.length > 0)
-      return refuse('other-modules-typed',
+      return stop('other-modules-typed',
         'Haxe typed other modules again: ' + others.slice(0, 5)
         .map(readableModule)
         .join(', '));
@@ -5064,70 +5731,54 @@ class ModuleRequest {
       if (stored == null
         || (stored != live
           && (acceptedSameBytes == null || acceptedSameBytes != live)))
-        return refuse('other-modules-changed',
+        return stop('other-modules-changed',
           '$name is not the module of ' +
           'the stored records (${stored == null ? 'it was not in that program' : 'Haxe typed it since'})');
     }
     // An after-typing macro can change the declarations of a module that
     // Haxe did not type again: their metadata, or their extern flag
-    // (`exclude()`), with no new stamp. A macro whose callback runs after
-    // the passes of Genes is not seen by `GenerationChangeSet.compareMetadata`,
-    // and no macro sees an extern flag there. Such a change can change the
-    // output of other modules, which this request does not print, so the
-    // facts of every module of the request, read now, must be the stored
-    // ones (`target-facts-changed`). The requested module is checked after
-    // its signature and skeleton, so that an edit of its own declarations
-    // keeps its own code.
+    // (`exclude()`), with no new stamp.
     for (name in GenerationChangeSet.observedModules()) {
       if (name == module)
         continue;
       final failure = targetFactsFailure(name);
       if (failure != null)
-        return refuse('target-facts-changed', failure);
+        return stop('target-facts-changed', failure);
     }
-    // The requested module was typed from the file's current content: the
-    // content that Haxe typed is proven (`provenSource`) and equals the file
-    // now (read again: the edited file is never trusted by its status).
+    // The requested module was typed from the file's current content.
     final ownFile = moduleFiles.get(module);
     final typedContent = targetFile == null ? null : typedDigests.get(targetFile);
     if (targetFile == null
       || typedContent == null
       || typedContent.digest == UNKNOWN_DIGEST
       || readSource(targetFile).digest != typedContent.digest)
-      return refuse('stale-source',
+      return stop('stale-source',
         'Haxe may have typed $module from other ' +
         'content than its file holds now (a save during the request, or two ' +
         'saves in one second); send the module request again');
     // Every other file of the stored program has the content that the full
-    // request typed: Haxe compares file times in whole seconds, so its own
-    // check can miss an edit, also of a module that this request loads. A
-    // file whose settled status did not change is not read (`holdsContent`).
+    // request typed.
     for (file => stored in storedFiles)
       if (file != ownFile && file != targetFile && !holdsContent(file, stored))
-        return refuse('source-changed',
-          '$file changed since the stored records');
-    // The `include` lines of the stored full request add the same modules
-    // now (genes-f8vc.14.12): a new or removed file in an included folder
-    // changes the program, also under `-dce full` (a new `@:keep` class can
-    // keep a field of this module). A removed file of the stored program is
-    // already `source-changed` above.
+        return stop('source-changed', '$file changed since the stored records');
+    // The `include` lines of the stored full request add the same modules now.
     final includeChange = ProgramRoots.includeFailure(storedRoots);
     if (includeChange != null)
-      return refuse('include-changed', includeChange);
+      return stop('include-changed', includeChange);
     final failures = GenerationChangeSet.sameObjectFailures();
     if (failures.length > 0)
-      return refuse('same-object-failure',
+      return stop('same-object-failure',
         'a declaration is not the object of its kept bucket: ' +
         failures.slice(0, 5)
         .join(', '));
-    if (facts.types.length == 0)
-      return refuse('not-in-program',
+    if (targetTypes.length == 0)
+      return stop('not-in-program',
         '$module has no declaration after ' + 'dead-code elimination');
     final shape = requestShape;
     if (shape == null || record.shape == null)
-      return refuse('no-shape', 'the public shape of $module is not known');
+      return stop('no-shape', 'the public shape of $module is not known');
     if (shape.indexOf(MACRO_MARK) >= 0 || shape.indexOf(GENERIC_MARK) >= 0)
-      return refuse('macro-or-generic',
+      return stop('macro-or-generic',
         '$module defines a macro or a ' +
         '@:generic declaration, which other modules expand when Haxe types them');
     // Another module whose code may see private fields makes every private
@@ -5139,123 +5790,221 @@ class ModuleRequest {
       + '${accessors[0].name} ${accessors[0].reason}, so a new private field '
       + 'can change how other modules type)';
     if (currentShape != storedShape)
-      return refuse('public-shape-changed',
+      return stop('public-shape-changed',
         'the public shape of $module ' +
         'changed: ${firstDifference(storedShape, currentShape)}$accessNote');
-    // A `genes.ts.Imports` holder that this module made in the stored full
-    // request and did not make now leaves the program of a full build, while
-    // a preview would keep its records (genes-f8vc.14.44). This check covers
-    // only the requested module's own holders: one in code that Haxe removes
-    // still counts as made (`probe9g-holder-in-dead-code`), under every
-    // `-dce` profile (`probe9h-dead-function-drops-import-full`). A holder
-    // also leaves when its definer leaves the program. Under `-dce std`
-    // `modulesThatMayLeave` covers that, because a definer has an output
-    // file there. Under `-dce full` no rule covers a definer that the
-    // requested module stops loading (genes-f8vc.14.46).
     final dropped = droppedHolders(module);
     if (dropped.length > 0)
-      return refuse('module-may-leave',
+      return stop('module-may-leave',
         '$module no longer imports '
         + dropped.slice(0, 5).join(', ')
         + ' (with genes.ts.Imports or a helper that uses it), so a full '
         + 'build drops the hidden extern class of that import, which the '
         + 'stored records hold');
-    // Under `-dce std` Haxe keeps every class of each module that it loads,
-    // so the set of loaded modules is part of the output: also an edit that
-    // only removes an unused import can drop a module's file
-    // (genes-f8vc.14.7). This holds for a literal edit too.
     if (DceStdUses.stdProfile()) {
       addHaxeDependencies(module);
       final profile = requestProfiles.get(module);
       if (profile == null || !storedDependencies.exists(module))
-        return refuse('no-record',
-          'the -dce std facts of $module are not known');
+        return stop('no-record', 'the -dce std facts of $module are not known');
       final leaving = modulesThatMayLeave(module, profile.dependencies,
-        facts.rootModule);
+        rootModule);
       if (leaving.length > 0)
-        return refuse('module-may-leave',
+        return stop('module-may-leave',
           'no module that stays in the program is known to load ' +
           leaving.slice(0, 5)
           .join(', ') + ', so a full build may drop its file');
     }
-    // The strict rule: the module uses exactly what it used in the stored
-    // full request (see the class comment). Its signature (every field,
-    // private ones included, with types and metadata) and the skeleton of
-    // its kept bodies must be the stored ones; only literal values and
-    // positions may differ. Under `-dce std`, a module that Haxe keeps whole
-    // may change both when the `-dce std` rule proves that a full build
-    // changes no other output file (`structuralRefusal`, genes-f8vc.14.7).
     final sameSignature = signatureOf(shape) == signatureOf(record.shape);
-    final sameUses = facts.references.skeleton == record.skeleton;
-    final structural = (!sameSignature || !sameUses)
-      && structuralRuleApplies(module);
-    if (!sameSignature && !structural)
-      return refuse('signature-changed',
+    final applies = structuralRuleApplies(module);
+    if (!sameSignature && !applies)
+      return stop('signature-changed',
         'a declaration or field of $module ' +
         'changed: ${firstDifference(signatureOf(record.shape), signatureOf(shape))}');
     if (shape.indexOf('@:ifFeature') >= 0)
-      return refuse('if-feature',
+      return stop('if-feature',
         '$module has an @:ifFeature field, which ' +
         'dead-code elimination keeps when another module adds the feature');
-    if (!sameUses && !structural)
-      return refuse('uses-changed',
-        'the code of $module uses other fields, ' +
-        'types or classes than in the full request (an edit beyond literal ' +
-        'values)');
-    if (structural) {
-      final failure = structuralRefusal(facts, record, entry);
+    // When `!sameSignature` and the `-dce std` rule applies, the edit is
+    // already known to be structural regardless of `references.skeleton`, so
+    // the pre-plan structural checks run here before `referencesOf`.
+    final preCheckedStructural = !sameSignature && applies;
+    if (preCheckedStructural) {
+      final failure = structuralRefusalBeforePlan(module, targetTypes, record);
       if (failure != null)
-        return failure;
+        return stop(failure.code, failure.reason);
     }
-    // The module's own declaration facts: its signature holds its metadata,
-    // but not the extern flag that a macro can set with `exclude()`. After a
-    // structural edit the metadata of its fields differs by design; what
-    // other modules read is the part that the walk reads.
-    final ownFailure = structural ? declarationFactsFailure(module) : targetFactsFailure(module);
-    if (ownFailure != null)
-      return refuse('target-facts-changed', ownFailure);
-    if (facts.exposed)
-      return refuse('exposed',
-        '$module is exposed or has public root entries, ' +
-        'which the root module prints');
-    if (!facts.emits)
-      return refuse('not-emitted', '$module gets no implementation file');
-    final kept = keptLines(facts.types);
+    return {
+      refusal: null,
+      record: record,
+      entry: entry,
+      sameSignature: sameSignature,
+      preCheckedStructural: preCheckedStructural
+    };
+  }
+
+  /**
+   * Stage 2 of module-request refusal checks: runs right after `referencesOf`,
+   * before `typesPerModule`, `WarmFeatureGuard`, `new Module(...)`,
+   * reachability, validation, and emission.
+   */
+  public static function decideBeforeInventory(module: String,
+      targetTypes: Array<Type>, prePlan: PrePlanDecision,
+      references: ModuleReferences): PreInventoryDecision {
+    final record = prePlan.record;
+    if (record == null)
+      return {
+        refusal: prePlan.refusal ?? {
+          code: 'no-record',
+          reason: 'the last full request emitted no $module'
+        },
+        structural: false
+      };
+    final sameUses = references.skeleton == record.skeleton;
+    final structural = (!prePlan.sameSignature || !sameUses)
+      && structuralRuleApplies(module);
+    if (!sameUses && !structural)
+      return {
+        refusal: {
+          code: 'uses-changed',
+          reason: 'the code of $module uses other fields, ' +
+          'types or classes than in the full request (an edit beyond literal ' +
+          'values)'
+        },
+        structural: false
+      };
+    if (structural && !prePlan.preCheckedStructural) {
+      final failure = structuralRefusalBeforePlan(module, targetTypes, record);
+      if (failure != null)
+        return {refusal: failure, structural: true};
+    }
+    if (!structural) {
+      final ownFailure = targetFactsFailure(module);
+      if (ownFailure != null)
+        return {
+          refusal: {code: 'target-facts-changed', reason: ownFailure},
+          structural: false
+        };
+    }
+    return {refusal: null, structural: structural};
+  }
+
+  /**
+   * Stage 3 of module-request refusal checks: runs after reachability and
+   * validation, before `generateImplementation`.
+   */
+  public static function decideBeforeEmit(module: String,
+      targetTypes: Array<Type>, prePlan: PrePlanDecision,
+      preInv: PreInventoryDecision, references: ModuleReferences,
+      members: String, rootFlags: String, emits: Bool, exposed: Bool,
+      steps: Array<String>, runtimeRequests: Array<String>): PreEmitDecision {
+    final record = prePlan.record;
+    final entry = prePlan.entry;
+    if (record == null || entry == null)
+      return {
+        refusal: {
+          code: 'no-record',
+          reason: 'the last full request emitted no $module'
+        },
+        deferredUsesCheck: false
+      };
+    final structural = preInv.structural;
     if (structural) {
-      // Haxe keeps the whole module, in this request as in a full build.
-      final declared = requestDeclared;
-      if (declared == null || kept.join('\n') != declared.join('\n'))
-        return refuse('kept-changed',
-          'the kept declarations and fields of $module are not all of its ' +
-          'declarations and fields, so Haxe did not keep it whole: ' +
-          firstDifference(declared == null ? '' : declared.join('\n'),
-            kept.join('\n')));
-    } else {
-      if (kept.join('\n') != record.kept.join('\n'))
-        return refuse('kept-changed',
-          'the kept declarations or fields of ' +
-          '$module differ: ${firstDifference(record.kept.join('\n'), kept.join('\n'))}');
-      if (facts.members != entry.members)
-        return refuse('member-list-changed',
-          'the final member list of $module differs');
+      final walk = walkTargetFailure(module, entry, steps);
+      if (walk != null)
+        return {refusal: walk, deferredUsesCheck: false};
+      final oldRequests = entry.runtimeRequests;
+      if (oldRequests == null)
+        return {
+          refusal: {
+            code: 'import-cycle',
+            reason: 'the runtime imports of $module in the full request are not known'
+          },
+          deferredUsesCheck: false
+        };
+      for (request in oldRequests)
+        if (request != module && reachesAtRuntime(request, module))
+          return {
+            refusal: {
+              code: 'import-cycle',
+              reason: '$module is in an import cycle with $request'
+            },
+            deferredUsesCheck: false
+          };
+      for (request in runtimeRequests)
+        if (request != module && reachesAtRuntime(request, module))
+          return {
+            refusal: {
+              code: 'import-cycle',
+              reason: '$module now imports $request, which imports $module'
+            },
+            deferredUsesCheck: false
+          };
+      final profile = requestProfiles.get(module);
+      final oldUses = storedUses.get(module);
+      final newUses = profile == null ? null : profile.uses;
+      if (profile == null || newUses == null || oldUses == null)
+        return {
+          refusal: {
+            code: 'no-record',
+            reason: 'the -dce std facts of $module are not known'
+          },
+          deferredUsesCheck: false
+        };
+      final usesResult = usesFailureStaged(module, oldUses, newUses, record,
+        targetTypes, true);
+      if (usesResult.refusal != null)
+        return {refusal: usesResult.refusal, deferredUsesCheck: false};
+      if (usesResult.deferred)
+        return {refusal: null, deferredUsesCheck: true};
+      final ownFailure = declarationFactsFailure(module);
+      if (ownFailure != null)
+        return {
+          refusal: {code: 'target-facts-changed', reason: ownFailure},
+          deferredUsesCheck: false
+        };
     }
-    if (facts.rootFlags != entry.rootFlags)
-      return refuse('root-flags-changed', 'the root flags of $module differ');
-    final references = facts.references;
-    if (!structural
-      && references.foreign.join('\n') != record.foreignRefs.join('\n'))
-      return refuse('foreign-references-changed',
-        'what $module uses from ' +
-        'other modules changed: ${firstDifference(record.foreignRefs.join('\n'), references.foreign.join('\n'))}');
-    // The source maps of other modules name positions in this module: an
-    // import line maps to the imported declaration or module function. An
-    // edit that moves one of them changes those maps in a full build.
-    final positions = importedPositions(facts.types);
-    if (positions != record.positions)
-      return refuse('position-changed',
-        'a declaration or module-level field of $module moved, and the source ' +
-        'maps of modules that import it name its position: ' +
-        firstDifference(record.positions, positions));
+    final postUses = postUsesBeforeEmit(module, targetTypes, record, entry,
+      structural, references, members, rootFlags, emits, exposed);
+    return {refusal: postUses, deferredUsesCheck: false};
+  }
+
+  /**
+   * Stage 4 of module-request refusal checks: runs after
+   * `generateImplementation` to validate emission-dependent answers, foreign
+   * typedef facts/fields, printer checks, lookups, and source-map paths.
+   */
+  public static function decideAfterEmit(facts: ModuleRequestFacts,
+      prePlan: PrePlanDecision, preInv: PreInventoryDecision,
+      preEmit: PreEmitDecision): Null<ModuleRefusal> {
+    function refuse(code: String, reason: String): ModuleRefusal {
+      return {code: code, reason: reason};
+    }
+    final module = facts.module;
+    final record = prePlan.record;
+    final entry = prePlan.entry;
+    if (record == null || entry == null)
+      return refuse('no-record', 'the last full request emitted no $module');
+    final structural = preInv.structural;
+    if (preEmit.deferredUsesCheck && structural) {
+      final profile = requestProfiles.get(module);
+      final oldUses = storedUses.get(module);
+      final newUses = profile == null ? null : profile.uses;
+      if (profile == null || newUses == null || oldUses == null)
+        return refuse('no-record',
+          'the -dce std facts of $module are not known');
+      final usesResult = usesFailureStaged(module, oldUses, newUses, record,
+        facts.types, false);
+      if (usesResult.refusal != null)
+        return usesResult.refusal;
+      final ownFailure = declarationFactsFailure(module);
+      if (ownFailure != null)
+        return refuse('target-facts-changed', ownFailure);
+      final postUses = postUsesBeforeEmit(module, facts.types, record, entry,
+        structural, facts.references, facts.members, facts.rootFlags,
+        facts.emits, facts.exposed);
+      if (postUses != null)
+        return postUses;
+    }
     final recorded = IncrementalShadow.recordedModule(module);
     for (line in recorded.answers)
       switch GenerationCache.parseAnswer(line) {
@@ -5272,28 +6021,15 @@ class ModuleRequest {
       if (pos != null)
         ownFiles.set(Context.getPosInfos(pos).file, true);
     }
-    // After a structural edit the module can ask whether a module that it
-    // imports now reaches it (`cycle`); `structuralRefusal` proved from the
-    // stored runtime requests that none does.
-    // The fields of other files that the module's typedefs hold
-    // (`{> Other.Frame<X>, ...}`, `foreignFieldsOf`), with or without a
-    // fact, and the facts that their captures write there. Another module
-    // prints those fields, and a preview prints only this module, so a
-    // change is a refusal. A module outside this request that extends such
-    // a typedef (`{> First<Tone>, ...}`) is typed again in the next full
-    // build and writes its facts at the fields that the typedef holds: with
-    // the same fields, at the same places as in the full request.
-    // `planFactAnswers` also needs the same order of the writers (see
-    // there).
     final foreignFacts = genes.ts.SignatureCache.foreignAnonFactsOf(module);
-    if (foreignFacts.join('\n') != record.foreignFacts.join('\n'))
+    if (!sameStrings(foreignFacts, record.foreignFacts))
       return refuse('foreign-facts-changed',
         'a typedef of $module writes other facts at fields of other files ' +
         'than in the full request, which other modules read: ' +
         firstDifference(record.foreignFacts.join('\n'),
           foreignFacts.join('\n')));
     final foreignFields = foreignFieldsOf(facts.types);
-    if (foreignFields.join('\n') != record.foreignFields.join('\n'))
+    if (!sameStrings(foreignFields, record.foreignFields))
       return refuse('foreign-fields-changed',
         'a typedef of $module holds other fields of other files than in the '
         + 'full request, where typedefs of other modules that extend it write '
@@ -5311,9 +6047,6 @@ class ModuleRequest {
     if (lookups.length > 0)
       return refuse('lookup-by-name',
         'Genes looked up modules by name: ' + lookups.slice(0, 5).join(', '));
-    // A module that the module read by name is unchanged: every module of
-    // this request other than the requested one has its stored epochs
-    // (checked above), and a read outside the inventory is refused.
     final parting = GenerationCache.partingFolders(storedOutputFolder,
       facts.outputFolder);
     if (parting != null)
@@ -5327,62 +6060,85 @@ class ModuleRequest {
   }
 
   /**
-   * Returns true when the `-dce std` rule (genes-f8vc.14.7) decides a
-   * structural edit of `module`: the request and the stored full request run
-   * with `-dce std`, and Haxe keeps the whole module (no declaration on the
-   * standard-library path or with `@:dce`), so its own `DceStdUses` facts
-   * exist in both. Under `-dce full` or `-dce no` it returns false, and the
-   * strict rule refuses every structural edit as before.
+   * Decides whether the module request may publish the files that it
+   * printed for `facts.module`. Returns `null` when every check of the class
+   * comment holds, else the refusal code and the reason.
    */
-  static function structuralRuleApplies(module: String): Bool {
-    if (!DceStdUses.stdProfile() || !storedUses.exists(module))
-      return false;
-    final profile = requestProfiles.get(module);
-    return profile != null && profile.uses != null;
+  public static function decide(facts: ModuleRequestFacts): Null<ModuleRefusal> {
+    final prePlan = decideBeforePlan(facts.module, facts.rootModule,
+      facts.types, facts.allTypes, facts.outputFolder, facts.hasMain);
+    if (prePlan.refusal != null)
+      return prePlan.refusal;
+    final preInv = decideBeforeInventory(facts.module, facts.types, prePlan,
+      facts.references);
+    if (preInv.refusal != null)
+      return preInv.refusal;
+    final preEmit = decideBeforeEmit(facts.module, facts.types, prePlan,
+      preInv, facts.references, facts.members, facts.rootFlags, facts.emits,
+      facts.exposed, facts.steps, facts.runtimeRequests);
+    if (preEmit.refusal != null)
+      return preEmit.refusal;
+    return decideAfterEmit(facts, prePlan, preInv, preEmit);
+  }
+
+  /** Checks between `usesFailure` and `emission-feature`, shared by Stages 3 and 4. */
+  static function postUsesBeforeEmit(module: String, types: Array<Type>,
+      record: ModuleRecord, entry: CachedModule, structural: Bool,
+      references: ModuleReferences, members: String, rootFlags: String,
+      emits: Bool, exposed: Bool): Null<ModuleRefusal> {
+    function refuse(code: String, reason: String): ModuleRefusal {
+      return {code: code, reason: reason};
+    }
+    if (exposed)
+      return refuse('exposed',
+        '$module is exposed or has public root entries, ' +
+        'which the root module prints');
+    if (!emits)
+      return refuse('not-emitted', '$module gets no implementation file');
+    final kept = keptLines(types);
+    if (structural) {
+      // Haxe keeps the whole module, in this request as in a full build.
+      final declared = requestDeclared;
+      if (declared == null || !sameStrings(kept, declared))
+        return refuse('kept-changed',
+          'the kept declarations and fields of $module are not all of its ' +
+          'declarations and fields, so Haxe did not keep it whole: ' +
+          firstDifference(declared == null ? '' : declared.join('\n'),
+            kept.join('\n')));
+    } else {
+      if (!sameStrings(kept, record.kept))
+        return refuse('kept-changed',
+          'the kept declarations or fields of ' +
+          '$module differ: ${firstDifference(record.kept.join('\n'), kept.join('\n'))}');
+      if (members != entry.members)
+        return refuse('member-list-changed',
+          'the final member list of $module differs');
+    }
+    if (rootFlags != entry.rootFlags)
+      return refuse('root-flags-changed', 'the root flags of $module differ');
+    if (!structural && !sameStrings(references.foreign, record.foreignRefs))
+      return refuse('foreign-references-changed',
+        'what $module uses from ' +
+        'other modules changed: ${firstDifference(record.foreignRefs.join('\n'), references.foreign.join('\n'))}');
+    // The source maps of other modules name positions in this module: an
+    // import line maps to the imported declaration or module function. An
+    // edit that moves one of them changes those maps in a full build.
+    final positions = importedPositions(types);
+    if (positions != record.positions)
+      return refuse('position-changed',
+        'a declaration or module-level field of $module moved, and the source ' +
+        'maps of modules that import it name its position: ' +
+        firstDifference(record.positions, positions));
+    return null;
   }
 
   /**
-   * The `-dce std` rule: returns why a full build after this structural edit
-   * may change an output file other than the requested module's own files,
-   * or `null` when it proves that it cannot. `decide` calls it only when
-   * `structuralRuleApplies`, after every request-wide check (other modules
-   * typed or changed, source files, declaration facts of other modules,
-   * same-object proofs) and after the visible-shape check, so the other
-   * modules are the stored ones and type the same.
-   *
-   * Why the edit can only reach outside the module in these ways: under
-   * `-dce std` Haxe keeps the module whole in every build, so its own file
-   * follows from its own code; another file changes only when one of these
-   * changes (each with its refusal code):
-   *
-   * 1. `opaque-macro`: a build macro of the module, or a macro module that
-   *    it loads, other than Genes' own and the standard library's
-   *    (`opaqueBuildMacro`, `opaqueMacroModule`). Such a macro can read
-   *    files or keep state that Genes cannot see.
-   * 2. `module-may-leave` (checked by `decide` for every `-dce std`
-   *    request, a literal edit included): the set of modules that Haxe
-   *    loads. A module that only this module loaded leaves a full build, and
-   *    its file with it (`modulesThatMayLeave`). A new module is refused
-   *    earlier (`other-modules-changed`).
-   * 3. `walk-target-added`, `walk-target-removed`: the declarations that the
-   *    walk of reachability reaches from the module's edges. A typedef module
-   *    that nothing else reached gets a file, or loses it (`walkTargetFailure`).
-   * 4. `import-cycle`: the runtime import graph. A new cycle, or a cycle
-   *    that the edit breaks, changes how other modules print their imports
-   *    (`Module.isCyclic`).
-   * 5. `dce-use-added`, `dce-use-removed`, `feature-changed`: what dead-code
-   *    elimination keeps of classes that it may remove, and the features
-   *    that it checks or adds (`usesFailure`).
-   *
-   * Every other output of a full build follows from the other modules,
-   * which did not change, and from these facts.
+   * Prefix of `structuralRefusal` that requires no reachability walk,
+   * planning, or emission: missing `-dce std` facts, opaque build/imported
+   * macros, and shadowed static extensions.
    */
-  static function structuralRefusal(facts: ModuleRequestFacts,
-      record: ModuleRecord, entry: CachedModule): Null<{
-      code: String,
-      reason: String
-    }> {
-    final module = facts.module;
+  static function structuralRefusalBeforePlan(module: String,
+      types: Array<Type>, record: ModuleRecord): Null<ModuleRefusal> {
     final profile = requestProfiles.get(module);
     final oldUses = storedUses.get(module);
     final oldDependencies = storedDependencies.get(module);
@@ -5395,7 +6151,7 @@ class ModuleRequest {
         code: 'no-record',
         reason: 'the -dce std facts of $module are not known'
       };
-    final build = opaqueBuildMacro(facts.types);
+    final build = opaqueBuildMacro(types);
     if (build != null)
       return {
         code: 'opaque-macro',
@@ -5423,32 +6179,23 @@ class ModuleRequest {
           reason: '$module loaded $dependency, which has a macro function that ' +
           'Genes cannot see into'
         };
-    final shadow = shadowedExtension(module, record);
-    if (shadow != null)
-      return shadow;
-    final walk = walkTargetFailure(module, entry, facts.steps);
-    if (walk != null)
-      return walk;
-    final oldRequests = entry.runtimeRequests;
-    if (oldRequests == null)
-      return {
-        code: 'import-cycle',
-        reason: 'the runtime imports of $module in the full request are not known'
-      };
-    for (request in oldRequests)
-      if (request != module && reachesAtRuntime(request, module))
-        return {
-          code: 'import-cycle',
-          reason: '$module is in an import cycle with $request'
-        };
-    for (request in facts.runtimeRequests)
-      if (request != module && reachesAtRuntime(request, module))
-        return {
-          code: 'import-cycle',
-          reason: '$module now imports $request, which imports $module'
-        };
-    return usesFailure(module, oldUses, newUses, record, facts.types);
-    }
+    return shadowedExtension(module, record);
+  }
+
+  /**
+   * Returns true when the `-dce std` rule (genes-f8vc.14.7) decides a
+   * structural edit of `module`: the request and the stored full request run
+   * with `-dce std`, and Haxe keeps the whole module (no declaration on the
+   * standard-library path or with `@:dce`), so its own `DceStdUses` facts
+   * exist in both. Under `-dce full` or `-dce no` it returns false, and the
+   * strict rule refuses every structural edit as before.
+   */
+  static function structuralRuleApplies(module: String): Bool {
+    if (!DceStdUses.stdProfile() || !storedUses.exists(module))
+      return false;
+    final profile = requestProfiles.get(module);
+    return profile != null && profile.uses != null;
+  }
 
   /**
    * Returns the first build macro of a class of `types` (`@:build`,
@@ -5614,6 +6361,7 @@ class ModuleRequest {
   static function addHaxeDependencies(only: Null<String>): Void {
     final listed = HaxeDependencies.edges(only);
     final newcomers = [];
+    final updated = new Map<String, ModuleProfile>();
     for (module => profile in requestProfiles) {
       if (only != null && module != only)
         continue;
@@ -5623,18 +6371,33 @@ class ModuleRequest {
       final known = new Map<String, Bool>();
       for (dependency in profile.dependencies)
         known.set(dependency, true);
-      var added = false;
+      final extraDeps = [];
       for (dependency in extra) {
         if (known.exists(dependency))
           continue;
-        profile.dependencies.push(dependency);
-        added = true;
+        known.set(dependency, true);
+        extraDeps.push(dependency);
         if (only != null && !requestProfiles.exists(dependency))
           newcomers.push(dependency);
       }
-      if (added)
-        profile.dependencies.sort(compareStrings);
+      if (extraDeps.length > 0) {
+        final merged = profile.dependencies.concat(extraDeps);
+        merged.sort(compareStrings);
+        updated.set(module, {
+          epochs: profile.epochs,
+          uses: profile.uses,
+          dependencies: merged,
+          listeners: profile.listeners,
+          opaqueMacro: profile.opaqueMacro,
+          externBases: profile.externBases,
+          extensionCalls: profile.extensionCalls,
+          privateReach: profile.privateReach,
+          privateStructure: profile.privateStructure
+        });
+      }
     }
+    for (module => profile in updated)
+      requestProfiles.set(module, profile);
     for (dependency in newcomers)
       requestProfiles.set(dependency, {
         epochs: '',
@@ -5699,22 +6462,12 @@ class ModuleRequest {
   }
 
   /**
-   * Returns the definer and a readable import of a `genes.ts.Imports`
-   * holder class, or `null` for any other type. The definer comes from
-   * `@:genes.importDefiner` (`HaxeDependencies.holderDefiner`). The import
-   * comes from `@:jsRequire`: `join from "node:path"`,
-   * `the default export of "./Button.tsx"`, or `the namespace of
-   * "node:path"`. A developer finds it in the definer's source, unlike the
-   * holder's hashed class name.
+   * Formats the readable `ImportHolder` (`definer` and `label`) for a
+   * `genes.ts.Imports` holder class whose `@:genes.importDefiner` was already
+   * extracted by `HaxeDependencies.holderDefiner`.
    */
-  static function holderOf(type: Type): Null<ImportHolder> {
-    final cls = switch type {
-      case TInst(reference, _): reference.get();
-      default: return null;
-    }
-    final definer = HaxeDependencies.holderDefiner(cls);
-    if (definer == null)
-      return null;
+  static function holderFromClass(cls: ClassType,
+      definer: String): ImportHolder {
     final strings = [
       for (entry in cls.meta.extract(':jsRequire'))
         for (param in entry.params ?? [])
@@ -5937,11 +6690,18 @@ class ModuleRequest {
    * Example: the first call of `StringTools.trim` in the program is refused
    * (`dce-use-added`); a call that another module already makes is not.
    */
-  static function usesFailure(module: String, oldUses: Array<String>,
-      newUses: Array<String>, record: ModuleRecord, types: Array<Type>): Null<{
-      code: String,
-      reason: String
-    }> {
+  static function usesFailureStaged(module: String, oldUses: Array<String>,
+      newUses: Array<String>, record: ModuleRecord, types: Array<Type>,
+      beforeEmit: Bool): {
+    refusal: Null<ModuleRefusal>,
+    deferred: Bool
+  } {
+    var deferred = false;
+    function stop(code: String, reason: String) {
+      if (beforeEmit && deferred)
+        return {refusal: null, deferred: true};
+      return {refusal: {code: code, reason: reason}, deferred: false};
+    }
     final oldSet = new Map<String, Bool>();
     for (line in oldUses)
       oldSet.set(line, true);
@@ -5987,11 +6747,9 @@ class ModuleRequest {
     // A walk that stopped at its limit may have missed marks.
     for (line in newUses.concat(oldUses))
       if (StringTools.startsWith(line, 'unknown '))
-        return {
-          code: 'dce-uses-unknown',
-          reason: 'the dead-code-elimination facts of $module are not complete: ' +
-          line.substr('unknown '.length)
-        };
+        return stop('dce-uses-unknown',
+          'the dead-code-elimination facts of $module are not complete: ' +
+          line.substr('unknown '.length));
     // A value use answers `hasFeature("<abstract>.*")` (`@:valueUsed`); no
     // field listens to it. A `dependent` line matters only when an eligible
     // class of the stored program extends or implements the extern class.
@@ -6008,79 +6766,78 @@ class ModuleRequest {
         continue;
       if (StringTools.startsWith(line, 'value ')) {
         final name = line.substr('value '.length);
-        if (valueQuiet(name) || stored.get(name) == '1')
+        if (stored.get(name) == '1')
           continue;
-        return {
-          code: 'feature-changed',
-          reason: '$module now uses the abstract of $name as a value, and the ' +
-          'full request answered that feature with "no"'
-        };
+        if (valueQuiet(name)) {
+          if (beforeEmit)
+            deferred = true;
+          continue;
+        }
+        return stop('feature-changed',
+          '$module now uses the abstract of $name as a value, and the ' +
+          'full request answered that feature with "no"');
       }
       if (StringTools.startsWith(line, 'dependent ') && dependentQuiet(line))
         continue;
       if (StringTools.startsWith(line, 'keep ')) {
         if (keptLine(line.substr('keep '.length)))
           continue;
-        return {
-          code: 'dce-use-added',
-          reason: '$module now keeps ${line.substr('keep '.length)}, which the ' +
-          'full request removed'
-        };
+        return stop('dce-use-added',
+          '$module now keeps ${line.substr('keep '.length)}, which the ' +
+          'full request removed');
       }
       if (StringTools.startsWith(line, 'feature ')) {
         final name = line.substr('feature '.length);
-        if (inert(name) || on(name))
+        if (on(name))
           continue;
-        return {
-          code: 'feature-changed',
-          reason: '$module now checks or adds the feature $name, which the full ' +
-          'request did not have'
-        };
+        if (inert(name)) {
+          if (beforeEmit)
+            deferred = true;
+          continue;
+        }
+        return stop('feature-changed',
+          '$module now checks or adds the feature $name, which the full ' +
+          'request did not have');
       }
-      return {
-        code: 'dce-use-added',
-        reason: '$module now uses ${line}, which no other kept module uses'
-      };
+      return stop('dce-use-added',
+        '$module now uses ${line}, which no other kept module uses');
     }
     for (line in oldUses) {
       if (newSet.exists(line) || othersHave(line))
         continue;
       if (StringTools.startsWith(line, 'value ')) {
         final name = line.substr('value '.length);
-        if (valueQuiet(name))
+        if (valueQuiet(name)) {
+          if (beforeEmit)
+            deferred = true;
           continue;
-        return {
-          code: 'feature-changed',
-          reason: '$module no longer uses the abstract of $name as a value, ' +
-          'and other code reads that feature'
-        };
+        }
+        return stop('feature-changed',
+          '$module no longer uses the abstract of $name as a value, ' +
+          'and other code reads that feature');
       }
       if (StringTools.startsWith(line, 'dependent ') && dependentQuiet(line))
         continue;
       if (StringTools.startsWith(line, 'feature ')) {
         final name = line.substr('feature '.length);
-        if (inert(name))
+        if (inert(name)) {
+          if (beforeEmit)
+            deferred = true;
           continue;
-        return {
-          code: 'feature-changed',
-          reason: '$module no longer checks or adds the feature $name, which ' +
-          'other code reads'
-        };
+        }
+        return stop('feature-changed',
+          '$module no longer checks or adds the feature $name, which ' +
+          'other code reads');
       }
-      return {
-        code: 'dce-use-removed',
-        reason: '$module no longer uses ${line.substr(line.indexOf(' ') + 1)}, ' +
-        'and no other kept module is known to use it'
-      };
+      return stop('dce-use-removed',
+        '$module no longer uses ${line.substr(line.indexOf(' ') + 1)}, ' +
+        'and no other kept module is known to use it');
     }
     // The features named after the module's own fields: a full build checks
     // `pack.Type.field` for each of them.
     final declared = requestDeclared;
     if (declared == null)
-      return {
-        code: 'no-record',
-        reason: 'the declarations of $module are not known'
-      };
+      return stop('no-record', 'the declarations of $module are not known');
     final paths = new Map<String, String>();
     for (type in types)
       switch type {
@@ -6105,14 +6862,14 @@ class ModuleRequest {
       final field = parts[2] == 'new' ? 'new' : parts[2].substr(2);
       final name = '${path == null ? parts[1] : path}.$field';
       if (!inert(name))
-        return {
-          code: 'feature-changed',
-          reason: 'the feature $name of a new or removed field of $module is read ' +
-          'by other code'
-        };
+        return stop('feature-changed',
+          'the feature $name of a new or removed field of $module is read ' +
+          'by other code');
+      if (beforeEmit)
+        deferred = true;
     }
-    return null;
-    }
+    return {refusal: null, deferred: beforeEmit && deferred};
+  }
 
   /**
    * Returns why the facts that the walk reads of the declarations of
@@ -7264,70 +8021,6 @@ class ModuleRequest {
       return null;
     return 'an after-typing macro changed the metadata or the extern flag of '
       + 'a declaration of $module since the stored records';
-  }
-
-  /**
-   * Returns one digest of the facts of the declarations `typed` of one
-   * module. `afterSave` calls it for every module of the request, with all
-   * of its declarations, before dead-code elimination removes any field.
-   *
-   * Why: a macro can change these facts after the passes of Genes, without
-   * a new stamp, and they change what other modules print. Example: an
-   * after-typing macro writes `@:ts.type("string")` on `mr.TsTyped`, and
-   * `mr/TsUser.ts`, which names it in a typedef field, prints `string`; or
-   * it calls `exclude()` on an enum, and every module that names the enum
-   * drops its import. Both requests read the facts in `afterSave`: after
-   * every after-typing macro and every after-save callback that was
-   * registered before the save phase began (see `install`), and before
-   * dead-code elimination, which
-   * keeps other fields of a class in a smaller program (for example of
-   * `Array`), and before a module request adds its roots.
-   *
-   * What: for each declaration, the text of the facts that the walk of
-   * reachability reads (`WalkTarget.inputsText`: kind, extern flag, module,
-   * name and metadata), and the metadata text of the declaration, its
-   * fields, constructors, type parameters and declared structures that
-   * `GenerationChangeSet.compareMetadata` compares
-   * (`ModuleFingerprint.addDeclaration`). Both are the shared texts of their
-   * owners; this function only joins them, sorted, and takes the digest.
-   */
-  static function targetFactsOf(typed: Array<Type>): String {
-    final texts = [];
-    for (type in typed) {
-      final declaration = TypeUtil.typeToModuleType(type);
-      if (declaration == null)
-        continue;
-      final buffer = new StringBuf();
-      buffer.add(WalkTarget.inputsText(WalkTarget.inputsOf(declaration)));
-      buffer.add('\n');
-      ModuleFingerprint.addDeclaration(buffer, declaration);
-      texts.push(buffer.toString());
-    }
-    texts.sort(compareStrings);
-    return Context.signature(texts.join(''));
-  }
-
-  /**
-   * Returns one digest of the facts that the walk of reachability reads of
-   * the declarations `typed` of one module (`WalkTarget.inputsText`: kind,
-   * extern flag, module, name and declaration metadata), without the
-   * metadata of fields that `targetFactsOf` also holds.
-   *
-   * Why: under the `-dce std` rule a structural edit adds or removes fields
-   * of the requested module, which changes its `targetFactsOf`. What other
-   * modules read of its declarations is this part (and its visible shape,
-   * which `decide` checks on its own). Example: a macro that calls
-   * `exclude()` on an enum of the requested module changes this digest.
-   */
-  static function declarationFactsOf(typed: Array<Type>): String {
-    final texts = [];
-    for (type in typed) {
-      final declaration = TypeUtil.typeToModuleType(type);
-      if (declaration != null)
-        texts.push(WalkTarget.inputsText(WalkTarget.inputsOf(declaration)));
-    }
-    texts.sort(compareStrings);
-    return Context.signature(texts.join('\n'));
   }
 
   /**

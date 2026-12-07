@@ -1567,7 +1567,8 @@ class IncrementalShadow {
    * request (G3), made as `inventory` makes the stored one: the text of
    * `ModuleFingerprint.ofExtern` for its listed classes, then the
    * `ModuleFingerprint.unlisted` part for every other declaration of the
-   * module that Haxe typed. Call it after `listPreview`.
+   * module that Haxe typed. Safe to call before `listPreview` because
+   * `classes` already holds every listed declaration of `module`.
    *
    * Why: a macro can define such a module again while Haxe types the
    * requested module (a `genes.ts.imports` holder). `ModuleRequest` accepts
@@ -1581,8 +1582,14 @@ class IncrementalShadow {
     final text = ModuleFingerprint.ofExtern(classes);
     final all = TypedModuleInventory.allModules();
     final typed = all == null ? null : all.get(module);
-    return typed == null ? text : text
-      + ModuleFingerprint.unlisted(typed, listed);
+    if (typed == null)
+      return text;
+    final ownListed = new Map<String, Bool>();
+    for (cls in classes)
+      ownListed.set(listedKey(cls), true);
+    return text
+      + ModuleFingerprint.unlisted(typed,
+        base -> ownListed.exists(listedKey(base)));
   }
 
   /**
