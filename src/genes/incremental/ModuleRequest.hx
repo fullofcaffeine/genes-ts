@@ -4152,22 +4152,34 @@ class ModuleRequest {
   }
 
   /**
-   * True when `types` contains at least one class declaration and every class
-   * declaration is `extern`. Haxe DCE never strips fields from extern classes,
-   * so unchanged extern-only modules can safely reuse `storedClassFacts` when
-   * both their epochs and target facts are unchanged.
+   * True when `types` contains at least one class declaration, every class
+   * declaration is `extern`, and their sorted full names exactly match
+   * `stored` (`ModuleClassFacts.classes`, already sorted by `classFactsOf`).
+   *
+   * Haxe DCE never strips fields from extern classes, so checking both
+   * `isExtern` and exact kept-class identity guarantees that a mixed module
+   * whose non-extern helper was stripped (or restored) by DCE without retyping
+   * recomputes its class facts instead of reusing stale `previousClassFacts`.
    */
-  static function allExternClasses(types: Array<Type>): Bool {
-    var hasClass = false;
+  static function matchesExternClasses(types: Array<Type>,
+      stored: Array<{name: String, reach: Null<Array<String>>}>): Bool {
+    final names: Array<String> = [];
     for (type in types)
       switch type {
         case TInst(reference, _):
-          if (!reference.get().isExtern)
+          final cls = reference.get();
+          if (!cls.isExtern)
             return false;
-          hasClass = true;
+          names.push(TypeUtil.baseTypeFullName(cls));
         default:
       }
-    return hasClass;
+    if (names.length == 0 || names.length != stored.length)
+      return false;
+    names.sort(compareStrings);
+    for (i in 0...names.length)
+      if (names[i] != stored[i].name)
+        return false;
+    return true;
   }
 
   public static function programCommitted(types: Array<Type>,
@@ -4288,8 +4300,10 @@ class ModuleRequest {
     final nextClassFacts = new Map<String, ModuleClassFacts>();
     final uncachedTypes: Array<Type> = [];
     for (module => own in grouped) {
-      var canReuseClassFacts = reusedClassModules.exists(module);
-      if (!canReuseClassFacts && sameKey && previousClassFacts.exists(module)) {
+      final prev = previousClassFacts.get(module);
+      var canReuseClassFacts = prev != null
+        && reusedClassModules.exists(module);
+      if (!canReuseClassFacts && sameKey && prev != null) {
         final liveEpochs = seen.get(module);
         final prevFact = previousTargetFacts.get(module);
         if (liveEpochs != null
@@ -4297,16 +4311,11 @@ class ModuleRequest {
           && previousEpochs.get(module) == liveEpochs
           && prevFact != null
           && prevFact == facts.get(module)
-          && allExternClasses(own))
+          && matchesExternClasses(own, prev.classes))
           canReuseClassFacts = true;
       }
-      if (canReuseClassFacts) {
-        final prev = previousClassFacts.get(module);
-        if (prev != null)
-          nextClassFacts.set(module, prev);
-        else
-          for (type in own)
-            uncachedTypes.push(type);
+      if (canReuseClassFacts && prev != null) {
+        nextClassFacts.set(module, prev);
       } else {
         for (type in own)
           uncachedTypes.push(type);

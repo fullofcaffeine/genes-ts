@@ -6279,6 +6279,30 @@ function earlyRefusalGroups(): ReadonlyArray<Group> {
           check: assertStage3
         }
       ]
+    },
+    {
+      name: "early-refusal-mixed-extern-dce",
+      dce: "std",
+      measure: true,
+      files: {
+        "mr/Main.hx": mainWith(["trace(Mixed.TAG + ':' + mr.Mixed.LiveHelper.peek() + ':' + Secret.pub());"]),
+        "mr/Secret.hx": `package mr;\n\nclass Secret {\n  public static function pub(): String return hidden();\n  static function hidden(): String return 'h';\n}\n`,
+        "mr/Mixed.hx": `package mr;\n\n@:native("globalThis")\nextern class Mixed {\n  public static var TAG: String;\n}\n\n`
+          + `@:dce\n@:access(mr.Secret)\nclass LiveHelper {\n  public static function peek(): String return Secret.hidden();\n}\n`
+      },
+      steps: [
+        {
+          id: "Dropping the @:dce @:access helper without editing Mixed.hx must recompute classFacts and drop externalUses",
+          apply: () => edit("Main.hx", "+ ':' + mr.Mixed.LiveHelper.peek()", "")
+        },
+        {
+          id: "Secret private field addition now previews after LiveHelper is stripped by DCE",
+          apply: () => edit("Secret.hx", "  static function hidden(): String return 'h';",
+            "  static function hidden(): String return 'h';\n  static function hidden2(): String return 'h2';"),
+          module: "mr.Secret",
+          expect: "preview"
+        }
+      ]
     }
   ];
 }
