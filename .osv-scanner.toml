@@ -9,7 +9,7 @@
 # Why tar@7.5.24 remains in yarn.lock:
 # - Direct genes-ts scripts (scripts/release/complete-tooling-github-release.cjs,
 #   scripts/test-tooling-package.ts) use patched tar@8.0.5 (tar.listSync), which
-#   fixes all 21 tar advisories (including GHSA-ph3c-p786-j4rp, also patched in
+#   fixes all 23 tar advisories (including GHSA-ph3c-p786-j4rp, also patched in
 #   tar@7.5.24).
 # - tar@7.5.24 exists in yarn.lock only under transitive devDependency
 #   semantic-release -> @semantic-release/npm -> npm -> {pacote, node-gyp,
@@ -30,6 +30,11 @@ ignoreUntil = 2026-12-31
 reason = "node-tar UnpackSync sync-stream hang (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use tar@8.0.5; tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
 
 [[IgnoredVulns]]
+id = "GHSA-343g-5v7x-x325"
+ignoreUntil = 2026-12-31
+reason = "node-tar uncapped linkpath quadratic getDirs in async path reservation OOM DoS (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use patched tar@8.0.5 (listSync only); tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
 id = "GHSA-3wwj-8j6r-q339"
 ignoreUntil = 2026-12-31
 reason = "node-tar tar.x() chained symlink containment bypass (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use tar@8.0.5 (listSync only); tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
@@ -38,6 +43,11 @@ reason = "node-tar tar.x() chained symlink containment bypass (fixed in breaking
 id = "GHSA-4pf9-5fpx-xmr6"
 ignoreUntil = 2026-12-31
 reason = "node-tar tar.x() in-archive symlink chain escape (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use tar@8.0.5 (listSync only); tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-5qxq-cgm8-6j7r"
+ignoreUntil = 2026-12-31
+reason = "node-tar async extract deep symlink linkpath quadratic getDirs heap-exhaustion DoS (fixed in breaking major tar@8.0.0). Direct genes-ts scripts use patched tar@8.0.5 (listSync only); tar@7.5.24 is isolated to unused transitive semantic-release -> @semantic-release/npm -> npm subtree (never loaded by release.config.cjs). Removal: genes-x6hg."
 
 [[IgnoredVulns]]
 id = "GHSA-6wwr-g865-f46r"
