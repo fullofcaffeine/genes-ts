@@ -3,9 +3,9 @@ import {Exception} from "../../haxe/Exception.js"
 import {TodoId} from "../shared/TodoId.js"
 import {StringTools} from "../../StringTools.js"
 import * as Path from "path"
+import {PersistenceError} from "./PersistenceError.js"
 import {Register} from "../../genes/Register.js"
 import type {Todo} from "../shared/Todo.js"
-import type {Console} from "console"
 
 export type PersistedStore = {
 	todos: Todo[]
@@ -26,18 +26,18 @@ export class Store extends Register.inherits() {
 	}
 	declare todos: Todo[];
 	declare dataPath: string | null;
-	declare console: Console;
 	declare processId: number;
-	declare writeSequence: number;
+	declare failBeforePublishTitle: string | null;
 	declare pending: globalThis.Promise<void>;
+	declare static writeSequence: number;
 	[Register.new](...args: never[]): void;
 	[Register.new](dataPath: string | null = null): void {
 		this.pending = globalThis.Promise.resolve();
-		this.writeSequence = 0;
 		this.todos = [];
 		this.dataPath = dataPath;
-		this.console = console;
-		this.processId = process.pid;
+		const nodeProcess: NodeJS.Process = process;
+		this.processId = nodeProcess.pid;
+		this.failBeforePublishTitle = (dataPath == null) ? null : Store.readOptionalEnv((nodeProcess.env["TODOAPP_TEST_FAIL_PERSISTENCE_TITLE"] ?? null));
 	}
 	list(): Todo[] {
 		return this.todos.slice();
@@ -81,7 +81,6 @@ export class Store extends Register.inherits() {
 					_gthis.todos = [];
 					return;
 				};
-				_gthis.console.error("Failed to load data:", e);
 				throw Exception.thrown(e);
 			};
 			return;
@@ -94,7 +93,7 @@ export class Store extends Register.inherits() {
 			const todo: Todo = {"id": TodoId.create(), "title": title, "completed": false, "createdAt": now, "updatedAt": now};
 			const nextTodos: Todo[] = _gthis.todos.slice();
 			nextTodos.push(todo);
-			await _gthis.publish(nextTodos);
+			await _gthis.publish(nextTodos, title);
 			_gthis.todos = nextTodos;
 			return todo;
 		});
@@ -113,7 +112,7 @@ export class Store extends Register.inherits() {
 			const updated: Todo = {"id": existing.id, "title": title, "completed": existing.completed, "createdAt": existing.createdAt, "updatedAt": Store.nowIso()};
 			const nextTodos: Todo[] = _gthis.todos.slice();
 			nextTodos[index] = updated;
-			await _gthis.publish(nextTodos);
+			await _gthis.publish(nextTodos, title);
 			_gthis.todos = nextTodos;
 			return updated;
 		});
@@ -148,7 +147,7 @@ export class Store extends Register.inherits() {
 			const updated: Todo = {"id": existing.id, "title": title, "completed": completed, "createdAt": existing.createdAt, "updatedAt": Store.nowIso()};
 			const nextTodos: Todo[] = _gthis.todos.slice();
 			nextTodos[index] = updated;
-			await _gthis.publish(nextTodos);
+			await _gthis.publish(nextTodos, title);
 			_gthis.todos = nextTodos;
 			return updated;
 		});
@@ -184,20 +183,23 @@ export class Store extends Register.inherits() {
 		this.pending = Store.settle(result);
 		return result;
 	}
-	async publish(nextTodos: Todo[]): globalThis.Promise<void> {
+	async publish(nextTodos: Todo[], candidateTitle: string | null = null): globalThis.Promise<void> {
 		const path: string | null = this.dataPath;
 		if (path == null) {
 			return;
 		};
 		const dir: string = Path.dirname(path);
 		const base: string = Path.basename(path);
-		this.writeSequence++;
-		const tempPath: string = Path.join(dir, "." + base + "." + this.processId + "." + this.writeSequence + ".tmp");
+		Store.writeSequence++;
+		const tempPath: string = Path.join(dir, "." + base + "." + this.processId + "." + Store.writeSequence + ".tmp");
 		const payload: PersistedStore = {"todos": nextTodos};
 		const serialized: string = JSON.stringify(payload, null, "  ");
 		await FsPromises.mkdir(dir, {"recursive": true});
 		try {
 			await FsPromises.writeFile(tempPath, serialized, "utf8");
+			if (this.shouldFailBeforePublish(candidateTitle)) {
+				throw new PersistenceError("Injected persistence failure before atomic publish for \"" + path + "\"");
+			};
 			await FsPromises.rename(tempPath, path);
 		}catch (_g_4) {
 			const e: Exception = Exception.caught(_g_4);
@@ -205,10 +207,20 @@ export class Store extends Register.inherits() {
 				await FsPromises.unlink(tempPath);
 			}catch (_g_5) {
 			};
-			this.console.error("Failed to save data:", e);
-			throw Exception.thrown(e);
+			if (((e) instanceof PersistenceError)) {
+				throw Exception.thrown(e);
+			};
+			throw new PersistenceError("Failed to persist todos to \"" + path + "\": " + e.get_message(), e);
 		};
 		return;
+	}
+	shouldFailBeforePublish(candidateTitle: string | null): boolean {
+		const target: string | null = this.failBeforePublishTitle;
+		if (target != null && candidateTitle != null) {
+			return candidateTitle == target;
+		} else {
+			return false;
+		};
 	}
 	static nowIso(): string {
 		return new Date().toISOString();
@@ -224,6 +236,17 @@ export class Store extends Register.inherits() {
 		};
 		return;
 	}
+	static readOptionalEnv(raw: string | null): string | null {
+		if (raw == null) {
+			return null;
+		};
+		const trimmed: string = StringTools.trim(raw);
+		if (trimmed.length == 0) {
+			return null;
+		} else {
+			return trimmed;
+		};
+	}
 	static isNotFoundError(error: Exception): boolean {
 		return (() => { const native = error.get_native(); return typeof native === "object" && native !== null && "code" in native && native.code === "ENOENT"; })();
 	}
@@ -238,10 +261,11 @@ Register.seedProtoField(Store, "todos");
 
 Register.seedProtoField(Store, "dataPath");
 
-Register.seedProtoField(Store, "console");
-
 Register.seedProtoField(Store, "processId");
 
-Register.seedProtoField(Store, "writeSequence");
+Register.seedProtoField(Store, "failBeforePublishTitle");
 
 Register.seedProtoField(Store, "pending");
+
+
+Store.writeSequence = 0

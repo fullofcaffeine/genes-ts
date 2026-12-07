@@ -144,9 +144,15 @@ must provide `title`, `completed`, or both, and TypeScript callers cannot send
 with Genes `@:async`/`await` in `todo.server.Main`, serializing mutations in
 strict FIFO call order and publishing each complete snapshot through a hidden
 sibling temporary file plus atomic `fs/promises.rename` (cleaning up temporary
-files and avoiding synchronous filesystem I/O on the request path). The QA
-harness verifies overlapping create/update/delete requests, restarts the server,
-and asserts exact acknowledged persistence across both profiles.
+files and avoiding synchronous filesystem I/O on the request path). The QA harness verifies overlapping create/update/delete requests, restarts the
+server, and asserts exact acknowledged persistence across both profiles. It also
+exercises a test-only, environment-selected pre-rename failure seam
+(`TODOAPP_TEST_FAIL_PERSISTENCE_TITLE`, inert whenever unset in ordinary runs)
+to prove rejected mutations reach the typed Express 4 error boundary
+(`ExpressAsync.errorHandler` → `Main.handleServerError`) once, return HTTP `500`
+with `{ "error": "persistence_failed" }` and a correlated `X-Request-Id` log
+entry, preserve byte-valid last-good JSON with zero leaked `.tmp` files, and
+recover on corrected mutations without restarting the process.
 Every Todoapp HXML enables recursive Loose null safety for the owned
 `todo.shared`, `todo.extern`, `todo.web`, and `todo.server` packages. The
 Playwright-only `todo.e2e` harness is deliberately outside that application

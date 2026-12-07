@@ -47,6 +47,9 @@ typedef ExpressRouteHandler = (req: ExpressRequest, res: ExpressResponse,
 typedef ExpressAsyncHandler = (req: ExpressRequest,
   res: ExpressResponse) -> Promise<Void>;
 
+typedef ExpressTypedErrorHandler = (error: haxe.Exception,
+  req: ExpressRequest, res: ExpressResponse) -> Void;
+
 /**
  * Express' four-argument error-handler shape.
  *
@@ -69,6 +72,38 @@ class ExpressAsync {
     return (req: ExpressRequest, res: ExpressResponse, next: ExpressNext) -> {
       runRoute(handler, req, res, next);
     };
+  }
+
+  /**
+   * Adapts a typed Haxe error handler to Express 4's four-argument error
+   * middleware boundary.
+   *
+   * If headers were already sent, Express owns closing the response stream via
+   * `next(error)`. Otherwise the untrusted host error is normalized once into
+   * a `haxe.Exception` before entering application code.
+   */
+  @:access(haxe.Exception.caught)
+  public static function errorHandler(onError: ExpressTypedErrorHandler): ExpressErrorHandler {
+    return (error: Unknown, req: ExpressRequest, res: ExpressResponse,
+      next: ExpressNext) -> {
+        if (res.headersSent) {
+          next(error);
+          return;
+        }
+        onError(haxe.Exception.caught(cast error), req, res);
+      };
+  }
+
+  /**
+   * Reads a trimmed optional `X-Request-Id` header for error-log correlation.
+   */
+  public static function requestId(req: ExpressRequest): Null<String> {
+    final raw: Null<String> = js.Syntax.code("({0}.header(\"x-request-id\") ?? null)",
+      req);
+    if (raw == null)
+      return null;
+    final trimmed = StringTools.trim(raw);
+    return trimmed.length == 0 ? null : trimmed;
   }
 
   @:async
@@ -125,6 +160,7 @@ typedef ExpressRequest = {
  */
 @:ts.type("import('express').Response")
 typedef ExpressResponse = {
+  final headersSent: Bool;
   function status(code: Int): ExpressResponse;
   function set(name: String, value: String): ExpressResponse;
   function json(body: {}): ExpressResponse;

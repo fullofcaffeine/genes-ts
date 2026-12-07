@@ -1,4 +1,5 @@
 import {Exception} from "../../haxe/Exception.js"
+import {StringTools} from "../../StringTools.js"
 import {Register} from "../../genes/Register.js"
 
 /**
@@ -15,6 +16,8 @@ export type ExpressHandler = ((req: ExpressRequest, res: ExpressResponse) => voi
 export type ExpressRouteHandler = ((req: ExpressRequest, res: ExpressResponse, next: ExpressNext) => void)
 
 export type ExpressAsyncHandler = ((req: ExpressRequest, res: ExpressResponse) => globalThis.Promise<void>)
+
+export type ExpressTypedErrorHandler = ((error: Exception, req: ExpressRequest, res: ExpressResponse) => void)
 
 /**
  * Express' four-argument error-handler shape.
@@ -36,6 +39,40 @@ export class ExpressAsync {
 	static route(handler: ExpressAsyncHandler): ExpressRouteHandler {
 		return function (req: ExpressRequest, res: ExpressResponse, next: ExpressNext) {
 			ExpressAsync.runRoute(handler, req, res, next);
+		};
+	}
+
+	/**
+	 * Adapts a typed Haxe error handler to Express 4's four-argument error
+	 * middleware boundary.
+	 *
+	 * If headers were already sent, Express owns closing the response stream via
+	 * `next(error)`. Otherwise the untrusted host error is normalized once into
+	 * a `haxe.Exception` before entering application code.
+	 */
+	static errorHandler(onError: ExpressTypedErrorHandler): ExpressErrorHandler {
+		return function (error: unknown, req: ExpressRequest, res: ExpressResponse, next: ExpressNext) {
+			if (res.headersSent) {
+				next(error);
+				return;
+			};
+			onError(Exception.caught(error), req, res);
+		};
+	}
+
+	/**
+	 * Reads a trimmed optional `X-Request-Id` header for error-log correlation.
+	 */
+	static requestId(req: ExpressRequest): string | null {
+		const raw: string | null = (req.header("x-request-id") ?? null);
+		if (raw == null) {
+			return null;
+		};
+		const trimmed: string = StringTools.trim(raw);
+		if (trimmed.length == 0) {
+			return null;
+		} else {
+			return trimmed;
 		};
 	}
 	static async runRoute(handler: ExpressAsyncHandler, req: ExpressRequest, res: ExpressResponse, next: ExpressNext): globalThis.Promise<void> {
