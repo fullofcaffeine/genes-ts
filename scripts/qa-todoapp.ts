@@ -618,6 +618,14 @@ try {
     if (osFaultTemps.length > 0) {
       throw new Error(`Leaked temp files after OS rename failure: ${osFaultTemps.join(", ")}`);
     }
+
+    // Real OS mkdir failure sensitivity: creating a parent directory under a
+    // regular file must also classify as PersistenceError and keep state empty.
+    const blockingParentFile = path.join(osFaultDir, "parent-is-file");
+    writeFileSync(blockingParentFile, "not a directory", "utf8");
+    const mkdirFaultStore = new Store(path.join(blockingParentFile, "data.json"));
+    await rejects(mkdirFaultStore.create("OS mkdir failure"), /Failed to persist todos/);
+    deepStrictEqual(mkdirFaultStore.list(), []);
   } finally {
     if (priorFailEnv === undefined) {
       delete process.env.TODOAPP_TEST_FAIL_PERSISTENCE_TITLE;

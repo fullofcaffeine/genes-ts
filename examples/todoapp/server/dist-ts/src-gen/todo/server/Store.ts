@@ -194,8 +194,8 @@ export class Store extends Register.inherits() {
 		const tempPath: string = Path.join(dir, "." + base + "." + this.processId + "." + Store.writeSequence + ".tmp");
 		const payload: PersistedStore = {"todos": nextTodos};
 		const serialized: string = JSON.stringify(payload, null, "  ");
-		await FsPromises.mkdir(dir, {"recursive": true});
 		try {
+			await FsPromises.mkdir(dir, {"recursive": true});
 			await FsPromises.writeFile(tempPath, serialized, "utf8");
 			if (this.shouldFailBeforePublish(candidateTitle)) {
 				throw new PersistenceError("Injected persistence failure before atomic publish for \"" + path + "\"");

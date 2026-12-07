@@ -219,8 +219,8 @@ class Store {
     final tempPath = Path.join(dir, '.$base.$processId.$writeSequence.tmp');
     final payload: PersistedStore = {todos: nextTodos};
     final serialized = haxe.Json.stringify(payload, null, "  ");
-    await(FsPromises.mkdir(dir, {recursive: true}));
     try {
+      await(FsPromises.mkdir(dir, {recursive: true}));
       await(FsPromises.writeFile(tempPath, serialized, "utf8"));
       if (shouldFailBeforePublish(candidateTitle)) {
         throw new PersistenceError('Injected persistence failure before atomic publish for "$path"');
