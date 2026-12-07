@@ -329,6 +329,12 @@ type Step = {
   /** More checks of the full request's module-records report. */
   readonly checkFull?: (report: RecordsReport, label: string) => void;
   /**
+   * Run an intervening full request with `"moduleRecords": false` after `apply`
+   * and before the step's normal `"moduleRecords": true` full request, mutating
+   * `GenerationCache` without running `ModuleRequest.programCommitted`.
+   */
+  readonly interveningRecordsOffFull?: boolean;
+  /**
    * The request of this step that Genes refuses once because Haxe may have
    * typed old text of a changed file (genes-v54c): an init macro given
    * before `genes.Generator.use()` can type a module (`init-macro-before-
@@ -6181,12 +6187,13 @@ function earlyRefusalGroups(): ReadonlyArray<Group> {
       dce: "std",
       measure: true,
       files: {
-        "mr/Main.hx": mainWith(["trace(new Child().info() + ':' + new BaseA().kind() + ':' + new BaseB().kind() + ':' + Reader.read() + ':' + Secret.pub());"]),
+        "mr/Main.hx": mainWith(["trace(new Child().info() + ':' + new BaseA().kind() + ':' + new BaseB().kind() + ':' + Reader.read() + ':' + Secret.pub() + ':' + ExternTag.TAG);"]),
         "mr/BaseA.hx": `package mr;\n\nclass BaseA {\n  public function new() {}\n  public function kind(): String return privA();\n  function privA(): String return 'A';\n}\n`,
         "mr/BaseB.hx": `package mr;\n\nclass BaseB {\n  public function new() {}\n  public function kind(): String return privB();\n  function privB(): String return 'B';\n}\n`,
         "mr/Child.hx": `package mr;\n\nclass Child extends BaseA {\n  public function new() super();\n  public function info(): String return kind();\n}\n`,
         "mr/Secret.hx": `package mr;\n\nclass Secret {\n  public static function pub(): String return hidden();\n  static function hidden(): String return 'h';\n}\n`,
-        "mr/Reader.hx": `package mr;\n\nclass Reader {\n  public static function read(): String return 'r';\n}\n`
+        "mr/Reader.hx": `package mr;\n\nclass Reader {\n  public static function read(): String return 'r';\n}\n`,
+        "mr/ExternTag.hx": `package mr;\n\n@:native("globalThis")\nextern class ExternTag {\n  public static var TAG: String;\n}\n`
       },
       steps: [
         {
@@ -6230,6 +6237,46 @@ function earlyRefusalGroups(): ReadonlyArray<Group> {
             "  static function hidden2(): String return 'h2';\n  static function hidden3(): String return 'h3';"),
           module: "mr.Secret",
           expect: "preview"
+        },
+        {
+          id: "Adding @:privateAccess in Reader exercises shapeRefusalBeforeProfile on private-only edit",
+          apply: () => edit("Reader.hx", "return 'r';", "return @:privateAccess Secret.hidden();")
+        },
+        {
+          id: "Private-only edit refuses public-shape-changed in Stage 1 via shapeRefusalBeforeProfile",
+          apply: () => edit("Secret.hx", "  static function hidden3(): String return 'h3';",
+            "  static function hidden3(): String return 'h3';\n  static function hidden4(): String return 'h4';"),
+          module: "mr.Secret",
+          expect: "public-shape-changed",
+          check: assertStage1
+        }
+      ]
+    },
+    {
+      name: "early-refusal-intervening-records-off",
+      dce: "std",
+      measure: true,
+      files: {
+        "mr/Main.hx": `package mr;\n\nimport mr.Hints;\n\nclass Main {\n  static function main() {\n`
+          + `    trace(Button.render());\n    trace(ModA.show() + ':' + ModB.show());\n  }\n}\n`,
+        "mr/Hints.hx": `package mr;\n\ntypedef CardHint = {\n  final id: String;\n}\n`,
+        "mr/ModA.hx": `package mr;\n\nclass ModA {\n  public static function show(): String {\n`
+          + `    final h: Null<mr.Hints.CardHint> = null;\n    return h == null ? 'a' : h.id;\n  }\n}\n`,
+        "mr/ModB.hx": `package mr;\n\nclass ModB {\n  public static function show(): String {\n`
+          + `    final h: Null<mr.Hints.CardHint> = null;\n    return h == null ? 'b' : h.id;\n  }\n}\n`
+      },
+      steps: [
+        {
+          id: "Intervening moduleRecords:false full request mutates GenerationCache before moduleRecords:true rebuilds reachers",
+          apply: () => edit("ModA.hx", "final h: Null<mr.Hints.CardHint> = null;\n    return h == null ? 'a' : h.id;", "return 'a';"),
+          interveningRecordsOffFull: true
+        },
+        {
+          id: "Removing last reach to Hints.CardHint in ModB must refuse walk-target-removed (not admit stale preview)",
+          apply: () => edit("ModB.hx", "final h: Null<mr.Hints.CardHint> = null;\n    return h == null ? 'b' : h.id;", "return 'b';"),
+          module: "mr.ModB",
+          expect: "walk-target-removed",
+          check: assertStage3
         }
       ]
     }
@@ -6911,6 +6958,13 @@ async function runGroup(group: Group,
         if (strip !== undefined) {
           ok(!existsSync(stripFlag), `${label}: mr.Strip did not run in the cold build`);
           writeFileSync(stripFlag, strip);
+        }
+        if (step.interveningRecordsOffFull === true) {
+          await invalidate(server, `${label} (moduleRecords:false)`);
+          writeDescriptor({ kind: "full", moduleRecords: false });
+          const mid = await server.compile(incremental(programArguments(folder("program"))),
+            `Program (moduleRecords:false) ${label}`, timeoutMs, workspace);
+          ok(mid.code === 0, `${label}: intervening moduleRecords:false full request failed\n${describe(mid)}`);
         }
         const fullRefusal = step.initRefusal === "full" || step.initRefusal === "both";
         const program = await programRequest(server, label, step.raceOnFull, fullRefusal);

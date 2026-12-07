@@ -1371,6 +1371,16 @@ class ModuleRequest {
     ModuleClassFacts> = new Map();
 
   /**
+   * `GenerationCache.epoch()` value corresponding to the currently stored
+   * multi-module indexes (`storedReachers`, `storedFeatureAnswers`,
+   * `storedHaxePrinterCount`). `-1` when indexes have not been built or were
+   * dropped. Any intervening `GenerationCache` mutation (`moduleRecords != true`
+   * full request or cache drop) bumps `GenerationCache.epoch()`, causing
+   * `programCommitted` to fall back cleanly to `deriveIndexes()`.
+   */
+  @:persistent static var storedCacheEpoch = -1;
+
+  /**
    * The init macros (the text after each `--macro`) of the stored full
    * request, which `commitProfiles` reads for `storedPrivateAccess`. Kept
    * with the records, so that an accepted preview, whose request can have
@@ -1505,6 +1515,8 @@ class ModuleRequest {
 
   static var previousGlobalAnswers: Null<Array<String>> = null;
 
+  static var previousCacheEpoch = -1;
+
   static var invalidatedFiles: Map<String, Bool> = new Map();
 
   /**
@@ -1534,6 +1546,7 @@ class ModuleRequest {
     requestPrivateStructure = false;
     previousEntries = null;
     previousGlobalAnswers = null;
+    previousCacheEpoch = -1;
     profileSeconds = 0.0;
     DceStdUses.reset();
     factsSeconds = 0.0;
@@ -2931,6 +2944,12 @@ class ModuleRequest {
    * True when the requested module's shape already triggers `no-shape`,
    * `macro-or-generic`, or a non-private `public-shape-changed` before
    * `privateStructureOf` or `-dce std` profile body walks ever run.
+   *
+   * Refusal code, precedence, and soundness match `decide()` in all cases;
+   * when an edit simultaneously changes a non-private shape line and newly
+   * introduces a private-field anonymous structure plus an earlier private
+   * field edit, the diagnostic `firstDifference` names the public line
+   * without running a body walk on the refused module.
    */
   static function shapeRefusalBeforePrivateStructure(shape: Null<String>,
       record: Null<ModuleRecord>): Bool {
@@ -4124,18 +4143,41 @@ class ModuleRequest {
       || storedKey == null) {
       previousEntries = null;
       previousGlobalAnswers = null;
+      previousCacheEpoch = -1;
       return;
     }
     previousEntries = GenerationCache.entriesCopy();
     previousGlobalAnswers = GenerationCache.globalAnswers().copy();
+    previousCacheEpoch = GenerationCache.epoch();
+  }
+
+  /**
+   * True when `types` contains at least one class declaration and every class
+   * declaration is `extern`. Haxe DCE never strips fields from extern classes,
+   * so unchanged extern-only modules can safely reuse `storedClassFacts` when
+   * both their epochs and target facts are unchanged.
+   */
+  static function allExternClasses(types: Array<Type>): Bool {
+    var hasClass = false;
+    for (type in types)
+      switch type {
+        case TInst(reference, _):
+          if (!reference.get().isExtern)
+            return false;
+          hasClass = true;
+        default:
+      }
+    return hasClass;
   }
 
   public static function programCommitted(types: Array<Type>,
       main: Null<TypedExpr>, outputFile: String): Void {
     final prevEntries = previousEntries;
     final prevGlobalAnswers = previousGlobalAnswers;
+    final prevCacheEpoch = previousCacheEpoch;
     previousEntries = null;
     previousGlobalAnswers = null;
+    previousCacheEpoch = -1;
     final descriptor = IncrementalRequest.descriptor();
     if (descriptor == null || descriptor.moduleRecords != true)
       return;
@@ -4246,10 +4288,25 @@ class ModuleRequest {
     final nextClassFacts = new Map<String, ModuleClassFacts>();
     final uncachedTypes: Array<Type> = [];
     for (module => own in grouped) {
-      if (reusedClassModules.exists(module)) {
+      var canReuseClassFacts = reusedClassModules.exists(module);
+      if (!canReuseClassFacts && sameKey && previousClassFacts.exists(module)) {
+        final liveEpochs = seen.get(module);
+        final prevFact = previousTargetFacts.get(module);
+        if (liveEpochs != null
+          && liveEpochs.length > 0
+          && previousEpochs.get(module) == liveEpochs
+          && prevFact != null
+          && prevFact == facts.get(module)
+          && allExternClasses(own))
+          canReuseClassFacts = true;
+      }
+      if (canReuseClassFacts) {
         final prev = previousClassFacts.get(module);
         if (prev != null)
           nextClassFacts.set(module, prev);
+        else
+          for (type in own)
+            uncachedTypes.push(type);
       } else {
         for (type in own)
           uncachedTypes.push(type);
@@ -4264,6 +4321,8 @@ class ModuleRequest {
     records = made;
     RequestMeasure.recordsWritten(Lambda.count(made));
     final canUpdateIncrementally = sameKey
+      && storedCacheEpoch >= 0
+      && prevCacheEpoch == storedCacheEpoch
       && sameStrings(previousInitMacros, nextInitMacros)
       && sameImportFiles(previousFiles, requestDigests)
       && prevEntries != null
@@ -4274,6 +4333,7 @@ class ModuleRequest {
         previousClassFacts, nextClassFacts, previousProfiles, profileCache,
         prevEntries))
       deriveIndexes();
+    storedCacheEpoch = GenerationCache.epoch();
     storedMain = '';
     if (main != null) {
       function findMain(expression: TypedExpr): Void {
@@ -4478,6 +4538,7 @@ class ModuleRequest {
       storedClassFacts.set(module, classes);
     updateIndexesForModule(module, file, oldRecord, newRecord, oldClasses,
       classes, oldProfile, profile, oldEntry, entry);
+    storedCacheEpoch = GenerationCache.epoch();
     advancedModules.set(module, true);
     sameBytesEpochs.remove(module);
     var moved = false;
@@ -5479,6 +5540,7 @@ class ModuleRequest {
     storedPrivateAccess = new Map();
     storedPrivateStructures = new Map();
     storedClassFacts = new Map();
+    storedCacheEpoch = -1;
     storedInitMacros = [];
     advancedModules = new Map();
     sameBytesEpochs = new Map();
