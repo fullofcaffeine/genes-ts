@@ -430,20 +430,67 @@ class ModuleFingerprint {
    */
   public static function addDeclaration(buffer: StringBuf, type: ModuleType,
       ?record: ClassType, ?parts: ClassParts): Void {
+    switch type {
+      case TClassDecl(ref):
+        addClassDeclaration(buffer, record != null ? record : ref.get(), parts);
+      case TEnumDecl(ref):
+        addEnumDeclaration(buffer, ref.get());
+      case TTypeDecl(ref):
+        addTypedefDeclaration(buffer, ref.get());
+      case TAbstract(ref):
+        addAbstractDeclaration(buffer, ref.get());
+    }
+  }
+
+  /** Pre-DCE declaration text for an already-unwrapped `ClassType`. */
+  public static function addClassDeclaration(buffer: StringBuf,
+      cls: ClassType, ?parts: ClassParts): Void {
     readingBeforeDce = true;
     try {
-      switch type {
-        case TClassDecl(ref):
-          addClass(buffer, record != null ? record : ref.get(), parts);
-        case TEnumDecl(ref):
-          addEnum(buffer, ref.get());
-        case TTypeDecl(ref):
-          addTypedef(buffer, ref.get());
-        case TAbstract(ref):
-          addAbstract(buffer, ref.get());
-      }
+      addClass(buffer, cls, parts);
     } catch (error:haxe.Exception) {
-      // Haxe has no `finally`: never leave the flag on for `of`.
+      readingBeforeDce = false;
+      throw error;
+    }
+    readingBeforeDce = false;
+    buffer.add('\n');
+  }
+
+  /** Pre-DCE declaration text for an already-unwrapped `EnumType`. */
+  public static function addEnumDeclaration(buffer: StringBuf,
+      enm: EnumType): Void {
+    readingBeforeDce = true;
+    try {
+      addEnum(buffer, enm);
+    } catch (error:haxe.Exception) {
+      readingBeforeDce = false;
+      throw error;
+    }
+    readingBeforeDce = false;
+    buffer.add('\n');
+  }
+
+  /** Pre-DCE declaration text for an already-unwrapped `DefType`. */
+  public static function addTypedefDeclaration(buffer: StringBuf,
+      def: DefType): Void {
+    readingBeforeDce = true;
+    try {
+      addTypedef(buffer, def);
+    } catch (error:haxe.Exception) {
+      readingBeforeDce = false;
+      throw error;
+    }
+    readingBeforeDce = false;
+    buffer.add('\n');
+  }
+
+  /** Pre-DCE declaration text for an already-unwrapped `AbstractType`. */
+  public static function addAbstractDeclaration(buffer: StringBuf,
+      abs: AbstractType): Void {
+    readingBeforeDce = true;
+    try {
+      addAbstract(buffer, abs);
+    } catch (error:haxe.Exception) {
       readingBeforeDce = false;
       throw error;
     }

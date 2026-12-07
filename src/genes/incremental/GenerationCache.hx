@@ -440,11 +440,32 @@ class GenerationCache {
   @:persistent static var storedUnderReuse = false;
   @:persistent static var storedBytes = 0;
   @:persistent static var storedAnswerBytes = 0;
+  @:persistent static var commitEpoch = 0;
 
   /** Returns the stored entry of one module, or `null`. */
   public static function entry(module: String): Null<CachedModule> {
     RequestMeasure.recordRead();
     return storedKey == null ? null : entries.get(module);
+  }
+
+  /**
+   * Returns a shallow copy of the stored module-entry map (plain data only),
+   * or `null` when no cache is stored. Used by `ModuleRequest.beforeShadowCommit`
+   * so `programCommitted` can diff changed modules incrementally.
+   */
+  public static function entriesCopy(): Null<Map<String, CachedModule>> {
+    return storedKey == null ? null : entries.copy();
+  }
+
+  /**
+   * Monotonic counter incremented on every `commit`, `advance`, and `drop`.
+   * `ModuleRequest` checks it before incrementally updating multi-module
+   * indexes in `programCommitted` so any intervening `GenerationCache`
+   * mutation (such as a `moduleRecords: false` full request) forces a full
+   * `deriveIndexes()` rebuild.
+   */
+  public static function epoch(): Int {
+    return commitEpoch;
   }
 
   /**
@@ -721,6 +742,7 @@ class GenerationCache {
     storedUnderReuse = underReuse;
     storedBytes = size;
     storedAnswerBytes = answerSize;
+    commitEpoch++;
     return true;
   }
 
@@ -819,6 +841,7 @@ class GenerationCache {
     RequestMeasure.recordsWritten();
     storedBytes = size;
     storedAnswerBytes = storedAnswerBytes - before.answers + after.answers;
+    commitEpoch++;
     return true;
   }
 
@@ -981,6 +1004,7 @@ class GenerationCache {
     storedUnderReuse = false;
     storedBytes = 0;
     storedAnswerBytes = 0;
+    commitEpoch++;
   }
 
   static function changedWitness(stored: CachedModule,
