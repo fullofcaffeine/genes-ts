@@ -8,6 +8,7 @@ import type {Todo} from "./server/classic-src-gen/todo/shared/Todo.js";
 import type {UpdateTodoBody} from "./server/classic-src-gen/todo/shared/Api.js";
 
 const store = new Store("/tmp/genes-todoapp-example.json");
+const loaded: Promise<void> = store.load();
 const found: Todo | null = store.get("todo-1");
 const element: ReactElement = TodoListPage.Component();
 const props: PrettyButtonProps = {
@@ -18,9 +19,11 @@ const props: PrettyButtonProps = {
 const titlePatch: UpdateTodoBody = {title: "Renamed"};
 const completedPatch: UpdateTodoBody = {completed: true};
 const completePatch: UpdateTodoBody = {title: "Renamed", completed: true};
-const titleUpdate: Todo | null = store.updateTitle("todo-1", "Renamed");
-const completedUpdate: Todo | null = store.updateCompleted("todo-1", true);
-const completeUpdate: Todo | null = store.updateBoth("todo-1", "Renamed", true);
+const created: Promise<Todo> = store.create("Created");
+const titleUpdate: Promise<Todo | null> = store.updateTitle("todo-1", "Renamed");
+const completedUpdate: Promise<Todo | null> = store.updateCompleted("todo-1", true);
+const completeUpdate: Promise<Todo | null> = store.updateBoth("todo-1", "Renamed", true);
+const removed: Promise<boolean> = store.remove("todo-1");
 
 // @ts-expect-error the emitted Store surface is closed.
 store.nonexistentMethod();
@@ -37,14 +40,15 @@ store.update("todo-1", {completed: null});
 // @ts-expect-error nullable update mechanics are not part of the public Store API.
 store.updateFields("todo-1", null, null);
 
+void loaded;
 void found;
 void element;
 void invalidProps;
 void titlePatch;
 void completedPatch;
 void completePatch;
-void nullPatch;
-void emptyPatch;
+void created;
 void titleUpdate;
 void completedUpdate;
 void completeUpdate;
+void removed;

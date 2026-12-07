@@ -1,3 +1,4 @@
+import {Exception} from "../../haxe/Exception.js"
 import {Register} from "../../genes/Register.js"
 
 /**
@@ -7,7 +8,13 @@ export type ExpressJsonOptions = {
 	strict: boolean
 }
 
+export type ExpressNext = ((arg0: unknown) => void)
+
 export type ExpressHandler = ((req: ExpressRequest, res: ExpressResponse) => void)
+
+export type ExpressRouteHandler = ((req: ExpressRequest, res: ExpressResponse, next: ExpressNext) => void)
+
+export type ExpressAsyncHandler = ((req: ExpressRequest, res: ExpressResponse) => globalThis.Promise<void>)
 
 /**
  * Express' four-argument error-handler shape.
@@ -16,8 +23,37 @@ export type ExpressHandler = ((req: ExpressRequest, res: ExpressResponse) => voi
  * ordinary route. `error` stays unknown until the application identifies the
  * specific middleware failure, and `next` preserves errors it does not own.
  */
-export type ExpressErrorHandler = ((error: unknown, req: ExpressRequest, res: ExpressResponse, next: ((arg0: unknown) => void)) => void)
+export type ExpressErrorHandler = ((error: unknown, req: ExpressRequest, res: ExpressResponse, next: ExpressNext) => void)
 
+/**
+ * Adapts async Haxe route handlers to Express 4's callback error boundary.
+ *
+ * Express 4 ignores Promises returned from route callbacks; awaiting inside
+ * this boundary forwards rejected Promises to `next` without leaking `unknown`
+ * into ordinary application modules.
+ */
+export class ExpressAsync {
+	static route(handler: ExpressAsyncHandler): ExpressRouteHandler {
+		return function (req: ExpressRequest, res: ExpressResponse, next: ExpressNext) {
+			ExpressAsync.runRoute(handler, req, res, next);
+		};
+	}
+	static async runRoute(handler: ExpressAsyncHandler, req: ExpressRequest, res: ExpressResponse, next: ExpressNext): globalThis.Promise<void> {
+		try {
+			await handler(req, res);
+		}catch (_g) {
+			const error: Exception = Exception.caught(_g);
+			next(error.get_native());
+		};
+		return;
+	}
+	static get __name__(): string {
+		return "todo.extern.ExpressAsync"
+	}
+	get __class__(): Function {
+		return ExpressAsync
+	}
+}
 /**
  * Express application interface.
  *

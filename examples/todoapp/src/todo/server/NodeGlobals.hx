@@ -27,7 +27,6 @@ import js.node.console.Console;
  *   The cast is a compile-time type assertion; it does not “wrap” or change the
  *   runtime value.
  */
-
 /**
  * `process` typed as the real Node `NodeJS.Process` in TS output.
  *
@@ -35,12 +34,12 @@ import js.node.console.Console;
  * - Haxe sees this as `js.node.Process`, but the TypeScript type we want in the
  *   emitted `.ts` is `NodeJS.Process` (from `@types/node`).
  *
- * Why `@:forward(env, cwd)`:
- * - We only need `env` and `cwd()` in the todoapp.
+ * Why `@:forward(env, cwd, pid, exit)`:
+ * - We only need `env`, `cwd()`, `pid`, and `exit()` in the todoapp.
  * - Forwarding keeps usage ergonomic while keeping the surface area small.
  */
 @:ts.type("NodeJS.Process")
-@:forward(env, cwd)
+@:forward(env, cwd, pid, exit)
 abstract NodeProcess(Process) from Process to Process {}
 
 class NodeGlobals {
@@ -62,4 +61,3 @@ class NodeGlobals {
     return cast Syntax.code("console");
   }
 }
-

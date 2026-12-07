@@ -1,3 +1,4 @@
+import { deepStrictEqual } from "node:assert";
 import {
   execFileSync,
   spawn,
@@ -5,7 +6,7 @@ import {
   type ExecFileSyncOptions,
   type SpawnOptions
 } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import net from "node:net";
 import os from "node:os";
@@ -222,31 +223,62 @@ try {
     profile === "ts" ? "dist/index.js" : "classic-src-gen/index.js"
   );
 
-  const spawnOpts: SpawnOptions = {
-    cwd: repoRoot,
-    env: {
-      ...process.env,
-      PORT: String(port),
-      TODOAPP_DATA_PATH: dataPath,
-      TODOAPP_WEB_DIST: webDist
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-    // The outer acceptance owner already provides one private process group.
-    // Keep this server inside it so an abrupt gate stop cannot orphan a
-    // nested process group.
-    detached: ownsPrivateProcessGroup
+  const spawnServer = (): ChildProcess => {
+    const spawnOpts: SpawnOptions = {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        TODOAPP_DATA_PATH: dataPath,
+        TODOAPP_WEB_DIST: webDist
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+      // The outer acceptance owner already provides one private process group.
+      // Keep this server inside it so an abrupt gate stop cannot orphan a
+      // nested process group.
+      detached: ownsPrivateProcessGroup
+    };
+
+    const child = spawn("node", [serverEntry], spawnOpts);
+    child.stdout?.on("data", (buf: Buffer) => {
+      serverLog += buf.toString("utf8");
+      serverLog = serverLog.slice(-200_000);
+    });
+    child.stderr?.on("data", (buf: Buffer) => {
+      serverLog += buf.toString("utf8");
+      serverLog = serverLog.slice(-200_000);
+    });
+    return child;
   };
 
-  server = spawn("node", [serverEntry], spawnOpts);
+  const stopServer = async (child: ChildProcess | null): Promise<void> => {
+    if (!child) return;
+    killProcessTree(child);
+    await Promise.race([
+      new Promise<void>((resolve) => child.once("exit", () => resolve())),
+      sleep(2000)
+    ]);
+    if (child.exitCode == null) {
+      try {
+        if (ownsPrivateProcessGroup && child.pid) {
+          process.kill(-child.pid, "SIGKILL");
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      await Promise.race([
+        new Promise<void>((resolve) => child.once("exit", () => resolve())),
+        sleep(1000)
+      ]);
+    }
+  };
 
-  server.stdout?.on("data", (buf: Buffer) => {
-    serverLog += buf.toString("utf8");
-    serverLog = serverLog.slice(-200_000);
-  });
-  server.stderr?.on("data", (buf: Buffer) => {
-    serverLog += buf.toString("utf8");
-    serverLog = serverLog.slice(-200_000);
-  });
+  server = spawnServer();
 
   await waitForHealth(baseUrl, { timeoutMs });
 
@@ -312,17 +344,30 @@ try {
   if (!isRecord(importedStore) || typeof importedStore.Store !== "function") {
     throw new Error(`Generated Store export is unavailable: ${storeModule}`);
   }
+  type StoreTodo = {
+    id: string;
+    title: string;
+    completed: boolean;
+    createdAt: string;
+    updatedAt: string;
+  };
   type StoreConstructor = new (dataPath?: string) => {
-    create(title: string): {id: string | number};
-    get(id: string | number): {title: string; completed: boolean} | null;
-    updateTitle(id: string | number, title: string): unknown;
-    updateBoth(id: string | number, title: string, completed: boolean): unknown;
+    load(): Promise<void>;
+    list(): StoreTodo[];
+    create(title: string): Promise<StoreTodo>;
+    get(id: string): StoreTodo | null;
+    updateTitle(id: string, title: string): Promise<StoreTodo | null>;
+    updateCompleted(id: string, completed: boolean): Promise<StoreTodo | null>;
+    updateBoth(id: string, title: string, completed: boolean): Promise<StoreTodo | null>;
+    remove(id: string): Promise<boolean>;
   };
   const Store = importedStore.Store as StoreConstructor;
-  const directStore = new Store(path.join(tmpRoot, "direct-store.json"));
-  const directTodo = directStore.create("Direct store invariant");
-  if (directStore.updateTitle(directTodo.id, "   ") !== null
-    || directStore.updateBoth(directTodo.id, "\t", true) !== null) {
+  const directStorePath = path.join(tmpRoot, "direct-store.json");
+  const directStore = new Store(directStorePath);
+  await directStore.load();
+  const directTodo = await directStore.create("Direct store invariant");
+  if ((await directStore.updateTitle(directTodo.id, "   ")) !== null
+    || (await directStore.updateBoth(directTodo.id, "\t", true)) !== null) {
     throw new Error("Generated Store accepted a blank title");
   }
   const unchangedDirectTodo = directStore.get(directTodo.id);
@@ -332,6 +377,58 @@ try {
     throw new Error(
       `Rejected direct Store update mutated the todo: ${JSON.stringify(unchangedDirectTodo)}`
     );
+  }
+
+  // Direct overlapping mutations must serialize strictly in FIFO call order
+  // and publish cleanly through temp-file + atomic rename with no leaked files.
+  const [
+    directFirst,
+    directSecond,
+    directThird,
+    directRename1,
+    directRename2,
+    directComplete,
+    directBoth
+  ] = await Promise.all([
+    directStore.create("Direct FIFO 1"),
+    directStore.create("Direct FIFO 2"),
+    directStore.create("Direct FIFO 3"),
+    directStore.updateTitle(directTodo.id, "FIFO step 1"),
+    directStore.updateTitle(directTodo.id, "FIFO step 2"),
+    directStore.updateCompleted(directTodo.id, true),
+    directStore.updateBoth(directTodo.id, "FIFO final", false)
+  ]);
+  if (directRename1?.title !== "FIFO step 1"
+    || directRename2?.title !== "FIFO step 2"
+    || directComplete?.completed !== true
+    || directBoth?.title !== "FIFO final"
+    || directBoth?.completed !== false) {
+    throw new Error("Direct overlapping Store mutations violated FIFO ordering");
+  }
+  const [directPreDeleteUpdate, directRemoved] = await Promise.all([
+    directStore.updateTitle(directSecond.id, "Updated before delete"),
+    directStore.remove(directSecond.id)
+  ]);
+  if (directPreDeleteUpdate?.title !== "Updated before delete" || directRemoved !== true) {
+    throw new Error("Direct overlapping update + remove violated FIFO ordering");
+  }
+  const reloadedDirectStore = new Store(directStorePath);
+  await reloadedDirectStore.load();
+  deepStrictEqual(
+    reloadedDirectStore.list().map((todo) => ({
+      id: todo.id,
+      title: todo.title,
+      completed: todo.completed
+    })),
+    [
+      { id: directTodo.id, title: "FIFO final", completed: false },
+      { id: directFirst.id, title: "Direct FIFO 1", completed: false },
+      { id: directThird.id, title: "Direct FIFO 3", completed: false }
+    ]
+  );
+  const directLeftoverTemps = readdirSync(tmpRoot).filter((entry) => entry.endsWith(".tmp"));
+  if (directLeftoverTemps.length > 0) {
+    throw new Error(`Leaked temp files after direct Store writes: ${directLeftoverTemps.join(", ")}`);
   }
 
   const list1 = await requestJson("GET", `${baseUrl}/api/todos`);
@@ -413,6 +510,115 @@ try {
   if (after.status !== 404) {
     throw new Error(`Expected 404 after deletion, got: ${JSON.stringify(after)}`);
   }
+
+  // Deterministic overlapping HTTP create/update/delete + server restart proof.
+  const seedTitleRes = await requestJson("POST", `${baseUrl}/api/todos`, { title: "Seed title" });
+  const seedDoneRes = await requestJson("POST", `${baseUrl}/api/todos`, { title: "Seed done" });
+  const seedDeleteRes = await requestJson("POST", `${baseUrl}/api/todos`, { title: "Seed delete" });
+  if (!(seedTitleRes.status === 201 && isRecord(seedTitleRes.json) && isRecord(seedTitleRes.json.todo)
+    && typeof seedTitleRes.json.todo.id === "string"
+    && seedDoneRes.status === 201 && isRecord(seedDoneRes.json) && isRecord(seedDoneRes.json.todo)
+    && typeof seedDoneRes.json.todo.id === "string"
+    && seedDeleteRes.status === 201 && isRecord(seedDeleteRes.json) && isRecord(seedDeleteRes.json.todo)
+    && typeof seedDeleteRes.json.todo.id === "string")) {
+    throw new Error("Failed to seed todos for overlapping persistence contract");
+  }
+  const seedTitleId = seedTitleRes.json.todo.id;
+  const seedDoneId = seedDoneRes.json.todo.id;
+  const seedDeleteId = seedDeleteRes.json.todo.id;
+
+  const overlapStartMs = Date.now();
+  const [
+    overlapCreate1,
+    overlapCreate2,
+    overlapCreate3,
+    overlapCreate4,
+    overlapPatchTitle,
+    overlapPatchDone,
+    overlapDelete
+  ] = await Promise.all([
+    requestJson("POST", `${baseUrl}/api/todos`, { title: "Concurrent 1" }),
+    requestJson("POST", `${baseUrl}/api/todos`, { title: "Concurrent 2" }),
+    requestJson("POST", `${baseUrl}/api/todos`, { title: "Concurrent 3" }),
+    requestJson("POST", `${baseUrl}/api/todos`, { title: "Concurrent 4" }),
+    requestJson("PATCH", `${baseUrl}/api/todos/${seedTitleId}`, { title: "Seed title updated" }),
+    requestJson("PATCH", `${baseUrl}/api/todos/${seedDoneId}`, { completed: true }),
+    requestJson("DELETE", `${baseUrl}/api/todos/${seedDeleteId}`)
+  ]);
+  const overlapElapsedMs = Date.now() - overlapStartMs;
+
+  const overlapCreates = [overlapCreate1, overlapCreate2, overlapCreate3, overlapCreate4];
+  for (const res of overlapCreates) {
+    if (!(res.status === 201 && isRecord(res.json) && isRecord(res.json.todo))) {
+      throw new Error(`Unexpected overlapping POST response: ${JSON.stringify(res)}`);
+    }
+  }
+  if (!(overlapPatchTitle.status === 200 && isRecord(overlapPatchTitle.json)
+    && isRecord(overlapPatchTitle.json.todo)
+    && overlapPatchTitle.json.todo.title === "Seed title updated"
+    && overlapPatchTitle.json.todo.completed === false)) {
+    throw new Error(`Unexpected overlapping title PATCH response: ${JSON.stringify(overlapPatchTitle)}`);
+  }
+  if (!(overlapPatchDone.status === 200 && isRecord(overlapPatchDone.json)
+    && isRecord(overlapPatchDone.json.todo)
+    && overlapPatchDone.json.todo.title === "Seed done"
+    && overlapPatchDone.json.todo.completed === true)) {
+    throw new Error(`Unexpected overlapping completed PATCH response: ${JSON.stringify(overlapPatchDone)}`);
+  }
+  if (overlapDelete.status !== 204) {
+    throw new Error(`Unexpected overlapping DELETE response: ${JSON.stringify(overlapDelete)}`);
+  }
+
+  const beforeRestart = await requestJson("GET", `${baseUrl}/api/todos`);
+  if (!(beforeRestart.ok && isRecord(beforeRestart.json) && Array.isArray(beforeRestart.json.todos))) {
+    throw new Error(`Unexpected pre-restart GET /api/todos response: ${JSON.stringify(beforeRestart)}`);
+  }
+  const acknowledgedBeforeRestart = beforeRestart.json.todos as StoreTodo[];
+  if (acknowledgedBeforeRestart.length !== 6) {
+    throw new Error(
+      `Expected 6 todos after overlapping batch, got ${acknowledgedBeforeRestart.length}: `
+        + JSON.stringify(acknowledgedBeforeRestart)
+    );
+  }
+  const persistedDiskRaw = readFileSync(dataPath, "utf8");
+  const persistedDisk: unknown = JSON.parse(persistedDiskRaw);
+  if (!isRecord(persistedDisk) || !Array.isArray(persistedDisk.todos)) {
+    throw new Error(`Invalid persisted JSON after overlapping batch: ${persistedDiskRaw}`);
+  }
+  deepStrictEqual(persistedDisk.todos, acknowledgedBeforeRestart);
+  const leftoverTemps = readdirSync(path.dirname(dataPath)).filter((entry) => entry.endsWith(".tmp"));
+  if (leftoverTemps.length > 0) {
+    throw new Error(`Leaked temp files after overlapping HTTP writes: ${leftoverTemps.join(", ")}`);
+  }
+
+  // Restart the server against the same dataPath and observe the exact state.
+  await stopServer(server);
+  server = spawnServer();
+  await waitForHealth(baseUrl, { timeoutMs });
+
+  const afterRestart = await requestJson("GET", `${baseUrl}/api/todos`);
+  if (!(afterRestart.ok && isRecord(afterRestart.json) && Array.isArray(afterRestart.json.todos))) {
+    throw new Error(`Unexpected post-restart GET /api/todos response: ${JSON.stringify(afterRestart)}`);
+  }
+  deepStrictEqual(afterRestart.json.todos, acknowledgedBeforeRestart);
+  const deletedAfterRestart = await requestJson("GET", `${baseUrl}/api/todos/${seedDeleteId}`);
+  if (deletedAfterRestart.status !== 404) {
+    throw new Error(`Deleted todo reappeared after restart: ${JSON.stringify(deletedAfterRestart)}`);
+  }
+
+  // Clean up surviving todos so Playwright begins with the documented empty store.
+  for (const todo of acknowledgedBeforeRestart) {
+    const cleanupRes = await requestJson("DELETE", `${baseUrl}/api/todos/${todo.id}`);
+    if (cleanupRes.status !== 204) {
+      throw new Error(`Cleanup DELETE failed for ${todo.id}: ${JSON.stringify(cleanupRes)}`);
+    }
+  }
+  const afterCleanup = await requestJson("GET", `${baseUrl}/api/todos`);
+  if (!(afterCleanup.ok && isRecord(afterCleanup.json)
+    && Array.isArray(afterCleanup.json.todos) && afterCleanup.json.todos.length === 0)) {
+    throw new Error(`Store was not empty after cleanup: ${JSON.stringify(afterCleanup)}`);
+  }
+  console.log(`persistence-contract (${profile}, overlapBatchMs=${overlapElapsedMs}, surviving=6, restartVerified=true)`);
 
   if (!apiOnly) {
     const htmlRes = await fetch(`${baseUrl}/`, { method: "GET" });

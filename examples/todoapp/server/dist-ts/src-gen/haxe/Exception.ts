@@ -47,6 +47,8 @@ export class Exception extends (Register.inherits(() => globalThis.Error, true) 
 		// @ts-ignore
 		super(message, previous, $native);
 	}
+	declare message: string;
+	declare ["native"]: unknown;
 	declare __skipStack: number;
 	declare __nativeException: unknown;
 	declare __previousException: Exception | null;
@@ -57,6 +59,19 @@ export class Exception extends (Register.inherits(() => globalThis.Error, true) 
 		this.__previousException = previous;
 		this.__nativeException = ($native != null) ? $native : this;
 	}
+
+	/**
+	 * Returns exception message.
+	 */
+	toString(): string {
+		return this.get_message();
+	}
+	get_message(): string {
+		return this.message;
+	}
+	get_native(): unknown {
+		return this.__nativeException;
+	}
 	static caught(value: unknown): Exception {
 		if (((value) instanceof Exception)) {
 			return value;
@@ -64,6 +79,16 @@ export class Exception extends (Register.inherits(() => globalThis.Error, true) 
 			return new Exception(value.message, null, value);
 		} else {
 			return new ValueException(value, null, value);
+		};
+	}
+	static thrown(value: unknown): unknown {
+		if (((value) instanceof Exception)) {
+			return value.get_native();
+		} else if (((value) instanceof globalThis.Error)) {
+			return value;
+		} else {
+			const e: ValueException = new ValueException(value);
+			return e;
 		};
 	}
 	static get __name__(): string {
@@ -77,6 +102,10 @@ export class Exception extends (Register.inherits(() => globalThis.Error, true) 
 	}
 }
 Register.setHxClass("haxe.Exception", Exception);
+
+Register.seedProtoField(Exception, "message");
+
+Register.seedProtoField(Exception, "native");
 
 Register.seedProtoField(Exception, "__skipStack");
 

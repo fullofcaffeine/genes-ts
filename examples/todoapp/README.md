@@ -139,6 +139,14 @@ validated update. The public `UpdateTodoBody` is a non-empty union: callers
 must provide `title`, `completed`, or both, and TypeScript callers cannot send
 `null` for either value. Haxe UI code does not accept that wire record directly:
 `Client.updateTodoTitle` and `Client.updateTodoCompleted` take concrete values.
+`todo.server.Store` owns asynchronous Promise-based `load`, `create`,
+`updateTitle`, `updateCompleted`, `updateBoth`, and `remove` operations consumed
+with Genes `@:async`/`await` in `todo.server.Main`, serializing mutations in
+strict FIFO call order and publishing each complete snapshot through a hidden
+sibling temporary file plus atomic `fs/promises.rename` (cleaning up temporary
+files and avoiding synchronous filesystem I/O on the request path). The QA
+harness verifies overlapping create/update/delete requests, restarts the server,
+and asserts exact acknowledged persistence across both profiles.
 Every Todoapp HXML enables recursive Loose null safety for the owned
 `todo.shared`, `todo.extern`, `todo.web`, and `todo.server` packages. The
 Playwright-only `todo.e2e` harness is deliberately outside that application

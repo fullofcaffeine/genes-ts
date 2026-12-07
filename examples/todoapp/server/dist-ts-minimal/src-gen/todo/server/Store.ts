@@ -1,7 +1,8 @@
+import * as FsPromises from "fs/promises"
+import {Exception} from "../../haxe/Exception.js"
 import {TodoId} from "../shared/TodoId.js"
 import {StringTools} from "../../StringTools.js"
-import * as Fs from "fs"
-import {Exception} from "../../haxe/Exception.js"
+import * as Path from "path"
 import {Register} from "../../genes/Register.js"
 import type {Todo} from "../shared/Todo.js"
 import type {Console} from "console"
@@ -10,6 +11,15 @@ export type PersistedStore = {
 	todos: Todo[]
 }
 
+/**
+ * Serialized asynchronous persistence owner for Todoapp items.
+ *
+ * All load and mutation operations execute in FIFO call order through one
+ * Promise queue. Every accepted mutation serializes a complete candidate store
+ * snapshot, writes a hidden sibling temporary file, atomically renames it over
+ * `dataPath`, and commits the in-memory snapshot only after publication
+ * succeeds.
+ */
 export class Store extends Register.inherits() {
 	constructor(dataPath: string | null = null) {
 		super(dataPath);
@@ -17,14 +27,17 @@ export class Store extends Register.inherits() {
 	declare todos: Todo[];
 	declare dataPath: string | null;
 	declare console: Console;
+	declare processId: number;
+	declare writeSequence: number;
+	declare pending: globalThis.Promise<void>;
 	[Register.new](...args: never[]): void;
 	[Register.new](dataPath: string | null = null): void {
+		this.pending = globalThis.Promise.resolve();
+		this.writeSequence = 0;
 		this.todos = [];
 		this.dataPath = dataPath;
 		this.console = console;
-		if (dataPath != null) {
-			this.load();
-		};
+		this.processId = process.pid;
 	}
 	list(): Todo[] {
 		return this.todos.slice();
@@ -41,104 +54,178 @@ export class Store extends Register.inherits() {
 		};
 		return null;
 	}
-	create(title: string): Todo {
-		const now: string = Store.nowIso();
-		const todo: Todo = {"id": TodoId.create(), "title": title, "completed": false, "createdAt": now, "updatedAt": now};
-		this.todos.push(todo);
-		this.save();
-		return todo;
+	load(): globalThis.Promise<void> {
+		const _gthis: Store = this;
+		return this.enqueue(async function () {
+			const path: string | null = _gthis.dataPath;
+			if (path == null) {
+				return;
+			};
+			try {
+				const raw: string = await FsPromises.readFile(path, "utf8");
+				const parsed: PersistedStore = JSON.parse(raw);
+				const arr: Todo[] = parsed.todos;
+				const loaded: Todo[] = [];
+				if (arr != null) {
+					let _g_1: number = 0;
+					while (_g_1 < arr.length) {
+						const t: Todo = arr[_g_1]!;
+						++_g_1;
+						loaded.push(t);
+					};
+				};
+				_gthis.todos = loaded;
+			}catch (_g_2) {
+				const e: Exception = Exception.caught(_g_2);
+				if (Store.isNotFoundError(e)) {
+					_gthis.todos = [];
+					return;
+				};
+				_gthis.console.error("Failed to load data:", e);
+				throw Exception.thrown(e);
+			};
+			return;
+		});
 	}
-	updateTitle(id: string, title: string): Todo | null {
-		if (StringTools.trim(title).length == 0) {
-			return null;
-		};
-		const todo: Todo | null = this.get(id);
-		if (todo == null) {
-			return null;
-		};
-		todo.title = title;
-		todo.updatedAt = Store.nowIso();
-		this.save();
-		return todo;
+	create(title: string): globalThis.Promise<Todo> {
+		const _gthis: Store = this;
+		return this.enqueue(async function () {
+			const now: string = Store.nowIso();
+			const todo: Todo = {"id": TodoId.create(), "title": title, "completed": false, "createdAt": now, "updatedAt": now};
+			const nextTodos: Todo[] = _gthis.todos.slice();
+			nextTodos.push(todo);
+			await _gthis.publish(nextTodos);
+			_gthis.todos = nextTodos;
+			return todo;
+		});
 	}
-	updateCompleted(id: string, completed: boolean): Todo | null {
-		const todo: Todo | null = this.get(id);
-		if (todo == null) {
-			return null;
-		};
-		todo.completed = completed;
-		todo.updatedAt = Store.nowIso();
-		this.save();
-		return todo;
+	updateTitle(id: string, title: string): globalThis.Promise<Todo | null> {
+		const _gthis: Store = this;
+		return this.enqueue(async function () {
+			if (StringTools.trim(title).length == 0) {
+				return null;
+			};
+			const index: number = _gthis.findIndex(id);
+			if (index < 0) {
+				return null;
+			};
+			const existing: Todo = _gthis.todos[index]!;
+			const updated: Todo = {"id": existing.id, "title": title, "completed": existing.completed, "createdAt": existing.createdAt, "updatedAt": Store.nowIso()};
+			const nextTodos: Todo[] = _gthis.todos.slice();
+			nextTodos[index] = updated;
+			await _gthis.publish(nextTodos);
+			_gthis.todos = nextTodos;
+			return updated;
+		});
 	}
-	updateBoth(id: string, title: string, completed: boolean): Todo | null {
-		if (StringTools.trim(title).length == 0) {
-			return null;
-		};
-		const todo: Todo | null = this.get(id);
-		if (todo == null) {
-			return null;
-		};
-		todo.title = title;
-		todo.completed = completed;
-		todo.updatedAt = Store.nowIso();
-		this.save();
-		return todo;
+	updateCompleted(id: string, completed: boolean): globalThis.Promise<Todo | null> {
+		const _gthis: Store = this;
+		return this.enqueue(async function () {
+			const index: number = _gthis.findIndex(id);
+			if (index < 0) {
+				return null;
+			};
+			const existing: Todo = _gthis.todos[index]!;
+			const updated: Todo = {"id": existing.id, "title": existing.title, "completed": completed, "createdAt": existing.createdAt, "updatedAt": Store.nowIso()};
+			const nextTodos: Todo[] = _gthis.todos.slice();
+			nextTodos[index] = updated;
+			await _gthis.publish(nextTodos);
+			_gthis.todos = nextTodos;
+			return updated;
+		});
 	}
-	remove(id: string): boolean {
-		let _g_1: number = 0;
+	updateBoth(id: string, title: string, completed: boolean): globalThis.Promise<Todo | null> {
+		const _gthis: Store = this;
+		return this.enqueue(async function () {
+			if (StringTools.trim(title).length == 0) {
+				return null;
+			};
+			const index: number = _gthis.findIndex(id);
+			if (index < 0) {
+				return null;
+			};
+			const existing: Todo = _gthis.todos[index]!;
+			const updated: Todo = {"id": existing.id, "title": title, "completed": completed, "createdAt": existing.createdAt, "updatedAt": Store.nowIso()};
+			const nextTodos: Todo[] = _gthis.todos.slice();
+			nextTodos[index] = updated;
+			await _gthis.publish(nextTodos);
+			_gthis.todos = nextTodos;
+			return updated;
+		});
+	}
+	remove(id: string): globalThis.Promise<boolean> {
+		const _gthis: Store = this;
+		return this.enqueue(async function () {
+			const index: number = _gthis.findIndex(id);
+			if (index < 0) {
+				return false;
+			};
+			const nextTodos: Todo[] = _gthis.todos.slice();
+			nextTodos.splice(index, 1);
+			await _gthis.publish(nextTodos);
+			_gthis.todos = nextTodos;
+			return true;
+		});
+	}
+	findIndex(id: string): number {
+		let _g_3: number = 0;
 		const _g1_1: number = this.todos.length;
-		while (_g_1 < _g1_1) {
-			const i: number = _g_1++;
+		while (_g_3 < _g1_1) {
+			const i: number = _g_3++;
 			if (this.todos[i]!.id == id) {
-				this.todos.splice(i, 1);
-				this.save();
-				return true;
+				return i;
 			};
 		};
-		return false;
+		return -1;
 	}
-	load(): void {
-		if (this.dataPath == null) {
+	enqueue<T>(operation: (() => globalThis.Promise<T>)): globalThis.Promise<T> {
+		const previous: globalThis.Promise<void> = this.pending;
+		const result: globalThis.Promise<T> = Store.runAfter(previous, operation);
+		this.pending = Store.settle(result);
+		return result;
+	}
+	async publish(nextTodos: Todo[]): globalThis.Promise<void> {
+		const path: string | null = this.dataPath;
+		if (path == null) {
 			return;
 		};
+		const dir: string = Path.dirname(path);
+		const base: string = Path.basename(path);
+		this.writeSequence++;
+		const tempPath: string = Path.join(dir, "." + base + "." + this.processId + "." + this.writeSequence + ".tmp");
+		const payload: PersistedStore = {"todos": nextTodos};
+		const serialized: string = JSON.stringify(payload, null, "  ");
+		await FsPromises.mkdir(dir, {"recursive": true});
 		try {
-			if (!Fs.existsSync(this.dataPath)) {
-				return;
-			};
-			const raw: string = Fs.readFileSync(this.dataPath, "utf8");
-			const parsed: PersistedStore = JSON.parse(raw);
-			const arr: Todo[] = parsed.todos;
-			if (arr == null) {
-				return;
-			};
-			let _g_2: number = 0;
-			while (_g_2 < arr.length) {
-				const t: Todo = arr[_g_2]!;
-				++_g_2;
-				this.todos.push(t);
-			};
-		}catch (_g_3) {
-			const e: Exception = Exception.caught(_g_3);
-			this.console.error("Failed to load data:", e);
-		};
-	}
-	save(): void {
-		if (this.dataPath == null) {
-			return;
-		};
-		try {
-			const payload: {
-				todos: Todo[]
-			} = {"todos": this.todos};
-			Fs.writeFileSync(this.dataPath, JSON.stringify(payload, null, "  "), "utf8");
+			await FsPromises.writeFile(tempPath, serialized, "utf8");
+			await FsPromises.rename(tempPath, path);
 		}catch (_g_4) {
 			const e: Exception = Exception.caught(_g_4);
+			try {
+				await FsPromises.unlink(tempPath);
+			}catch (_g_5) {
+			};
 			this.console.error("Failed to save data:", e);
+			throw Exception.thrown(e);
 		};
+		return;
 	}
 	static nowIso(): string {
 		return new Date().toISOString();
+	}
+	static async runAfter<T>(previous: globalThis.Promise<void>, operation: (() => globalThis.Promise<T>)): globalThis.Promise<T> {
+		await previous;
+		return await operation();
+	}
+	static async settle<T>(promise: globalThis.Promise<T>): globalThis.Promise<void> {
+		try {
+			await promise;
+		}catch (_g_6) {
+		};
+		return;
+	}
+	static isNotFoundError(error: Exception): boolean {
+		return (() => { const native = error.get_native(); return typeof native === "object" && native !== null && "code" in native && native.code === "ENOENT"; })();
 	}
 	static get __name__(): string {
 		return "todo.server.Store"
@@ -152,3 +239,9 @@ Register.seedProtoField(Store, "todos");
 Register.seedProtoField(Store, "dataPath");
 
 Register.seedProtoField(Store, "console");
+
+Register.seedProtoField(Store, "processId");
+
+Register.seedProtoField(Store, "writeSequence");
+
+Register.seedProtoField(Store, "pending");

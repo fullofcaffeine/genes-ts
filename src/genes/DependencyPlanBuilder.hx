@@ -368,7 +368,8 @@ class DependencyPlanBuilder {
           return ModuleValuePlan.requestedName(field.get());
         }, expression -> {
           return switch module.nativeAsyncPlan.projection(expression) {
-            case AnonymousFunction(value) | ReturnPayload(value): value;
+            case AnonymousFunction(value) | ReturnPayload(value) |
+              AwaitValue(value): value;
             case null: null;
           }
         });
