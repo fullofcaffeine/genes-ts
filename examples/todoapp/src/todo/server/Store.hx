@@ -1,7 +1,10 @@
 package todo.server;
 
-import js.node.Fs;
+import genes.js.Async.await;
+import js.lib.Promise;
+import js.node.Path;
 import js.node.console.Console;
+import todo.extern.FsPromises;
 import todo.shared.Todo;
 import todo.shared.TodoId;
 
@@ -9,17 +12,28 @@ private typedef PersistedStore = {
   final todos: Array<Todo>;
 }
 
+/**
+ * Serialized asynchronous persistence owner for Todoapp items.
+ *
+ * All load and mutation operations execute in FIFO call order through one
+ * Promise queue. Every accepted mutation serializes a complete candidate store
+ * snapshot, writes a hidden sibling temporary file, atomically renames it over
+ * `dataPath`, and commits the in-memory snapshot only after publication
+ * succeeds.
+ */
 class Store {
-  final todos: Array<Todo> = [];
+  var todos: Array<Todo> = [];
   final dataPath: Null<String>;
   final console: Console;
+  final processId: Int;
+  var writeSequence: Int = 0;
+  var pending: Promise<Void> = Promise.resolve();
 
   public function new(?dataPath: String) {
     this.dataPath = dataPath;
     // Use the warning-free global binding (see `todo.server.NodeGlobals`).
     this.console = NodeGlobals.console();
-    if (dataPath != null)
-      load();
+    this.processId = NodeGlobals.process().pid;
   }
 
   static function nowIso(): String
@@ -35,96 +49,190 @@ class Store {
     return null;
   }
 
-  public function create(title: String): Todo {
-    final now = nowIso();
-    final todo: Todo = {
-      id: TodoId.create(),
-      title: title,
-      completed: false,
-      createdAt: now,
-      updatedAt: now
-    };
-    todos.push(todo);
-    save();
-    return todo;
+  public function load(): Promise<Void> {
+    return enqueue(@:async function(): Promise<Void> {
+      final path = dataPath;
+      if (path == null)
+        return;
+      try {
+        final raw = await(FsPromises.readFile(path, "utf8"));
+        final parsed: PersistedStore = cast haxe.Json.parse(raw);
+        final arr = parsed.todos;
+        final loaded: Array<Todo> = [];
+        if (arr != null) {
+          for (t in arr)
+            loaded.push(t);
+        }
+        todos = loaded;
+      } catch (e) {
+        if (isNotFoundError(e)) {
+          todos = [];
+          return;
+        }
+        console.error("Failed to load data:", e);
+        throw e;
+      }
+    });
   }
 
-  public function updateTitle(id: TodoId, title: String): Null<Todo> {
-    // Store is emitted as an importable class. Preserve the domain invariant
-    // even when a target-language consumer calls it without the HTTP decoder.
-    if (StringTools.trim(title).length == 0)
-      return null;
-    final todo = get(id);
-    if (todo == null)
-      return null;
-    todo.title = title;
-    todo.updatedAt = nowIso();
-    save();
-    return todo;
+  public function create(title: String): Promise<Todo> {
+    return enqueue(@:async function(): Promise<Todo> {
+      final now = nowIso();
+      final todo: Todo = {
+        id: TodoId.create(),
+        title: title,
+        completed: false,
+        createdAt: now,
+        updatedAt: now
+      };
+      final nextTodos = todos.copy();
+      nextTodos.push(todo);
+      await(publish(nextTodos));
+      todos = nextTodos;
+      return todo;
+    });
   }
 
-  public function updateCompleted(id: TodoId, completed: Bool): Null<Todo> {
-    final todo = get(id);
-    if (todo == null)
-      return null;
-    todo.completed = completed;
-    todo.updatedAt = nowIso();
-    save();
-    return todo;
+  public function updateTitle(id: TodoId, title: String): Promise<Null<Todo>> {
+    return enqueue(@:async function(): Promise<Null<Todo>> {
+      // Store is emitted as an importable class. Preserve the domain invariant
+      // even when a target-language consumer calls it without the HTTP decoder.
+      if (StringTools.trim(title).length == 0)
+        return null;
+      final index = findIndex(id);
+      if (index < 0)
+        return null;
+      final existing = todos[index];
+      final updated: Todo = {
+        id: existing.id,
+        title: title,
+        completed: existing.completed,
+        createdAt: existing.createdAt,
+        updatedAt: nowIso()
+      };
+      final nextTodos = todos.copy();
+      nextTodos[index] = updated;
+      await(publish(nextTodos));
+      todos = nextTodos;
+      return updated;
+    });
+  }
+
+  public function updateCompleted(id: TodoId,
+      completed: Bool): Promise<Null<Todo>> {
+    return enqueue(@:async function(): Promise<Null<Todo>> {
+      final index = findIndex(id);
+      if (index < 0)
+        return null;
+      final existing = todos[index];
+      final updated: Todo = {
+        id: existing.id,
+        title: existing.title,
+        completed: completed,
+        createdAt: existing.createdAt,
+        updatedAt: nowIso()
+      };
+      final nextTodos = todos.copy();
+      nextTodos[index] = updated;
+      await(publish(nextTodos));
+      todos = nextTodos;
+      return updated;
+    });
   }
 
   public function updateBoth(id: TodoId, title: String,
-      completed: Bool): Null<Todo> {
-    if (StringTools.trim(title).length == 0)
-      return null;
-    final todo = get(id);
-    if (todo == null)
-      return null;
-    todo.title = title;
-    todo.completed = completed;
-    todo.updatedAt = nowIso();
-    save();
-    return todo;
+      completed: Bool): Promise<Null<Todo>> {
+    return enqueue(@:async function(): Promise<Null<Todo>> {
+      if (StringTools.trim(title).length == 0)
+        return null;
+      final index = findIndex(id);
+      if (index < 0)
+        return null;
+      final existing = todos[index];
+      final updated: Todo = {
+        id: existing.id,
+        title: title,
+        completed: completed,
+        createdAt: existing.createdAt,
+        updatedAt: nowIso()
+      };
+      final nextTodos = todos.copy();
+      nextTodos[index] = updated;
+      await(publish(nextTodos));
+      todos = nextTodos;
+      return updated;
+    });
   }
 
-  public function remove(id: TodoId): Bool {
+  public function remove(id: TodoId): Promise<Bool> {
+    return enqueue(@:async function(): Promise<Bool> {
+      final index = findIndex(id);
+      if (index < 0)
+        return false;
+      final nextTodos = todos.copy();
+      nextTodos.splice(index, 1);
+      await(publish(nextTodos));
+      todos = nextTodos;
+      return true;
+    });
+  }
+
+  function findIndex(id: TodoId): Int {
     for (i in 0...todos.length) {
-      if (todos[i].id == id) {
-        todos.splice(i, 1);
-        save();
-        return true;
-      }
+      if (todos[i].id == id)
+        return i;
     }
-    return false;
+    return -1;
   }
 
-  function load(): Void {
-    if (dataPath == null)
-      return;
-    try {
-      if (!Fs.existsSync(dataPath))
-        return;
-      final raw = Fs.readFileSync(dataPath, "utf8");
-      final parsed: PersistedStore = cast haxe.Json.parse(raw);
-      final arr = parsed.todos;
-      if (arr == null)
-        return;
-      for (t in arr)
-        todos.push(t);
-    } catch (e) {
-      console.error("Failed to load data:", e);
-    }
+  function enqueue<T>(operation: () -> Promise<T>): Promise<T> {
+    final previous = pending;
+    final result = runAfter(previous, operation);
+    pending = settle(result);
+    return result;
   }
 
-  function save(): Void {
-    if (dataPath == null)
-      return;
+  @:async
+  static function runAfter<T>(previous: Promise<Void>,
+      operation: () -> Promise<T>): Promise<T> {
+    await(previous);
+    return await(operation());
+  }
+
+  @:async
+  static function settle<T>(promise: Promise<T>): Promise<Void> {
     try {
-      final payload = {todos: todos};
-      Fs.writeFileSync(dataPath, haxe.Json.stringify(payload, null, "  "),
-        "utf8");
+      await(promise);
+    } catch (_) {}
+  }
+
+  @:async
+  function publish(nextTodos: Array<Todo>): Promise<Void> {
+    final path = dataPath;
+    if (path == null)
+      return;
+    final dir = Path.dirname(path);
+    final base = Path.basename(path);
+    writeSequence++;
+    final tempPath = Path.join(dir, '.$base.$processId.$writeSequence.tmp');
+    final payload: PersistedStore = {todos: nextTodos};
+    final serialized = haxe.Json.stringify(payload, null, "  ");
+    await(FsPromises.mkdir(dir, {recursive: true}));
+    try {
+      await(FsPromises.writeFile(tempPath, serialized, "utf8"));
+      await(FsPromises.rename(tempPath, path));
     } catch (e) {
+      try {
+        await(FsPromises.unlink(tempPath));
+      } catch (_) {}
       console.error("Failed to save data:", e);
+      throw e;
     }
+  }
+
+  static function isNotFoundError(error: haxe.Exception): Bool {
+    return
+      js.Syntax.code("(() => { const native = {0}; return typeof native === \"object\" && native !== null && \"code\" in native && native.code === \"ENOENT\"; })()",
+      error.native);
   }
 }

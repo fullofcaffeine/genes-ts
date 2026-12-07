@@ -385,6 +385,7 @@ class CompilerInternal {
           case ['returnValue', [expected, carried]]
             if (isInertNativeAsyncReturnWitness(expected)):
             carried;
+          case ['awaitValue', [carried]]: carried;
           default: null;
         }
         value == null ? null : {value: value};
@@ -427,13 +428,52 @@ class CompilerInternal {
     return nativeAsyncMarkerCall(expression, 'returnValue');
   }
 
-  /** Whether an expression calls either exact native-async marker member. */
+  /** Returns one exact direct native-async await carrier call, or null. */
+  public static function directNativeAsyncAwaitValueCall(expression: TypedExpr): Null<NativeAsyncMarkerCall> {
+    if (expression == null)
+      return null;
+    return switch expression.expr {
+      case TCall({
+        expr: TField(_, FStatic(_.get() => owner, _.get() => field))
+      },
+        [carried])
+        if (owner.module == NATIVE_ASYNC_MARKER_MODULE
+          && field.name == 'awaitValue'):
+        {value: carried};
+      default:
+        null;
+    }
+  }
+
+  /** Returns one native-async await carrier (unwrapping inert wrappers), or null. */
+  public static function nativeAsyncAwaitValueCall(expression: TypedExpr): Null<NativeAsyncMarkerCall> {
+    return nativeAsyncMarkerCall(expression, 'awaitValue');
+  }
+
+  /** Whether an expression calls an exact native-async marker member. */
   public static function isNativeAsyncMarkerCall(expression: TypedExpr): Bool {
+    if (expression == null)
+      return false;
+    if (directNativeAsyncAwaitValueCall(expression) != null)
+      return true;
+    return switch expression.expr {
+      case TMeta(_, inner) | TParenthesis(inner) | TCast(inner, null):
+        isWrappedNativeAsyncNonAwaitMarkerCall(inner);
+      case TCall({
+        expr: TField(_, FStatic(_.get() => owner, _.get() => field))
+      }, _): owner.module == NATIVE_ASYNC_MARKER_MODULE && (field.name == 'functionValue'
+        || field.name == 'returnValue' || field.name == 'awaitValue');
+      default:
+        false;
+    }
+  }
+
+  static function isWrappedNativeAsyncNonAwaitMarkerCall(expression: TypedExpr): Bool {
     if (expression == null)
       return false;
     return switch expression.expr {
       case TMeta(_, inner) | TParenthesis(inner) | TCast(inner, null):
-        isNativeAsyncMarkerCall(inner);
+        isWrappedNativeAsyncNonAwaitMarkerCall(inner);
       case TCall({
         expr: TField(_, FStatic(_.get() => owner, _.get() => field))
       }, _): owner.module == NATIVE_ASYNC_MARKER_MODULE && (field.name == 'functionValue'

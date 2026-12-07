@@ -9,6 +9,7 @@ using haxe.macro.TypedExprTools;
 enum NativeAsyncProjection {
   AnonymousFunction(value: TypedExpr);
   ReturnPayload(value: TypedExpr);
+  AwaitValue(value: TypedExpr);
 }
 
 /**
@@ -140,6 +141,17 @@ private class NativeAsyncPlanBuilder {
           CompilerDiagnostic.fail('GENES-NATIVE-ASYNC-PLAN-001: functionValue must carry one exact anonymous function',
             expression.pos);
       }
+    }
+
+    final awaitMarker = CompilerInternal.directNativeAsyncAwaitValueCall(expression);
+    if (awaitMarker != null) {
+      if (!inNativeAsyncFunction())
+        CompilerDiagnostic.fail('GENES-NATIVE-ASYNC-PLAN-002: awaitValue must appear inside its owning native async function',
+          expression.pos);
+      projections.set(expression, AwaitValue(awaitMarker.value));
+      carrierCount++;
+      visit(awaitMarker.value);
+      return;
     }
 
     switch expression.expr {

@@ -20,7 +20,7 @@ export class AsyncFoo extends Register.inherits() {
 		return v * 2;
 	}
 	async metadataAwaitLocalScope(x: number): globalThis.Promise<number> {
-		let pending: globalThis.Promise<number> = globalThis.Promise.resolve(x);
+		const pending: globalThis.Promise<number> = globalThis.Promise.resolve(x);
 		const v: number = await pending;
 		return v + 3;
 	}

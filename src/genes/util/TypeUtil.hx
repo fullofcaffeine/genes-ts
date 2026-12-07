@@ -160,6 +160,8 @@ class TypeUtil {
    * avoids maintaining an incomplete JavaScript/TypeScript precedence parser.
    */
   public static function rawSyntaxReceiverNeedsParens(e: TypedExpr): Bool {
+    if (CompilerInternal.nativeAsyncAwaitValueCall(e) != null)
+      return true;
     final template = rawSyntaxCodeTemplate(e);
     return template != null && StringTools.trim(template) != "{0}";
   }

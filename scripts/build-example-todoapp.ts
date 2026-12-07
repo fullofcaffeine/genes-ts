@@ -99,13 +99,24 @@ function assertClosedStoreUpdateSurface(): void {
     path.join(exampleRoot, "server", "src-gen", "todo", "server", "Store.ts"),
     "utf8"
   );
+  const main = readFileSync(
+    path.join(exampleRoot, "server", "src-gen", "todo", "server", "Main.ts"),
+    "utf8"
+  );
   assert.doesNotMatch(store, /\bupdateFields\s*\(/);
-  assert.match(store, /\bupdateTitle\(id: string, title: string\)/);
-  assert.match(store, /\bupdateCompleted\(id: string, completed: boolean\)/);
+  assert.match(store, /\bload\(\): globalThis\.Promise<void>/);
+  assert.match(store, /\bcreate\(title: string\): globalThis\.Promise<Todo>/);
+  assert.match(store, /\bupdateTitle\(id: string, title: string\): globalThis\.Promise<Todo \| null>/);
+  assert.match(store, /\bupdateCompleted\(id: string, completed: boolean\): globalThis\.Promise<Todo \| null>/);
   assert.match(
     store,
-    /\bupdateBoth\(id: string, title: string, completed: boolean\)/
+    /\bupdateBoth\(id: string, title: string, completed: boolean\): globalThis\.Promise<Todo \| null>/
   );
+  assert.match(store, /\bremove\(id: string\): globalThis\.Promise<boolean>/);
+  assert.match(store, /from "fs\/promises"/);
+  assert.match(store, /\bwriteFile\s*\(/);
+  assert.match(store, /\brename\s*\(/);
+  assert.doesNotMatch(`${store}\n${main}`, /\b(?:readFileSync|writeFileSync|existsSync|renameSync|unlinkSync)\b/);
 }
 
 /**

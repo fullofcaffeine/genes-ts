@@ -190,18 +190,21 @@ class Async {
     final expected = expectedAwaitedType();
     final resolved = typeAwaitedExpression(expr, expected);
     final awaitedType = unwrapPromiseType(resolved.typed.t);
-    // `js.Syntax.code()` returns `Dynamic`, which cannot be checked to `Void`.
-    // For `Promise<Void>`, avoid adding a `Void` check-type and rely on the
-    // expression being used for side effects only.
+    final awaitedExpr = if (Context.defined(genes.CompilerInternal.GENERATOR_ACTIVE_DEFINE))
+      macro genes.internal.NativeAsyncMarker.awaitValue(${resolved.expr}) else
+      macro js.Syntax.code('await {0}', ${resolved.expr});
+    awaitedExpr.pos = expr.pos;
+    // `awaitValue` / `js.Syntax.code` returns `Dynamic`, which cannot be
+    // checked to `Void`. For `Promise<Void>`, avoid adding a `Void` check-type
+    // and rely on the expression being used for side effects only.
     if (isVoidType(awaitedType))
-      return macro @:pos(expr.pos) js.Syntax.code('await {0}',
-        ${resolved.expr});
+      return awaitedExpr;
     final ct = toAccessibleComplexType(awaitedType, expr.pos);
     if (ct == null)
-      return macro @:pos(expr.pos) (js.Syntax.code('await {0}',
-        ${resolved.expr}) : Dynamic);
-    final awaitedExpr = macro js.Syntax.code('await {0}', ${resolved.expr});
-    awaitedExpr.pos = expr.pos;
+      return {
+        expr: ECheckType(awaitedExpr, macro : Dynamic),
+        pos: expr.pos
+      };
     return {
       expr: ECheckType(awaitedExpr, ct),
       pos: expr.pos

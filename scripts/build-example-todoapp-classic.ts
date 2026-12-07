@@ -203,14 +203,30 @@ doesNotMatch(classicWeb, /@:ts\.|satisfies\s/);
 match(classicReactTypes, /^import type \{JSX\} from "react"\n/);
 match(classicComponentDeclaration, /^import type \{JSX\} from "react"\n/);
 doesNotMatch(classicDomainDeclaration, /^import type \{JSX\} from "react"\n/m);
+const classicStore = readFileSync(
+  path.join(exampleRoot, "server/classic-src-gen/todo/server/Store.js"),
+  "utf8"
+);
+const classicStoreDeclaration = readFileSync(
+  path.join(exampleRoot, "server/classic-src-gen/todo/server/Store.d.ts"),
+  "utf8"
+);
 match(classicServer, /import Express from "express"/);
 match(classicServer, /TODOAPP_WEB_DIST/);
-ok(
-  readFileSync(
-    path.join(exampleRoot, "server/classic-src-gen/todo/server/Store.d.ts"),
-    "utf8"
-  ).includes("get(id: string): Todo | null")
+match(classicStore, /from "fs\/promises"/);
+match(classicStore, /\bwriteFile\s*\(/);
+match(classicStore, /\brename\s*\(/);
+doesNotMatch(
+  `${classicStore}\n${classicServer}`,
+  /\b(?:readFileSync|writeFileSync|existsSync|renameSync|unlinkSync)\b/
 );
+ok(classicStoreDeclaration.includes("get(id: string): Todo | null"));
+ok(classicStoreDeclaration.includes("load(): globalThis.Promise<void>"));
+ok(classicStoreDeclaration.includes("create(title: string): globalThis.Promise<Todo>"));
+ok(classicStoreDeclaration.includes("updateTitle(id: string, title: string): globalThis.Promise<Todo | null>"));
+ok(classicStoreDeclaration.includes("updateCompleted(id: string, completed: boolean): globalThis.Promise<Todo | null>"));
+ok(classicStoreDeclaration.includes("updateBoth(id: string, title: string, completed: boolean): globalThis.Promise<Todo | null>"));
+ok(classicStoreDeclaration.includes("remove(id: string): globalThis.Promise<boolean>"));
 
 run("npx", [
   "-y",

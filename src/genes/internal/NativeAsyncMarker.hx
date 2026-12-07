@@ -25,14 +25,25 @@ extern class NativeAsyncMarker {
    * Lets Haxe type one native-async source return as `Promise<T>`.
    *
    * `expected` fixes `T` from the authored function result before Haxe checks
-   * the payload. JavaScript adopts an already promised return value instead of
-   * wrapping it in a second Promise, while an ordinary scalar must still be
-   * assignable to the same `T`.
+   * the payload, and stays `Null<...>` because the macro supplies an erased
+   * typed `null` witness even under Haxe null safety. Checking `value: T`
+   * ahead of `Promise<T>`/`Thenable<T>` ensures `return null` inside
+   * `Promise<Null<X>>` binds to nullable `T` while still failing null safety
+   * inside non-nullable `Promise<X>`.
    */
-  @:overload(function<T>(expected: js.lib.Promise<T>,
+  @:overload(function<T>(expected: Null<js.lib.Promise<T>>,
+    value: js.lib.Promise<T>): js.lib.Promise<T> {})
+  @:overload(function<T>(expected: Null<js.lib.Promise<T>>,
     value: js.lib.Promise.Thenable<T>): js.lib.Promise<T> {})
-  @:overload(function<T>(expected: js.lib.Promise<T>,
-    value: T): js.lib.Promise<T> {})
-  public static function returnValue<T>(expected: js.lib.Promise<T>,
-    value: js.lib.Promise<T>): js.lib.Promise<T>;
+  public static function returnValue<T>(expected: Null<js.lib.Promise<T>>,
+    value: T): js.lib.Promise<T>;
+
+  /**
+   * Carries one awaited operand until Genes emits native `await`.
+   *
+   * Typing the operand through a generic `T` instead of `js.Syntax.code`'s
+   * `Rest<Dynamic>` lets Haxe null safety check the operand expression while
+   * still allowing `Promise<Null<X>>` values.
+   */
+  public static function awaitValue<T>(value: T): Dynamic;
 }

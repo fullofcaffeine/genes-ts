@@ -18,9 +18,11 @@ package todo.extern;
  * - `@:ts.type("import('express').X")` pins the generated TS types to Express'
  *   real typing definitions (no “fake” Haxe-side re-declarations).
  */
+import genes.js.Async.await;
+import genes.ts.Unknown;
 import haxe.Constraints.Function;
 import haxe.DynamicAccess;
-import genes.ts.Unknown;
+import js.lib.Promise;
 
 @:jsRequire("express")
 extern class Express {
@@ -36,7 +38,14 @@ typedef ExpressJsonOptions = {
   final strict: Bool;
 };
 
+typedef ExpressNext = Unknown->Void;
 typedef ExpressHandler = (req: ExpressRequest, res: ExpressResponse) -> Void;
+
+typedef ExpressRouteHandler = (req: ExpressRequest, res: ExpressResponse,
+  next: ExpressNext) -> Void;
+
+typedef ExpressAsyncHandler = (req: ExpressRequest,
+  res: ExpressResponse) -> Promise<Void>;
 
 /**
  * Express' four-argument error-handler shape.
@@ -46,7 +55,32 @@ typedef ExpressHandler = (req: ExpressRequest, res: ExpressResponse) -> Void;
  * specific middleware failure, and `next` preserves errors it does not own.
  */
 typedef ExpressErrorHandler = (error: Unknown, req: ExpressRequest,
-  res: ExpressResponse, next: Unknown->Void) -> Void;
+  res: ExpressResponse, next: ExpressNext) -> Void;
+
+/**
+ * Adapts async Haxe route handlers to Express 4's callback error boundary.
+ *
+ * Express 4 ignores Promises returned from route callbacks; awaiting inside
+ * this boundary forwards rejected Promises to `next` without leaking `unknown`
+ * into ordinary application modules.
+ */
+class ExpressAsync {
+  public static function route(handler: ExpressAsyncHandler): ExpressRouteHandler {
+    return (req: ExpressRequest, res: ExpressResponse, next: ExpressNext) -> {
+      runRoute(handler, req, res, next);
+    };
+  }
+
+  @:async
+  static function runRoute(handler: ExpressAsyncHandler, req: ExpressRequest,
+      res: ExpressResponse, next: ExpressNext): Promise<Void> {
+    try {
+      await(handler(req, res));
+    } catch (error) {
+      next(error.native);
+    }
+  }
+}
 
 /**
  * Express application interface.
@@ -60,9 +94,9 @@ typedef ExpressApp = {
   function use(middleware: Function): Void;
   @:native("use") function useError(handler: ExpressErrorHandler): Void;
   function get(path: String, handler: ExpressHandler): Void;
-  function post(path: String, handler: ExpressHandler): Void;
-  function patch(path: String, handler: ExpressHandler): Void;
-  function delete(path: String, handler: ExpressHandler): Void;
+  function post(path: String, handler: ExpressRouteHandler): Void;
+  function patch(path: String, handler: ExpressRouteHandler): Void;
+  function delete(path: String, handler: ExpressRouteHandler): Void;
   function listen(port: Int, cb: Void->Void): Void;
 };
 

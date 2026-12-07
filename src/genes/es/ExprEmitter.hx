@@ -637,6 +637,21 @@ class ExprEmitter extends Emitter {
   }
 
   /**
+   * Emits one planned native-async `await` expression with the same grouping
+   * rules previously applied through `js.Syntax.code('await {0}', value)`.
+   */
+  function emitNativeAwait(e: TypedExpr, value: TypedExpr): Void {
+    emitExpressionPos(e);
+    write('await ');
+    final group = rawCodeValueNeedsParens(value);
+    if (group)
+      write('(');
+    emitRawSyntaxTemplateValue(value);
+    if (group)
+      write(')');
+  }
+
+  /**
    * Reports whether Haxe prints a raw-code placeholder value inside parentheses.
    *
    * Haxe looks through casts and metadata, then groups a conditional, a
@@ -844,6 +859,14 @@ class ExprEmitter extends Emitter {
     if (dynamicBinding != null) {
       emitExpr(dynamicBinding.value);
       return;
+    }
+    if (nativeAsyncPlan != null) {
+      switch nativeAsyncPlan.projection(e) {
+        case AwaitValue(value):
+          emitNativeAwait(e, value);
+          return;
+        case AnonymousFunction(_) | ReturnPayload(_) | null:
+      }
     }
     emitExpressionPos(e);
     switch e.expr {
@@ -1815,6 +1838,9 @@ class ExprEmitter extends Emitter {
           return;
         case ReturnPayload(value):
           emitValue(value);
+          return;
+        case AwaitValue(value):
+          emitNativeAwait(e, value);
           return;
         case null:
       }

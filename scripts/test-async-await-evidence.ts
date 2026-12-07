@@ -438,6 +438,7 @@ type InvalidCase = {
   readonly diagnostic: string;
   readonly standardDiagnostic?: string;
   readonly genesOnly?: boolean;
+  readonly extraArgs?: ReadonlyArray<string>;
 };
 
 const invalidCases: ReadonlyArray<InvalidCase> = [
@@ -500,6 +501,23 @@ const invalidCases: ReadonlyArray<InvalidCase> = [
     main: "asyncawaitinvalid.EffectfulReturnWitness",
     diagnostic: "GENES-NATIVE-ASYNC-PLAN-002",
     genesOnly: true
+  },
+  {
+    main: "asyncawaitinvalid.DetachedAwaitMarker",
+    diagnostic: "GENES-NATIVE-ASYNC-PLAN-002",
+    genesOnly: true
+  },
+  {
+    main: "asyncawaitinvalid.NullSafetyNonNullReturn",
+    diagnostic: "Null safety: Cannot pass nullable value",
+    genesOnly: true,
+    extraArgs: ["--macro", "haxe.macro.Compiler.nullSafety(\"asyncawaitinvalid\", Loose, true)"]
+  },
+  {
+    main: "asyncawaitinvalid.NullSafetyAwaitArg",
+    diagnostic: "Null safety: Cannot pass nullable value",
+    genesOnly: true,
+    extraArgs: ["--macro", "haxe.macro.Compiler.nullSafety(\"asyncawaitinvalid\", Loose, true)"]
   }
 ];
 
@@ -528,6 +546,7 @@ for (const profile of invalidProfiles) {
       "-main", invalidCase.main,
       "-js", path.relative(repoRoot, output),
       "-D", "js-es=6",
+      ...(invalidCase.extraArgs ?? []),
       ...profile.defines
     ], { cwd: repoRoot, encoding: "utf8" });
     strictEqual(result.status, 1,
@@ -543,4 +562,26 @@ for (const profile of invalidProfiles) {
   }
 }
 
-console.log("async-await-evidence:ok (classic declarations + TS/TSX 5/6/7 + cold/warm rollback + stock anonymous + diagnostics)");
+for (const profile of [
+  { id: "classic", extension: "js", defines: [] as string[] },
+  { id: "ts", extension: "ts", defines: ["-D", "genes.ts"] }
+]) {
+  const output = path.join(fixtureRoot, "out/null-safety", profile.id, `index.${profile.extension}`);
+  mkdirSync(path.dirname(output), { recursive: true });
+  run("haxe", [
+    "-lib", "genes-ts",
+    "-cp", "tests/async-await-evidence/src",
+    "-main", "asyncawaitevidence.NullSafetyPositive",
+    "--macro", "haxe.macro.Compiler.nullSafety(\"asyncawaitevidence\", Loose, true)",
+    "-js", path.relative(repoRoot, output),
+    "-D", "js-es=6",
+    "-dce", "full",
+    ...profile.defines
+  ]);
+  if (profile.id === "classic") {
+    const out = capture("node", [path.relative(repoRoot, output)]).trim();
+    strictEqual(out, "none:ok", "NullSafetyPositive classic output mismatch");
+  }
+}
+
+console.log("async-await-evidence:ok (classic declarations + TS/TSX 5/6/7 + cold/warm rollback + stock anonymous + null-safety + diagnostics)");
