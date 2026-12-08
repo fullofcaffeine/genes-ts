@@ -101,6 +101,12 @@ class TodoListPage {
     final errorState = useState("");
     final error = errorState.value;
 
+    final loadFailedState = useState(false);
+    final loadFailed = loadFailedState.value;
+
+    final errorCanRetryState = useState(false);
+    final errorCanRetry = errorCanRetryState.value;
+
     useEffect(function(): Void->Void {
       var cancelled = false;
       loadingState.set(true);
@@ -108,12 +114,16 @@ class TodoListPage {
         if (cancelled)
           return;
         todosState.set(next);
+        loadFailedState.set(false);
         errorState.set("");
+        errorCanRetryState.set(false);
         loadingState.set(false);
       }).catchError(_ -> {
         if (cancelled)
           return;
+        loadFailedState.set(true);
         errorState.set("Failed to load todos");
+        errorCanRetryState.set(true);
         loadingState.set(false);
       });
       return function(): Void {
@@ -142,16 +152,19 @@ class TodoListPage {
 
     final handleRetry = useCallback(() -> {
       errorState.set("");
+      errorCanRetryState.set(false);
       reloadTokenState.update(previous -> previous + 1);
     }, deps());
 
     final handleDismissError = useCallback(() -> {
       errorState.set("");
+      errorCanRetryState.set(false);
     }, deps());
 
     final handleToggle = useCallback(function(todo: Todo): Void {
       busyIdState.set(todo.id);
       errorState.set("");
+      errorCanRetryState.set(false);
       Client.updateTodoCompleted(todo.id, !todo.completed).then(updated -> {
         todosState.update(current -> [
           for (item in current)
@@ -161,6 +174,7 @@ class TodoListPage {
         busyIdState.set("");
       }).catchError(_ -> {
         errorState.set("Failed to update todo");
+        errorCanRetryState.set(false);
         busyIdState.set("");
       });
     }, deps(workspace));
@@ -168,6 +182,7 @@ class TodoListPage {
     final handleDelete = useCallback(function(id: TodoId): Void {
       busyIdState.set(id);
       errorState.set("");
+      errorCanRetryState.set(false);
       Client.deleteTodo(id).then(_ -> {
         todosState.update(current ->
           [for (item in current) if (item.id != id) item]);
@@ -175,6 +190,7 @@ class TodoListPage {
         busyIdState.set("");
       }).catchError(_ -> {
         errorState.set("Failed to delete todo");
+        errorCanRetryState.set(false);
         busyIdState.set("");
       });
     }, deps(workspace));
@@ -237,12 +253,14 @@ class TodoListPage {
       final trimmed = StringTools.trim(title);
       if (trimmed.length == 0) {
         errorState.set("Title is required");
+        errorCanRetryState.set(false);
         final input = titleInputRef.current;
         if (input != null)
           input.focus();
         return;
       }
       errorState.set("");
+      errorCanRetryState.set(false);
       submittingState.set(true);
       Client.createTodo(trimmed).then(todo -> {
         todosState.update(current -> current.concat([todo]));
@@ -254,6 +272,7 @@ class TodoListPage {
           input.focus();
       }).catchError(_ -> {
         errorState.set("Failed to create todo");
+        errorCanRetryState.set(false);
         submittingState.set(false);
       });
     }
@@ -267,12 +286,16 @@ class TodoListPage {
 
     // The Haxe formatter does not yet understand self-closing component HXX reliably.
     // @formatter:off
-    final errorView: ReactChild = error != "" ? <StatusBanner
+    final errorView: ReactChild = error != "" ? (errorCanRetry ? <StatusBanner
       message={error}
       tone={BannerTone.Error}
       onRetry={handleRetry}
       onDismiss={handleDismissError}
-    /> : null;
+    /> : <StatusBanner
+      message={error}
+      tone={BannerTone.Error}
+      onDismiss={handleDismissError}
+    />) : null;
 
     final noticeView: ReactChild = switch workspace.notice {
       case null: null;
@@ -295,6 +318,23 @@ class TodoListPage {
         <p className="ledger-state-copy">
           Reading persisted tasks from the local Express store.
         </p>
+      </div>;
+    } else if (loadFailed && todos.length == 0) {
+      <div className="ledger-state-panel" role="alert">
+        <p className="ledger-state-title">Unable to load ledger</p>
+        <p className="ledger-state-copy">
+          The local Express API did not return your tasks. Retry once the server
+          is reachable.
+        </p>
+        <div className="ledger-state-actions">
+          <button
+            type="button"
+            className="secondary-btn"
+            onClick={handleRetry}
+          >
+            Reload ledger
+          </button>
+        </div>
       </div>;
     } else if (visibleTodos.length == 0 && !hasActiveFilters) {
       <div className="ledger-state-panel">

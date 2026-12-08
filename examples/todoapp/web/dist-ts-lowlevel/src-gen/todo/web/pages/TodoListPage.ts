@@ -56,6 +56,10 @@ function Component(): JSX.Element {
 	const filter: TodoFilter = filterState[0];
 	const errorState: UseStateResult<string> = useState<string>("");
 	const error: string = errorState[0];
+	const loadFailedState: UseStateResult<boolean> = useState<boolean>(false);
+	const loadFailed: boolean = loadFailedState[0];
+	const errorCanRetryState: UseStateResult<boolean> = useState<boolean>(false);
+	const errorCanRetry: boolean = errorCanRetryState[0];
 	useEffect(function () {
 		let cancelled: boolean = false;
 		loadingState[1](true);
@@ -64,13 +68,17 @@ function Component(): JSX.Element {
 				return;
 			};
 			todosState[1](next);
+			loadFailedState[1](false);
 			errorState[1]("");
+			errorCanRetryState[1](false);
 			loadingState[1](false);
 		})["catch"](function (_) {
 			if (cancelled) {
 				return;
 			};
+			loadFailedState[1](true);
 			errorState[1]("Failed to load todos");
+			errorCanRetryState[1](true);
 			loadingState[1](false);
 		});
 		return function () {
@@ -99,16 +107,19 @@ function Component(): JSX.Element {
 	}, [titleInputRef]);
 	const handleRetry: (() => void) = useCallback(function () {
 		errorState[1]("");
+		errorCanRetryState[1](false);
 		reloadTokenState[1](function (previous: number) {
 			return previous + 1;
 		});
 	}, []);
 	const handleDismissError: (() => void) = useCallback(function () {
 		errorState[1]("");
+		errorCanRetryState[1](false);
 	}, []);
 	const handleToggle: ((arg0: Todo) => void) = useCallback(function (todo: Todo) {
 		busyIdState[1](todo.id);
 		errorState[1]("");
+		errorCanRetryState[1](false);
 		Client.updateTodoCompleted(todo.id, !todo.completed).then(function (updated: Todo) {
 			todosState[1](function (current: Todo[]) {
 				const _g: Todo[] = [];
@@ -124,12 +135,14 @@ function Component(): JSX.Element {
 			busyIdState[1]("");
 		})["catch"](function (_) {
 			errorState[1]("Failed to update todo");
+			errorCanRetryState[1](false);
 			busyIdState[1]("");
 		});
 	}, [workspace]);
 	const handleDelete: ((arg0: string) => void) = useCallback(function (id: string) {
 		busyIdState[1](id);
 		errorState[1]("");
+		errorCanRetryState[1](false);
 		Client.deleteTodo(id).then(function (_: boolean) {
 			todosState[1](function (current: Todo[]) {
 				const _g_1: Todo[] = [];
@@ -147,6 +160,7 @@ function Component(): JSX.Element {
 			busyIdState[1]("");
 		})["catch"](function (_) {
 			errorState[1]("Failed to delete todo");
+			errorCanRetryState[1](false);
 			busyIdState[1]("");
 		});
 	}, [workspace]);
@@ -206,6 +220,7 @@ function Component(): JSX.Element {
 		const trimmed: string = StringTools.trim(title);
 		if (trimmed.length == 0) {
 			errorState[1]("Title is required");
+			errorCanRetryState[1](false);
 			const input: HTMLInputElement | null = titleInputRef.current;
 			if (input != null) {
 				input.focus();
@@ -213,6 +228,7 @@ function Component(): JSX.Element {
 			return;
 		};
 		errorState[1]("");
+		errorCanRetryState[1](false);
 		submittingState[1](true);
 		Client.createTodo(trimmed).then(function (todo: Todo) {
 			todosState[1](function (current: Todo[]) {
@@ -227,6 +243,7 @@ function Component(): JSX.Element {
 			};
 		})["catch"](function (_) {
 			errorState[1]("Failed to create todo");
+			errorCanRetryState[1](false);
 			submittingState[1](false);
 		});
 	};
@@ -236,7 +253,7 @@ function Component(): JSX.Element {
 		name: string,
 		placeholder: string
 	} = {"id": "new-todo-input", "name": "title", "autoComplete": "off", "placeholder": "New todo"};
-	const errorView: ReactChild = (error != "") ? React__genes_jsx.createElement(StatusBanner, ({message: error, tone: "error", onRetry: handleRetry, onDismiss: handleDismissError} satisfies (React__genes_jsx.ComponentPropsWithRef<typeof StatusBanner> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined }))) : Register.unsafeCast<ReactChild>(null);
+	const errorView: ReactChild = (error != "") ? (errorCanRetry) ? React__genes_jsx.createElement(StatusBanner, ({message: error, tone: "error", onRetry: handleRetry, onDismiss: handleDismissError} satisfies (React__genes_jsx.ComponentPropsWithRef<typeof StatusBanner> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined }))) : React__genes_jsx.createElement(StatusBanner, ({message: error, tone: "error", onDismiss: handleDismissError} satisfies (React__genes_jsx.ComponentPropsWithRef<typeof StatusBanner> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined }))) : Register.unsafeCast<ReactChild>(null);
 	let noticeView: ReactChild;
 	const _g_4: string | null = workspace.notice;
 	if (_g_4 == null) {
@@ -256,19 +273,25 @@ function Component(): JSX.Element {
 		const listBody1: JSX.Element = React__genes_jsx.createElement("p", ({className: "ledger-state-title"} satisfies (React__genes_jsx.ComponentPropsWithRef<"p"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), "Loading ledger...");
 		const listBody2: JSX.Element = React__genes_jsx.createElement("p", ({className: "ledger-state-copy"} satisfies (React__genes_jsx.ComponentPropsWithRef<"p"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), " Reading persisted tasks from the local Express store. ");
 		listBody = React__genes_jsx.createElement("div", ({className: "ledger-state-panel", "aria-busy": true, role: "status"} satisfies (React__genes_jsx.ComponentPropsWithRef<"div"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), listBody1, listBody2);
+	} else if (loadFailed && todos.length == 0) {
+		const listBody1_1: JSX.Element = React__genes_jsx.createElement("p", ({className: "ledger-state-title"} satisfies (React__genes_jsx.ComponentPropsWithRef<"p"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), "Unable to load ledger");
+		const listBody2_1: JSX.Element = React__genes_jsx.createElement("p", ({className: "ledger-state-copy"} satisfies (React__genes_jsx.ComponentPropsWithRef<"p"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), " The local Express API did not return your tasks. Retry once the server is reachable. ");
+		const listBody3: JSX.Element = React__genes_jsx.createElement("button", ({type: "button", className: "secondary-btn", onClick: handleRetry} satisfies (React__genes_jsx.ComponentPropsWithRef<"button"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), " Reload ledger ");
+		const listBody4: JSX.Element = React__genes_jsx.createElement("div", ({className: "ledger-state-actions"} satisfies (React__genes_jsx.ComponentPropsWithRef<"div"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), listBody3);
+		listBody = React__genes_jsx.createElement("div", ({className: "ledger-state-panel", role: "alert"} satisfies (React__genes_jsx.ComponentPropsWithRef<"div"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), listBody1_1, listBody2_1, listBody4);
 	} else if (visibleTodos.length == 0 && !hasActiveFilters) {
-		const listBody1_1: JSX.Element = React__genes_jsx.createElement("p", ({className: "ledger-state-title"} satisfies (React__genes_jsx.ComponentPropsWithRef<"p"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), "Your ledger is clear");
-		const listBody2_1: JSX.Element = React__genes_jsx.createElement("p", ({className: "ledger-state-copy"} satisfies (React__genes_jsx.ComponentPropsWithRef<"p"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), " Add your first task above or press / at any time to focus the entry line. ");
-		listBody = React__genes_jsx.createElement("div", ({className: "ledger-state-panel"} satisfies (React__genes_jsx.ComponentPropsWithRef<"div"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), listBody1_1, listBody2_1);
+		const listBody1_2: JSX.Element = React__genes_jsx.createElement("p", ({className: "ledger-state-title"} satisfies (React__genes_jsx.ComponentPropsWithRef<"p"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), "Your ledger is clear");
+		const listBody2_2: JSX.Element = React__genes_jsx.createElement("p", ({className: "ledger-state-copy"} satisfies (React__genes_jsx.ComponentPropsWithRef<"p"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), " Add your first task above or press / at any time to focus the entry line. ");
+		listBody = React__genes_jsx.createElement("div", ({className: "ledger-state-panel"} satisfies (React__genes_jsx.ComponentPropsWithRef<"div"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), listBody1_2, listBody2_2);
 	} else if (visibleTodos.length == 0) {
-		const listBody1_2: JSX.Element = React__genes_jsx.createElement("p", ({className: "ledger-state-title"} satisfies (React__genes_jsx.ComponentPropsWithRef<"p"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), "No matching tasks");
-		const listBody2_2: JSX.Element = React__genes_jsx.createElement("p", ({className: "ledger-state-copy"} satisfies (React__genes_jsx.ComponentPropsWithRef<"p"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), " Adjust the active filter or clear the search query to see every persisted entry. ");
-		const listBody3: JSX.Element = React__genes_jsx.createElement("button", ({type: "button", className: "secondary-btn", onClick: function () {
+		const listBody1_3: JSX.Element = React__genes_jsx.createElement("p", ({className: "ledger-state-title"} satisfies (React__genes_jsx.ComponentPropsWithRef<"p"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), "No matching tasks");
+		const listBody2_3: JSX.Element = React__genes_jsx.createElement("p", ({className: "ledger-state-copy"} satisfies (React__genes_jsx.ComponentPropsWithRef<"p"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), " Adjust the active filter or clear the search query to see every persisted entry. ");
+		const listBody3_1: JSX.Element = React__genes_jsx.createElement("button", ({type: "button", className: "secondary-btn", onClick: function () {
 			filterState[1](TodoFilter.All);
 			searchState[1]("");
 		}} satisfies (React__genes_jsx.ComponentPropsWithRef<"button"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), " Reset filters ");
-		const listBody4: JSX.Element = React__genes_jsx.createElement("div", ({className: "ledger-state-actions"} satisfies (React__genes_jsx.ComponentPropsWithRef<"div"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), listBody3);
-		listBody = React__genes_jsx.createElement("div", ({className: "ledger-state-panel"} satisfies (React__genes_jsx.ComponentPropsWithRef<"div"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), listBody1_2, listBody2_2, listBody4);
+		const listBody4_1: JSX.Element = React__genes_jsx.createElement("div", ({className: "ledger-state-actions"} satisfies (React__genes_jsx.ComponentPropsWithRef<"div"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), listBody3_1);
+		listBody = React__genes_jsx.createElement("div", ({className: "ledger-state-panel"} satisfies (React__genes_jsx.ComponentPropsWithRef<"div"> & React__genes_jsx.Attributes & { [K in `data-${string}`]?: string | number | boolean | null | undefined } & { [K in `aria-${string}`]?: string | number | boolean | null | undefined })), listBody1_3, listBody2_3, listBody4_1);
 	} else {
 		const _g_5: JSX.Element[] = [];
 		let _g1_3: number = 0;

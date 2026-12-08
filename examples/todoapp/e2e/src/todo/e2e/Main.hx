@@ -10,6 +10,7 @@ import todo.e2e.PlaywrightTypes.ConsoleMessage;
 import todo.e2e.PlaywrightTypes.Locator;
 import todo.e2e.PlaywrightTypes.Page;
 import todo.e2e.PlaywrightTypes.Request;
+import todo.e2e.PlaywrightTypes.Route;
 
 class Main {
   static function sleep(ms: Int): Promise<Void> {
@@ -311,12 +312,53 @@ class Main {
         await(page.goto(url + "/"));
         await(page.getByText("interop: ts-imports-haxe-ok").waitFor());
 
-        // Blank submit displays error banner and focuses composer via useRef.
+        // Blank submit displays error banner without a misleading Retry action and focuses composer via useRef.
         await(page.getByRole("button", {name: "Add"}).click());
         await(page.getByText("Title is required").waitFor());
+        await(waitForCount(page.getByRole("button", {name: "Retry"}), 0, 5000));
         await(waitForActiveElementId(page, "new-todo-input", 5000));
         await(page.getByRole("button", {name: "Dismiss"}).click());
         await(waitForCount(page.getByText("Title is required"), 0, 5000));
+
+        // Mutation errors omit Retry (reloading the list would not retry the failed write).
+        await(page.route("**/api/todos", (route: Route) -> {
+          return if (route.request().method() == "POST") {
+            route.fulfill({
+              status: 500,
+              contentType: "application/json",
+              body: '{"error":"write failed"}'
+            });
+          } else {
+            route.fallback();
+          };
+        }));
+        await(page.getByPlaceholder("New todo").fill("Failed write"));
+        await(page.getByRole("button", {name: "Add"}).click());
+        await(page.getByText("Failed to create todo").waitFor());
+        await(waitForCount(page.getByRole("button", {name: "Retry"}), 0, 5000));
+        await(page.unroute("**/api/todos"));
+        await(page.getByRole("button", {name: "Dismiss"}).click());
+        await(page.getByPlaceholder("New todo").fill(""));
+
+        // Initial load failure renders a dedicated error state rather than an empty ledger, and Retry reloads cleanly.
+        await(page.route("**/api/todos", (route: Route) -> {
+          return if (route.request().method() == "GET") {
+            route.fulfill({
+              status: 500,
+              contentType: "application/json",
+              body: '{"error":"load failed"}'
+            });
+          } else {
+            route.fallback();
+          };
+        }));
+        await(page.goto(url + "/"));
+        await(page.getByText("Failed to load todos").waitFor());
+        await(page.getByText("Unable to load ledger").waitFor());
+        await(waitForCount(page.getByText("Your ledger is clear"), 0, 5000));
+        await(page.unroute("**/api/todos"));
+        await(page.getByRole("button", {name: "Retry"}).click());
+        await(page.getByText("Your ledger is clear").waitFor());
 
         // Keyboard shortcut `/` focuses composer, `Escape` clears draft, `Enter` submits form.
         await(blurActiveElement(page));

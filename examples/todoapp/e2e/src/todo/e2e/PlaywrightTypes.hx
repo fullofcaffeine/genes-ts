@@ -58,10 +58,29 @@ typedef Locator = {
   function focus(): Promise<Void>;
 }
 
+typedef RouteFulfillOptions = {
+  final status: Int;
+  @:optional var contentType: String;
+  @:optional var body: String;
+}
+
+@:ts.type("import('@playwright/test').Route")
+typedef Route = {
+  function fulfill(options: RouteFulfillOptions): Promise<Void>;
+  function fallback(): Promise<Void>;
+  function request(): RouteRequest;
+}
+
+typedef RouteRequest = {
+  function method(): String;
+}
+
 @:ts.type("import('@playwright/test').Page")
 typedef Page = {
   final keyboard: Keyboard;
   function on<T>(event: String, listener: T->Void): Void;
+  function route(url: String, handler: Route->Promise<Void>): Promise<Void>;
+  function unroute(url: String): Promise<Void>;
   function goto(url: String): Promise<Null<Response>>;
   function getByPlaceholder(text: String): Locator;
   function getByRole(role: String,

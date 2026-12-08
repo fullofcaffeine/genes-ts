@@ -33,12 +33,30 @@ declare module "@playwright/test" {
     focus(): Promise<void>;
   }
 
+  export interface RouteFulfillOptions {
+    status: number;
+    contentType?: string;
+    body?: string;
+  }
+
+  export interface RouteRequest {
+    method(): string;
+  }
+
+  export interface Route {
+    fulfill(options: RouteFulfillOptions): Promise<void>;
+    fallback(): Promise<void>;
+    request(): RouteRequest;
+  }
+
   export interface Page {
     readonly keyboard: Keyboard;
     on(event: "pageerror", listener: (err: Error) => void): void;
     on(event: "console", listener: (msg: ConsoleMessage) => void): void;
     on(event: "request", listener: (req: Request) => void): void;
     on(event: string, listener: (...args: unknown[]) => void): void;
+    route(url: string, handler: (route: Route) => Promise<void>): Promise<void>;
+    unroute(url: string): Promise<void>;
     goto(url: string): Promise<Response | null>;
     getByPlaceholder(text: string): Locator;
     getByRole(role: string, options?: GetByRoleOptions): Locator;
