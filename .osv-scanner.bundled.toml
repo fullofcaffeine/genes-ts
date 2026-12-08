@@ -22,10 +22,13 @@
 #   loads @semantic-release/npm. However, when Yarn executes repository test
 #   scripts, Yarn prepends node_modules/.bin to PATH so `npm` selects
 #   node_modules/.bin/npm (npm@11.21.3, which is newer than Node 26.1.0's
-#   built-in npm@11.13.0). Those test routes invoke `npm ci --ignore-scripts`,
-#   `npm install --ignore-scripts`, `npm run`, `npm pack`, `npm exec`, and
-#   `npm test` only on repository-controlled local fixtures/manifests (never
-#   untrusted archives or attacker-controlled glob patterns).
+#   built-in npm@11.13.0). Those test routes invoke `npm ci --ignore-scripts`
+#   and `npm install --ignore-scripts` for pinned lockfile/registry installs,
+#   `npm install --no-audit --no-fund --package-lock=false <tarball>` for the
+#   locally packed, dependency-free `@genes-ts/tooling` archive, plus `npm run`,
+#   `npm pack`, `npm exec`, and `npm test` only on repository-controlled local
+#   fixtures/manifests (never untrusted archives or attacker-controlled glob
+#   patterns).
 # - Remove every entry below once upstream npm ships patched tar, glob, and
 #   minimatch or semantic-release stops depending on @semantic-release/npm.
 #   These are bounded reachability and upstream-packaging exceptions, not a
@@ -59,7 +62,7 @@ reason = "Bundled minimatch@10.2.5 inside npm@11.21.3 (fixed in minimatch@11.0.1
 [[IgnoredVulns]]
 id = "GHSA-ph3c-p786-j4rp"
 ignoreUntil = 2026-12-31
-reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in tar@7.5.24 / 8.0.5; root lockfile uses tar@8.0.5 for direct scripts and tar@7.5.24 for hoisted npm tooling). Non-finite PAX size extraction/re-packing error; repository test invocations of node_modules/.bin/npm pack/install only pinned lockfile packages and repository-controlled local fixtures, never untrusted tarballs. Removal: genes-x6hg."
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in tar@7.5.24 / 8.0.5; root lockfile uses tar@8.0.5 for direct scripts and tar@7.5.24 for hoisted npm tooling). Non-finite PAX size extraction/re-packing error; repository test invocations of node_modules/.bin/npm pack/install only pinned registry packages, lockfile dependencies, and repository-controlled local fixtures, never untrusted tarballs. Removal: genes-x6hg."
 
 [[IgnoredVulns]]
 id = "GHSA-25mm-r35j-6hgm"

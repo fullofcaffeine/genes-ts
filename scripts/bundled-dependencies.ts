@@ -81,7 +81,7 @@ function requirePackageIdentity(
   if (typeof manifest.version !== "string" || manifest.version.trim().length === 0) {
     throw new Error(`Package manifest at ${pkgDir} is missing a valid string "version"`);
   }
-  return { name: manifest.name, version: manifest.version };
+  return { name: manifest.name.trim(), version: manifest.version.trim() };
 }
 
 function extractBundleField(

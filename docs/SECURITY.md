@@ -129,9 +129,11 @@ execution reachability distinct:
   `minimatch@10.2.5`; those remaining bundled advisories carry narrow,
   time-bounded entries in `.osv-scanner.bundled.toml` owned by `genes-x6hg`
   (due before `2026-12-31`), reflecting that test invocations only run
-  `npm ci --ignore-scripts`, `npm install --ignore-scripts`, `npm run`,
-  `npm pack`, `npm exec`, and `npm test` on repository-controlled fixtures and
-  pinned dependencies.
+  `npm ci --ignore-scripts` and `npm install --ignore-scripts` against pinned
+  lockfile/registry dependencies, `npm install --no-audit --no-fund --package-lock=false <tarball>`
+  against the locally packed dependency-free `@genes-ts/tooling` archive, and
+  `npm run`, `npm pack`, `npm exec`, and `npm test` on repository-controlled
+  fixtures and manifests.
 
 ### Exceptions / ignores
 
@@ -161,7 +163,9 @@ private cache mode at construction and revalidation. A passing scanner does
 not establish safety for a shared-cache deployment. Changes to the consumer
 or cache mode require a new assessment.
 
-OSV configuration lives in `.osv-scanner.toml`. Upgrade the affected package
+OSV configuration lives in `.osv-scanner.toml` (lockfile scans) and
+`.osv-scanner.bundled.toml` (installed bundled-dependency scans). Upgrade the
+affected package
 whenever a fixed release is compatible with the repository. An exception is
 appropriate only when the reported vulnerable feature is provably outside the
 repository's dependency usage and no compatible fixed release is available.
