@@ -17,3 +17,5 @@ Register.setHxClass("Std", Std);
 	String.__name__ = true;
 	Array.__name__ = true;
 }
+
+//# sourceMappingURL=Std.tsx.map

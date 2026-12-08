@@ -4,9 +4,10 @@ import {
   spawnSync,
   type ExecFileSyncOptions
 } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { SourceMapConsumer, type RawSourceMap } from "source-map";
 import { assertDirSnapshots } from "./snapshots.js";
 import { assertNoUnsafeTypes } from "./typing-policy.js";
 import {
@@ -173,6 +174,65 @@ function assertHaxeRejectsNullUpdate(): void {
   }
 }
 
+/**
+ * Verifies the showcased HXX/TSX surface across TSX and low-level TS profiles:
+ * - source-preserving nested child inlining in TSX;
+ * - generic component `createElement<ChoiceGroupProps<FilterChoice>>` in low-level TS;
+ * - fragments, safe spreads, SVG dash props, refs, reducer, and Context.Provider.
+ */
+function assertWebHxxContract(mode: "tsx" | "lowlevel"): void {
+  const ext = mode === "tsx" ? ".tsx" : ".ts";
+  const generatedWeb = path.join(exampleRoot, "web", "src-gen", "todo", "web");
+  const app = readFileSync(path.join(generatedWeb, `App${ext}`), "utf8");
+  const listPage = readFileSync(path.join(generatedWeb, "pages", `TodoListPage${ext}`), "utf8");
+  const gauge = readFileSync(path.join(generatedWeb, "components", `ProgressGauge${ext}`), "utf8");
+  const workspace = readFileSync(path.join(generatedWeb, `WorkspaceContext${ext}`), "utf8");
+
+  assert.match(workspace, /import \{createContext, useReducer, useCallback, useMemo, useContext\} from "react"/);
+  assert.match(listPage, /useRef<HTMLInputElement \| null>\(null\)/);
+  assert.match(listPage, /composerInputAttrs/);
+
+  if (mode === "tsx") {
+    assert.match(app, /<div className="ledger-brand"><svg className="ledger-mark"/);
+    assert.match(gauge, /<svg className="ledger-progress-ring"[^>]*><circle [^>]*\/><circle [^>]*strokeDasharray=\{circumference\} strokeDashoffset=\{dashOffset\}/);
+    assert.match(listPage, /<>\{footerMeta\}<code className="ledger-footer-code">\{footerMeta1\}<\/code><\/>/);
+    assert.match(listPage, /<input \{\.\.\.composerInputAttrs\} ref=\{titleInputRef\}/);
+    assert.match(listPage, /<ChoiceGroup\.View ariaLabel="Filter tasks"/);
+    assert.match(workspace, /<WorkspaceContext_Fields_\.WorkspaceContext\.Provider value=\{value\}>/);
+  } else {
+    assert.match(listPage, /React__genes_jsx\.createElement<ChoiceGroupProps<FilterChoice>>\(ChoiceGroup\.View/);
+    assert.match(listPage, /React__genes_jsx\.Fragment/);
+    assert.match(listPage, /\.\.\.composerInputAttrs/);
+  }
+}
+
+/**
+ * Verifies representative Haxe->TSX source-map provenance for the showcase UI.
+ */
+function assertRepresentativeTsxSourceMap(): void {
+  const generatedPath = path.join(exampleRoot, "web", "src-gen", "todo", "web", "pages", "TodoListPage.tsx");
+  const mapPath = `${generatedPath}.map`;
+  const generatedLines = readFileSync(generatedPath, "utf8").split("\n");
+  const needle = "Your ledger is clear";
+  const lineIndex = generatedLines.findIndex((line) => line.includes(needle));
+  assert.ok(lineIndex >= 0, `Expected ${needle} in generated TodoListPage.tsx`);
+  const colIndex = generatedLines[lineIndex]!.indexOf(needle);
+  const rawMap = JSON.parse(readFileSync(mapPath, "utf8")) as RawSourceMap;
+  const consumer = new SourceMapConsumer(rawMap);
+  const pos = consumer.originalPositionFor({
+    line: lineIndex + 1,
+    column: colIndex
+  });
+  assert.ok(
+    pos.source !== null && pos.source.endsWith("TodoListPage.hx"),
+    `Expected TodoListPage.tsx mapping to resolve to TodoListPage.hx, got ${JSON.stringify(pos)}`
+  );
+  assert.ok(
+    pos.line !== null && pos.line > 1,
+    `Expected positive original Haxe line for TodoListPage.tsx, got ${JSON.stringify(pos)}`
+  );
+}
+
 rmrf("web/src-gen");
 rmrf("web/dist");
 rmrf("server/src-gen");
@@ -186,6 +246,7 @@ run("haxe", ["examples/todoapp/web/build.lowlevel.hxml"]);
 assertPreciseJsxNamespaceImport(".ts");
 assertReactRouter8Imports(".ts");
 assertClosedClientRequestSurface(".ts");
+assertWebHxxContract("lowlevel");
 assertSnapshots({
   generatedDir: "examples/todoapp/web/src-gen",
   snapshotsDir: "examples/todoapp/web/dist-ts-lowlevel/src-gen",
@@ -204,6 +265,7 @@ run("haxe", ["examples/todoapp/web/build.minimal.hxml"]);
 assertPreciseJsxNamespaceImport(".tsx");
 assertReactRouter8Imports(".tsx");
 assertClosedClientRequestSurface(".tsx");
+assertWebHxxContract("tsx");
 assertSnapshots({
   generatedDir: "examples/todoapp/web/src-gen",
   snapshotsDir: "examples/todoapp/web/dist-ts-minimal/src-gen",
@@ -222,6 +284,8 @@ run("haxe", ["examples/todoapp/web/build.hxml"]);
 assertPreciseJsxNamespaceImport(".tsx");
 assertReactRouter8Imports(".tsx");
 assertClosedClientRequestSurface(".tsx");
+assertWebHxxContract("tsx");
+assertRepresentativeTsxSourceMap();
 assertSnapshots({
   generatedDir: "examples/todoapp/web/src-gen",
   snapshotsDir: "examples/todoapp/web/dist-ts/src-gen",
@@ -235,6 +299,11 @@ assertNoUnsafeTypes({
 runGeneratedTypeScriptMatrix("examples/todoapp/web/tsconfig.json");
 
 mkdirSync(path.join(exampleRoot, "web", "dist", "assets"), { recursive: true });
+cpSync(
+  path.join(exampleRoot, "web", "assets"),
+  path.join(exampleRoot, "web", "dist", "assets"),
+  { recursive: true }
+);
 copyFileSync(path.join(exampleRoot, "web", "index.html"), path.join(exampleRoot, "web", "dist", "index.html"));
 
 run("npx", [

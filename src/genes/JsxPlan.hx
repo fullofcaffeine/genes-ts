@@ -603,6 +603,10 @@ class JsxPlan {
   final carrierLocalIds: Map<Int, Bool> = [];
   final allowedCarrierUses = new ObjectMap<TypedExpr, Bool>();
   final validatedComponentProps = new ObjectMap<TypedExpr, Type>();
+  final componentPropsTypeReferences: Array<{
+    final type: Type;
+    final pos: Position;
+  }> = [];
   final requiredNestedChildren = new ObjectMap<TypedExpr, Bool>();
   var intentCount = 0;
   var dynamicIntrinsic = false;
@@ -674,6 +678,20 @@ class JsxPlan {
   }
 
   /**
+   * Returns specialized component prop types that typed `createElement` output
+   * will print as explicit generic arguments.
+   *
+   * Only expressions on the emittable implementation surface are recorded, so
+   * `@:genes.compilerInternal` planning helpers never leak phantom type imports.
+   */
+  public function referencedComponentPropsTypes(): Array<{
+    final type: Type;
+    final pos: Position;
+  }> {
+    return componentPropsTypeReferences.copy();
+  }
+
+  /**
    * Reports when nested markup supplies a required `children` property.
    *
    * Why: React accepts children either in the property object or as later
@@ -726,9 +744,14 @@ class JsxPlan {
       final validation = checker.validate(intent);
       if (validation.componentPropsType != null)
         switch intent {
-          case ElementIntent(tag, _, _, _):
+          case ElementIntent(tag, _, _, intentPos):
             plan.validatedComponentProps.set(tagExpression(tag),
               validation.componentPropsType);
+            if (plan.implementationExpressions.exists(expression))
+              plan.componentPropsTypeReferences.push({
+              type: validation.componentPropsType,
+              pos: intentPos
+            });
           default:
         }
       if (validation.nestedChildrenSupplyRequiredProperty)

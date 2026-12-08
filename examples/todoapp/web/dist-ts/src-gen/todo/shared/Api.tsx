@@ -37,3 +37,5 @@ export type UpdateTodoCompletedBody = {
  * as a public call argument.
  */
 export type UpdateTodoBody = UpdateTodoTitleBody | UpdateTodoCompletedBody
+
+//# sourceMappingURL=Api.tsx.map

@@ -602,6 +602,12 @@ class DependencyPlanBuilder {
         collector.collect(reference.type, 'type.react-state-initialization',
           reference.pos);
 
+    if (includeExpressionLocals
+      && JsxCapabilityPolicy.current().profile == TypeScriptCreateElement)
+      for (reference in module.jsxPlan.referencedComponentPropsTypes())
+        collector.collect(reference.type, 'type.jsx-component-props',
+          reference.pos);
+
     final undefinablePresentTypes: Array<{
       final type: Type;
       final pos: Position;

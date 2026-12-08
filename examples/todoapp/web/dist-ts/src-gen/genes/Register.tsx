@@ -365,3 +365,5 @@ Register.setHxClass("genes._Register.ArrayIterator", ArrayIterator);
 Register.seedProtoField(ArrayIterator, "array");
 
 Register.seedProtoField(ArrayIterator, "current");
+
+//# sourceMappingURL=Register.tsx.map
