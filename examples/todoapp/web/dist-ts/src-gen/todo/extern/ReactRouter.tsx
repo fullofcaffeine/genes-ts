@@ -24,3 +24,5 @@ export class ReactRouter_Fields_ {
 	}
 }
 Register.setHxClass("todo.extern._ReactRouter.ReactRouter_Fields_", ReactRouter_Fields_);
+
+//# sourceMappingURL=ReactRouter.tsx.map

@@ -10,11 +10,15 @@ const config: PlaywrightTestConfig = {
   outputDir: path.join(__dirname, "test-results"),
   timeout: 60_000,
   retries: process.env.CI ? 1 : 0,
+  workers: 1,
   reporter: process.env.CI ? "line" : "list",
   use: {
     baseURL: process.env.BASE_URL ?? "http://localhost:8787",
     headless: true,
-    viewport: { width: 1100, height: 800 }
+    viewport: { width: 1280, height: 840 },
+    deviceScaleFactor: 1,
+    colorScheme: "light",
+    reducedMotion: "reduce"
   }
 };
 

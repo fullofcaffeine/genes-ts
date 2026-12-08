@@ -47,3 +47,5 @@ Object.assign(TodoFilter, {
 	__constructs__: [TodoFilter.All, TodoFilter.Open, TodoFilter.Completed],
 	__empty_constructs__: [TodoFilter.All, TodoFilter.Open, TodoFilter.Completed]
 });
+
+//# sourceMappingURL=TodoFilter.tsx.map

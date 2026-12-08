@@ -85,3 +85,5 @@ export class StringTools {
 	}
 }
 Register.setHxClass("StringTools", StringTools);
+
+//# sourceMappingURL=StringTools.tsx.map

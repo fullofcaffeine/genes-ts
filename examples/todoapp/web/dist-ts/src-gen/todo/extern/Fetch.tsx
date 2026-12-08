@@ -26,3 +26,5 @@ export class Fetch {
 	}
 }
 Register.setHxClass("todo.extern.Fetch", Fetch);
+
+//# sourceMappingURL=Fetch.tsx.map

@@ -95,3 +95,5 @@ export class Client {
 	}
 }
 Register.setHxClass("todo.web.Client", Client);
+
+//# sourceMappingURL=Client.tsx.map

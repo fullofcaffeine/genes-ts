@@ -22,3 +22,5 @@ export class Main {
 	}
 }
 Register.setHxClass("todo.web.Main", Main);
+
+//# sourceMappingURL=Main.tsx.map
