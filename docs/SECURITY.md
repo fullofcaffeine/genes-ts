@@ -80,11 +80,58 @@ version):
 - Locally: `yarn test:vulns`
 - In CI: GitHub Actions job `vulns` (runs on every push/PR)
 
-The command scans both the repository's main `yarn.lock` and the focused CSS
-Modules tracer's npm lockfile. The tracer uses a separate package only to run a
-real pinned CSS processor and loader in tests; keeping its lockfile in the same
-vulnerability check prevents that test-only dependency tree from becoming an
-unreviewed gap.
+The command runs two distinct OSV scans plus native dependency checks:
+
+1. **Lockfile scan (`.osv-scanner.toml`)**: scans both the repository's main
+   `yarn.lock` and `tests/css-module-companions/provider/package-lock.json`.
+   The CSS Modules tracer uses a separate package only to run a real pinned CSS
+   processor and loader in tests; keeping its lockfile in the same
+   vulnerability check prevents that test-only dependency tree from becoming an
+   unreviewed gap.
+2. **Installed bundled-dependency scan (`.osv-scanner.bundled.toml`)**:
+   lockfile-only scans cannot observe physical packages shipped inside a
+   tarball's `bundleDependencies` / `bundledDependencies` directory, and Yarn
+   `resolutions` do not rewrite bundled copies. A passing lockfile scan alone
+   is therefore **not** whole-installed-tree clearance. Pass 2 of
+   `scripts/osv-scan.ts` walks installed `node_modules`, enumerates every
+   bundler and every physical bundled package with its exact repository-relative
+   path and version, synthesizes a temporary npm lockfile v3 containing registry
+   `resolved` URLs so OSV-Scanner queries every entry, and scans that bundled
+   inventory separately from the root lockfiles.
+
+Keeping `.osv-scanner.toml` (root lockfiles) and `.osv-scanner.bundled.toml`
+(installed bundled packages) separate ensures that an upstream-blocked bundled
+exception can never weaken root lockfile coverage. `scripts/test-bundled-dependencies.ts`
+runs as part of `yarn test:vulns` to prove bundled enumeration, fail-closed
+detection of unexpected bundlers, OSV rejection of vulnerable bundled copies,
+and isolation between the two config files.
+
+### Bundled `npm` CLI coverage and execution boundary
+
+The only installed package in `node_modules` that declares
+`bundleDependencies` is transitive `npm@11.21.3` (pulled via
+`semantic-release -> @semantic-release/npm -> npm`). Keep scan evidence and
+execution reachability distinct:
+
+- **Release publication boundary**: `genes-ts` ships zero runtime npm
+  dependencies and `release.config.cjs` excludes `@semantic-release/npm`
+  (verified by `scripts/test-release-dependencies.mjs`).
+- **Test execution boundary**: when Yarn runs repository scripts, Yarn prepends
+  `node_modules/.bin` to `PATH`, so commands that invoke `npm`
+  (`test:css-module-companions`, `scripts/test-tooling-package.ts`,
+  `tooling/src/session-test.ts`, and the `classic-baseline` acceptance gate)
+  execute `node_modules/.bin/npm` (`npm@11.21.3`, which is newer than Node
+  26.1.0's built-in `npm@11.13.0`). Do not claim that tests never execute `npm`.
+- **Remediation and remaining disposition**: pinning `npm@11.21.3` resolves the
+  bundled `undici` (`6.29.1`), `brace-expansion` (`5.0.12`), and `ip-address`
+  (`10.7.5`) advisories tracked by `genes-3k5k`. Even the latest upstream
+  `npm@12.2.3` still bundles `tar@7.5.22`, `glob@13.0.6`, and
+  `minimatch@10.2.5`; those remaining bundled advisories carry narrow,
+  time-bounded entries in `.osv-scanner.bundled.toml` owned by `genes-x6hg`
+  (due before `2026-12-31`), reflecting that test invocations only run
+  `npm ci --ignore-scripts`, `npm install --ignore-scripts`, `npm run`,
+  `npm pack`, `npm exec`, and `npm test` on repository-controlled fixtures and
+  pinned dependencies.
 
 ### Exceptions / ignores
 

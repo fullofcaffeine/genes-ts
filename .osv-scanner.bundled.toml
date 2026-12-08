@@ -1,0 +1,172 @@
+# OSV-Scanner configuration for installed bundled dependencies (node_modules).
+#
+# This config applies ONLY to Pass 2 of scripts/osv-scan.ts, which enumerates
+# physical packages shipped inside installed bundleDependencies tarballs (such
+# as node_modules/npm/node_modules/**) that root lockfile scans cannot observe.
+# Root lockfiles (yarn.lock and tests/css-module-companions/provider/package-lock.json)
+# NEVER use this file; they use .osv-scanner.toml so bundled-only exceptions
+# cannot weaken lockfile-managed dependency checks.
+#
+# Removal and re-evaluation owner for all bundled npm@11.21.3 exceptions below:
+# genes-x6hg, due before 2026-12-31.
+#
+# Current bundled inventory and execution boundary (verified by
+# scripts/test-bundled-dependencies.ts and scripts/test-release-dependencies.mjs):
+# - Exactly one installed package declares bundleDependencies: npm@11.21.3
+#   (pulled transitively via semantic-release -> @semantic-release/npm -> npm).
+# - Upgrading npm to 11.21.3 resolved the bundled undici (6.29.1),
+#   brace-expansion (5.0.12), and ip-address (10.7.5) advisories tracked by
+#   genes-3k5k. Even latest npm@12.2.3 still bundles tar@7.5.22, glob@13.0.6,
+#   and minimatch@10.2.5; Yarn resolutions cannot rewrite bundled copies.
+# - genes-ts has zero runtime npm dependencies and release.config.cjs never
+#   loads @semantic-release/npm. However, when Yarn executes repository test
+#   scripts, Yarn prepends node_modules/.bin to PATH so `npm` selects
+#   node_modules/.bin/npm (npm@11.21.3, which is newer than Node 26.1.0's
+#   built-in npm@11.13.0). Those test routes invoke `npm ci --ignore-scripts`,
+#   `npm install --ignore-scripts`, `npm run`, `npm pack`, `npm exec`, and
+#   `npm test` only on repository-controlled local fixtures/manifests (never
+#   untrusted archives or attacker-controlled glob patterns).
+# - Remove every entry below once upstream npm ships patched tar, glob, and
+#   minimatch or semantic-release stops depending on @semantic-release/npm.
+#   These are bounded reachability and upstream-packaging exceptions, not a
+#   claim that the bundled versions are fixed.
+
+[[IgnoredVulns]]
+id = "GHSA-3g3m-2fjr-6pw4"
+ignoreUntil = 2026-12-31
+reason = "Bundled glob@13.0.6 inside npm@11.21.3 (fixed in glob@13.0.7 / 14.0.2; root lockfile already uses patched glob@14.0.6). AbortSignal cancellation bypass during filesystem traversal; repository test invocations of node_modules/.bin/npm operate only on bounded local fixtures/manifests without untrusted paths or timeout-enforced AbortSignal boundaries. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-c6wh-w8c3-cv3g"
+ignoreUntil = 2026-12-31
+reason = "Bundled glob@13.0.6 inside npm@11.21.3 (fixed in glob@14.0.6; root lockfile already uses patched glob@14.0.6). Absolute ignore pattern bypass when root/cwd contains braces; repository and CI workspaces use repository-controlled brace-free paths and local fixtures only. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-qxr8-q827-836c"
+ignoreUntil = 2026-12-31
+reason = "Bundled glob@13.0.6 inside npm@11.21.3 (fixed in glob@14.0.6; root lockfile already uses patched glob@14.0.6). Missing braceExpandMax limit on ignore patterns; repository test invocations of node_modules/.bin/npm never evaluate untrusted ignore patterns. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-c859-jr93-m5j4"
+ignoreUntil = 2026-12-31
+reason = "Bundled minimatch@10.2.5 inside npm@11.21.3 (fixed in minimatch@11.0.8; root lockfile already uses patched minimatch@11.0.10). minimatch.escape() literal mismatch; repository test invocations of node_modules/.bin/npm run only on repository-controlled local fixtures/manifests. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-g3hv-75wg-m249"
+ignoreUntil = 2026-12-31
+reason = "Bundled minimatch@10.2.5 inside npm@11.21.3 (fixed in minimatch@11.0.1; root lockfile already uses patched minimatch@11.0.10). Globparts amplification DoS on attacker-controlled patterns; repository test invocations of node_modules/.bin/npm evaluate only repository-controlled manifests and fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-ph3c-p786-j4rp"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in tar@7.5.24 / 8.0.5; root lockfile uses tar@8.0.5 for direct scripts and tar@7.5.24 for hoisted npm tooling). Non-finite PAX size extraction/re-packing error; repository test invocations of node_modules/.bin/npm pack/install only pinned lockfile packages and repository-controlled local fixtures, never untrusted tarballs. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-25mm-r35j-6hgm"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). UnpackSync sync-stream hang on untrusted tarballs; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-343g-5v7x-x325"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). Uncapped linkpath OOM DoS on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-3wwj-8j6r-q339"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). Chained symlink containment bypass on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-4pf9-5fpx-xmr6"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). In-archive symlink chain escape on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-5qxq-cgm8-6j7r"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). Async extract deep symlink heap-exhaustion DoS on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-6wwr-g865-f46r"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). Nested symlink extraction escape on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-72fp-85cc-g945"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; genes-ts pins Node ^26.1.0 with native zstd and direct scripts use tar@8.0.5). Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-7c32-79xj-j3jp"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.2; direct genes-ts scripts use patched tar@8.0.5). Extraction path-reservation memory/CPU exhaustion on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-9239-v992-p74f"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). Unbounded decompression memory allocation on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-98v3-7xjr-fg83"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). Async extraction deadlock on hierarchical linkpath in malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-9hmx-4f52-v64x"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). Unbounded decompression buffering on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-ffhw-4r4q-5cwv"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). Global PAX header linkpath injection on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-gvrf-jx37-rjv5"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). Lexical symlink linkpath escape on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-hqgx-p3r3-2cfg"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). Backslash symlink separator escape on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-jmj2-9c5q-vw73"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). Trailing '/.' symlink containment bypass on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-mhqm-9wj8-w7r4"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). Nested symlink '..' linkpath containment bypass on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-mpg7-vg3p-wc3m"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). PAX extended-header newline injection on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-p96f-8xj2-g85p"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). ReadEntry pending PAX size file smuggling on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-qv2w-fc3h-pm27"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). ReadEntry PAX size framing differential on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-rgjp-p5j7-w36x"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). PAX extended-header newline-splitting injection on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-wpwg-r92p-fjjh"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). Incomplete NUL-byte truncation in archive names on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."
+
+[[IgnoredVulns]]
+id = "GHSA-xm6h-2993-3ch9"
+ignoreUntil = 2026-12-31
+reason = "Bundled tar@7.5.22 inside npm@11.21.3 (fixed in breaking major tar@8.0.0; direct genes-ts scripts use patched tar@8.0.5). Quadratic symlink linkpath memory amplification on malicious archives; test invocations of node_modules/.bin/npm operate only on pinned dependencies and repository-controlled local fixtures. Removal: genes-x6hg."

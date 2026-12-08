@@ -4566,9 +4566,14 @@
       "id": "package-release-security",
       "patterns": [
         "haxelib.json",
+        ".osv-scanner.toml",
+        ".osv-scanner.bundled.toml",
         "scripts/release/**",
         "scripts/secret-scan.ts",
         "scripts/osv-scan.ts",
+        "scripts/bundled-dependencies.ts",
+        "scripts/test-bundled-dependencies.ts",
+        "scripts/test-release-dependencies.mjs",
         ".github/workflows/release*",
         "docs/RELEASING.md",
         "docs/SECURITY.md"
