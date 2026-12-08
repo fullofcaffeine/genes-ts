@@ -2,12 +2,14 @@ import { doesNotMatch, match, ok } from "node:assert";
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
 import {
   copyFileSync,
+  cpSync,
   mkdirSync,
   readFileSync,
   rmSync
 } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { SourceMapConsumer, type RawSourceMap } from "source-map";
 import { assertExportedSurfacePolicy } from "./exported-surface-policy.js";
 import { assertNoUnsafeTypes } from "./typing-policy.js";
 import { runGeneratedTypeScriptMatrix } from "./toolchains.js";
@@ -193,6 +195,39 @@ const classicDomainDeclaration = readFileSync(
 );
 
 match(classicWeb, /React__genes_jsx\.createElement\("h2"/);
+match(classicWeb, /React__genes_jsx\.Fragment/);
+match(classicWeb, /useRef\(null\)/);
+match(classicWeb, /useMemo\(/);
+match(classicWeb, /useCallback\(/);
+const classicWorkspace = readFileSync(
+  path.join(exampleRoot, "web/classic-src-gen/todo/web/WorkspaceContext.js"),
+  "utf8"
+);
+match(classicWorkspace, /useReducer\(/);
+match(classicWorkspace, /createContext\(/);
+match(classicWorkspace, /useContext\(/);
+match(classicWorkspace, /WorkspaceContext\.Provider/);
+{
+  const classicListLines = classicWeb.split("\n");
+  const needle = "Your ledger is clear";
+  const lineIndex = classicListLines.findIndex((line) => line.includes(needle));
+  ok(lineIndex >= 0, `Expected ${needle} in classic TodoListPage.js`);
+  const rawMap = JSON.parse(
+    readFileSync(
+      path.join(exampleRoot, "web/classic-src-gen/todo/web/pages/TodoListPage.js.map"),
+      "utf8"
+    )
+  ) as RawSourceMap;
+  const consumer = new SourceMapConsumer(rawMap);
+  const pos = consumer.originalPositionFor({
+    line: lineIndex + 1,
+    column: classicListLines[lineIndex]!.indexOf(needle)
+  });
+  ok(
+    pos.source !== null && pos.source.endsWith("TodoListPage.hx") && pos.line !== null && pos.line > 1,
+    `Expected classic TodoListPage.js source map to point to TodoListPage.hx, got ${JSON.stringify(pos)}`
+  );
+}
 match(`${classicApp}\n${classicWeb}`, /from "react-router"/);
 doesNotMatch(`${classicApp}\n${classicWeb}`, /react-router-dom/);
 doesNotMatch(classicClient, /\brequestJson\s*\(/);
@@ -275,7 +310,12 @@ ok(
 );
 rmSync(path.join(exampleRoot, "web/classic-dist/esbuild-meta.json"));
 
-mkdirSync(path.join(exampleRoot, "web/classic-dist"), {recursive: true});
+mkdirSync(path.join(exampleRoot, "web/classic-dist/assets"), {recursive: true});
+cpSync(
+  path.join(exampleRoot, "web/assets"),
+  path.join(exampleRoot, "web/classic-dist/assets"),
+  {recursive: true}
+);
 copyFileSync(
   path.join(exampleRoot, "web/index.html"),
   path.join(exampleRoot, "web/classic-dist/index.html")

@@ -1,9 +1,23 @@
 declare module "@playwright/test" {
   export type Response = import("playwright").Response;
   export type ConsoleMessage = import("playwright").ConsoleMessage;
+  export type Request = import("playwright").Request;
 
   export type WaitForUrlOptions = { waitUntil?: string };
   export type GetByRoleOptions = { name?: string };
+  export type ViewportSize = { width: number; height: number };
+  export type ScreenshotOptions = {
+    path: string;
+    fullPage?: boolean;
+    animations?: string;
+    mask?: Locator[];
+    maskColor?: string;
+  };
+
+  export interface Keyboard {
+    press(key: string): Promise<void>;
+    type(text: string): Promise<void>;
+  }
 
   export interface Locator {
     fill(value: string): Promise<void>;
@@ -14,11 +28,16 @@ declare module "@playwright/test" {
     nth(index: number): Locator;
     isChecked(): Promise<boolean>;
     inputValue(): Promise<string>;
+    getAttribute(name: string): Promise<string | null>;
+    press(key: string): Promise<void>;
+    focus(): Promise<void>;
   }
 
   export interface Page {
+    readonly keyboard: Keyboard;
     on(event: "pageerror", listener: (err: Error) => void): void;
     on(event: "console", listener: (msg: ConsoleMessage) => void): void;
+    on(event: "request", listener: (req: Request) => void): void;
     on(event: string, listener: (...args: unknown[]) => void): void;
     goto(url: string): Promise<Response | null>;
     getByPlaceholder(text: string): Locator;
@@ -27,6 +46,9 @@ declare module "@playwright/test" {
     waitForURL(url: string | RegExp, options?: WaitForUrlOptions): Promise<void>;
     url(): string;
     locator(selector: string): Locator;
+    setViewportSize(viewport: ViewportSize): Promise<void>;
+    screenshot(options: ScreenshotOptions): Promise<unknown>;
+    evaluate<T>(fn: () => T | Promise<T>): Promise<T>;
   }
 
   export type TestArgs = { page: Page };

@@ -109,3 +109,5 @@ export class Boot {
 Register.setHxClass("js.Boot", Boot);
 
 ;Boot.__toStr = ({}).toString
+
+//# sourceMappingURL=Boot.tsx.map

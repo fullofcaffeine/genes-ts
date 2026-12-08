@@ -6,12 +6,25 @@ import {
   type ExecFileSyncOptions,
   type SpawnOptions
 } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { isStableVersionAtLeast, toolchains } from "./toolchains.js";
+import {
+  assertVisualComparatorSensitivity,
+  verifyVisualDirectory
+} from "./todoapp-visual.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -995,9 +1008,56 @@ try {
       run("npx", ["playwright", ...pwInstallArgs]);
     }
 
+    const screenshotDir = process.env.TODOAPP_SCREENSHOT_DIR
+      ?? path.join(tmpRoot, "screenshots", profile);
+    mkdirSync(screenshotDir, { recursive: true });
+
     run("npx", ["playwright", "test", "-c", "examples/todoapp/e2e/playwright.config.ts"], {
-      env: { ...process.env, BASE_URL: baseUrl }
+      env: {
+        ...process.env,
+        BASE_URL: baseUrl,
+        TODOAPP_SCREENSHOT_DIR: screenshotDir
+      }
     });
+
+    assertVisualComparatorSensitivity();
+    const baselineDir = path.join(exampleRoot, "e2e", "visual-baselines");
+    const updateBaselines = process.env.UPDATE_VISUAL_BASELINES === "1"
+      && profile === "ts";
+    const baselineResults = verifyVisualDirectory(screenshotDir, baselineDir, {
+      channelThreshold: 28,
+      maxDiffRatio: 0.035,
+      label: `${profile}-vs-baseline`,
+      updateBaselines
+    });
+    const maxBaselineRatio = Math.max(...baselineResults.map((r) => r.diffRatio));
+    console.log(
+      `visual-baselines (${profile}, shots=${baselineResults.length}, maxDiffRatio=${(maxBaselineRatio * 100).toFixed(3)}%)`
+    );
+
+    const parityRoot = process.env.TODOAPP_VISUAL_PARITY_DIR;
+    if (parityRoot !== undefined && parityRoot.length > 0) {
+      const profileParityDir = path.join(parityRoot, profile);
+      mkdirSync(profileParityDir, { recursive: true });
+      cpSync(screenshotDir, profileParityDir, { recursive: true });
+      const otherProfile: TodoappProfile = profile === "ts" ? "classic" : "ts";
+      const otherParityDir = path.join(parityRoot, otherProfile);
+      if (existsSync(otherParityDir)) {
+        const parityResults = verifyVisualDirectory(
+          profileParityDir,
+          otherParityDir,
+          {
+            channelThreshold: 2,
+            maxDiffRatio: 0,
+            label: `${profile}-vs-${otherProfile}-parity`
+          }
+        );
+        const totalDiffPixels = parityResults.reduce((acc, r) => acc + r.diffPixels, 0);
+        console.log(
+          `visual-parity (${profile}-vs-${otherProfile}, shots=${parityResults.length}, diffPixels=${totalDiffPixels})`
+        );
+      }
+    }
   }
 
   console.log(`ok (${profile}, ${baseUrl})`);

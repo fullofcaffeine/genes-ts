@@ -115,7 +115,17 @@ while allowing both build commands to start from a fresh checkout.
 
 ## What the harness verifies
 
-- React Router rendering and inline-markup lowering;
+- React Router rendering, semantic HXX inline markup (intrinsic HTML/SVG tags,
+  fragments, safe prop spreads, generic components with contextual callbacks,
+  source-preserving child inlining, low-level `createElement`, and
+  representative Haxe source maps), and typed hooks/context/refs (`useState`,
+  `useStateLazy`, `useReducer`, `useEffect` with cleanup, `useMemo`,
+  `useCallback`, `useRef`, `createContext`/`Context.Provider`/`useContext`);
+- Atelier Ledger design system ([`DESIGN.md`](DESIGN.md)) with self-hosted
+  SIL OFL typography (`web/assets/fonts/`), zero network visual assets,
+  accessible landmarks/keyboard flows, and desktop + mobile visual screenshot
+  verification with exact cross-profile visual equivalence between TS/TSX and
+  classic ESM;
 - Express CRUD API behavior, checked decoding of untrusted JSON request
   bodies, omitted PATCH-field preservation, and static asset hosting;
 - Haxe → authored TS/TSX imports via `genes.ts.Imports`;

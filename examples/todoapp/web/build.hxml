@@ -19,3 +19,4 @@
 -D genes.react.inline_markup
 
 -dce full
+-debug

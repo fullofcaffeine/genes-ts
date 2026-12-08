@@ -36,7 +36,7 @@
     "todoapp-browser": {
       "packageScripts": ["test:examples"],
       "arguments": ["--playwright"],
-      "paths": ["examples/todoapp/e2e/src/todo/e2e/Main.hx", "examples/todoapp/e2e/playwright.config.ts"]
+      "paths": ["examples/todoapp/e2e/src/todo/e2e/Main.hx", "examples/todoapp/e2e/playwright.config.ts", "examples/todoapp/e2e/visual-baselines", "scripts/todoapp-visual.ts", "examples/todoapp/DESIGN.md"]
     },
     "todoapp-interop": {
       "packageScripts": ["test:examples"],
@@ -303,28 +303,17 @@
       "id": "react.hxx-tsx-create-element",
       "family": "react-hxx",
       "claim": "One checked HXX intent emits source TSX, low-level TypeScript createElement calls, and classic createElement runtime behavior.",
-      "coverage": {"typescript-tsx":"covered","typescript-low-level":"covered","typescript-minimal":"covered","classic-js":"covered","classic-dts":"partial","node-runtime":"not-applicable","browser-runtime":"covered","focused-fixture":"covered"},
+      "coverage": {"typescript-tsx":"covered","typescript-low-level":"covered","typescript-minimal":"covered","classic-js":"covered","classic-dts":"covered","node-runtime":"not-applicable","browser-runtime":"covered","focused-fixture":"covered"},
       "evidence": {"typescript-tsx":["todoapp-build"],"typescript-low-level":["todoapp-low-level"],"typescript-minimal":["todoapp-minimal"],"classic-js":["todoapp-classic"],"classic-dts":["todoapp-contract"],"browser-runtime":["todoapp-browser"],"focused-fixture":["react-hxx"]},
-      "applicationDisposition": {
-        "kind": "planned",
-        "owner": "genes-1x1g.6",
-        "rationale": "The application covers the core markup path, while the dedicated HXX work owns the remaining stable positive syntax, component, accessibility, and visual application cases.",
-        "revisitTrigger": "Complete the application claim when the HXX expansion lands its bounded both-profile browser and generated-source evidence."
-      },
-      "notes": "The application covers the core markup path; the dedicated HXX expansion owns the complete stable positive matrix and visual polish."
+      "notes": "Todoapp demonstrates intrinsic HTML/SVG tags (including strokeDasharray/strokeDashoffset), typed Haxe & authored TSX components, generic component contextual callbacks (ChoiceGroup.View), fragments, static/dynamic/optional/required props, safe prop spreads, lists/keys, conditional/repeated content, source-preserving child inlining, low-level createElement specialization, representative source-map positions, and desktop/mobile visual parity across TS and classic profiles. Diagnostic-only and unsupported HXX shapes remain owned by react-hxx."
     },
     {
       "id": "react.hooks-events-routing",
       "family": "react-hxx",
       "claim": "Typed hooks, events, Router components, navigation, and route parameters work in the maintained browser application.",
-      "coverage": {"typescript-tsx":"covered","typescript-low-level":"covered","typescript-minimal":"covered","classic-js":"covered","classic-dts":"partial","node-runtime":"not-applicable","browser-runtime":"covered","focused-fixture":"covered"},
+      "coverage": {"typescript-tsx":"covered","typescript-low-level":"covered","typescript-minimal":"covered","classic-js":"covered","classic-dts":"covered","node-runtime":"not-applicable","browser-runtime":"covered","focused-fixture":"covered"},
       "evidence": {"typescript-tsx":["todoapp-build"],"typescript-low-level":["todoapp-low-level"],"typescript-minimal":["todoapp-minimal"],"classic-js":["todoapp-classic"],"classic-dts":["todoapp-contract"],"browser-runtime":["todoapp-browser"],"focused-fixture":["react-hxx"]},
-      "applicationDisposition": {
-        "kind": "planned",
-        "owner": "genes-1x1g.6",
-        "rationale": "Hooks, events, navigation, and route parameters already run in the application, but the dedicated HXX expansion still owns the accepted breadth and accessibility work.",
-        "revisitTrigger": "Complete the application claim when the HXX expansion's reviewed browser scenarios and source-shape checks land."
-      }
+      "notes": "Todoapp exercises useState, useStateLazy, useReducer, useEffect (with cleanup), useMemo, useCallback, useRef (attached to inputs for focus management), createContext/Context.Provider/useContext, semantic form submission, contextual DOM and custom events, keyboard navigation, React Router 8 navigation/params, and loading/empty/error/success flows in both profiles. Negative hook-placement and event-variance diagnostics remain owned by react-hxx."
     },
     {
       "id": "reachability.dce-and-library-surface",

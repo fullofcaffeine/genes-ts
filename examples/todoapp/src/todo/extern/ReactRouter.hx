@@ -60,6 +60,7 @@ typedef LinkStyle = {
 typedef LinkProps = {
   final to: String;
   final children: Node;
+  @:optional final className: String;
   @:optional final style: LinkStyle;
 }
 

@@ -1,23 +1,46 @@
 package todo.web.pages;
 
+import genes.react.Element;
 import genes.react.JSX.*;
 import genes.react.React.deps;
+import genes.react.React.useCallback;
 import genes.react.React.useEffect;
+import genes.react.React.useMemo;
+import genes.react.React.useRef;
 import genes.react.React.useState;
 import genes.react.React.useStateLazy;
+import genes.react.ReactRef.RefObject;
 import genes.ts.Imports;
-import todo.extern.ReactRouter.Link;
+import js.Browser;
+import js.html.InputElement;
 import todo.shared.Todo;
 import todo.shared.TodoId;
 import todo.shared.TodoText;
 import todo.web.Client;
-import todo.web.ReactTypes.ChangeEvent;
 import todo.web.ReactTypes.ReactChild;
 import todo.web.ReactTypes.ReactComponent1;
 import todo.web.ReactTypes.ReactElement;
 import todo.web.TodoFilter;
+import todo.web.WorkspaceContext.useWorkspace;
+import todo.web.components.ChoiceGroup;
+import todo.web.components.ProgressGauge.ProgressGauge;
+import todo.web.components.StatusBanner.BannerTone;
+import todo.web.components.StatusBanner.StatusBanner;
+import todo.web.components.TodoItemRow.TodoItemRow;
 
-@:jsx_inline_markup
+private typedef FilterChoice = {
+  final key: String;
+  final label: String;
+  final count: Int;
+  final value: TodoFilter;
+}
+
+private typedef TodoSummary = {
+  final total: Int;
+  final open: Int;
+  final completed: Int;
+}
+
 class TodoListPage {
   /**
    * TS-authored component imported from Haxe.
@@ -43,146 +66,375 @@ class TodoListPage {
     // “indirectly” from TS-only code (Haxe DCE can't see TS imports).
     final _keepTodoText = TodoText.interopBanner();
 
+    final workspace = useWorkspace();
+    // Same macro compiler-metadata escape as `useState`; the ref stays `RefObject<InputElement>`.
+    @:nullSafety(Off)
+    final titleInputRef: RefObject<InputElement> = useRef((null : Null<InputElement>));
+
     // See TodoDetailPage: the escape is for the macro's compiler metadata,
     // not for the non-null array stored in application state.
     @:nullSafety(Off)
     final todosState = useState(([] : Array<Todo>));
     final todos = todosState.value;
 
+    final loadingState = useState(true);
+    final loading = loadingState.value;
+
+    final reloadTokenState = useState(0);
+    final reloadToken = reloadTokenState.value;
+
     final titleState = useState("");
     final title = titleState.value;
 
-    final initialFilter: Void->TodoFilter = function(): TodoFilter {
-      return TodoFilter.All;
-    };
-    final filterState = useStateLazy(initialFilter);
+    final searchState = useState("");
+    final search = searchState.value;
+
+    final submittingState = useState(false);
+    final submitting = submittingState.value;
+
+    final busyIdState = useState("");
+    final busyId = busyIdState.value;
+
+    final filterState = useStateLazy(() -> TodoFilter.All);
     final filter = filterState.value;
 
     final errorState = useState("");
     final error = errorState.value;
 
-    useEffect(() -> {
+    useEffect(function(): Void->Void {
+      var cancelled = false;
+      loadingState.set(true);
       Client.listTodos().then(next -> {
+        if (cancelled)
+          return;
         todosState.set(next);
+        errorState.set("");
+        loadingState.set(false);
       }).catchError(_ -> {
+        if (cancelled)
+          return;
         errorState.set("Failed to load todos");
+        loadingState.set(false);
       });
+      return function(): Void {
+        cancelled = true;
+      };
+    }, deps(reloadToken));
+
+    useEffect(function(): Void->Void {
+      final onWindowKeyDown = (event: js.html.KeyboardEvent) -> {
+        if (event.key != "/")
+          return;
+        final active: Null<js.html.DOMElement> = Browser.document.activeElement;
+        if (active != null
+          && (active.tagName == "INPUT" || active.tagName == "TEXTAREA"))
+          return;
+        event.preventDefault();
+        final input = titleInputRef.current;
+        if (input != null)
+          input.focus();
+      };
+      Browser.window.addEventListener("keydown", onWindowKeyDown);
+      return function(): Void {
+        Browser.window.removeEventListener("keydown", onWindowKeyDown);
+      };
+    }, deps(titleInputRef));
+
+    final handleRetry = useCallback(() -> {
+      errorState.set("");
+      reloadTokenState.update(previous -> previous + 1);
     }, deps());
 
-    function replaceTodo(updated: Todo) {
-      final next = [for (t in todos) t.id == updated.id ? updated : t];
-      todosState.set(next);
-    }
+    final handleDismissError = useCallback(() -> {
+      errorState.set("");
+    }, deps());
 
-    function removeTodo(id: TodoId) {
-      final next = [for (t in todos) if (t.id != id) t];
-      todosState.set(next);
-    }
+    final handleToggle = useCallback(function(todo: Todo): Void {
+      busyIdState.set(todo.id);
+      errorState.set("");
+      Client.updateTodoCompleted(todo.id, !todo.completed).then(updated -> {
+        todosState.update(current -> [
+          for (item in current)
+            item.id == updated.id ? updated : item
+        ]);
+        workspace.announce(updated.completed ? 'Completed "${updated.title}"' : 'Reopened "${updated.title}"');
+        busyIdState.set("");
+      }).catchError(_ -> {
+        errorState.set("Failed to update todo");
+        busyIdState.set("");
+      });
+    }, deps(workspace));
 
-    function isVisible(todo: Todo): Bool {
-      return switch filter {
-        case All: true;
-        case Open: !todo.completed;
-        case Completed: todo.completed;
+    final handleDelete = useCallback(function(id: TodoId): Void {
+      busyIdState.set(id);
+      errorState.set("");
+      Client.deleteTodo(id).then(_ -> {
+        todosState.update(current ->
+          [for (item in current) if (item.id != id) item]);
+        workspace.announce("Removed task from ledger");
+        busyIdState.set("");
+      }).catchError(_ -> {
+        errorState.set("Failed to delete todo");
+        busyIdState.set("");
+      });
+    }, deps(workspace));
+
+    final summary: TodoSummary = useMemo(function(items): TodoSummary {
+      var completedCount = 0;
+      for (todo in items) {
+        if (todo.completed)
+          completedCount++;
+      }
+      return {
+        total: items.length,
+        open: items.length - completedCount,
+        completed: completedCount
       };
-    }
+    }, deps(todos));
+
+    final filterChoices: Array<FilterChoice> = useMemo(function(counts): Array<FilterChoice> {
+      return [
+        {
+          key: "all",
+          label: "All todos",
+          count: counts.total,
+          value: TodoFilter.All
+        },
+        {
+          key: "open",
+          label: "Open todos",
+          count: counts.open,
+          value: TodoFilter.Open
+        },
+        {
+          key: "completed",
+          label: "Completed todos",
+          count: counts.completed,
+          value: TodoFilter.Completed
+        }
+      ];
+    }, deps(summary));
+
+    final visibleTodos: Array<Todo> = useMemo((items, activeFilter, query) -> {
+      final needle = StringTools.trim(query).toLowerCase();
+      return [
+        for (todo in items) {
+          final matchesFilter = switch activeFilter {
+            case All: true;
+            case Open: !todo.completed;
+            case Completed: todo.completed;
+          };
+          final matchesQuery = needle.length == 0
+            || todo.title.toLowerCase().indexOf(needle) != -1;
+          if (matchesFilter && matchesQuery) todo;
+        }
+      ];
+    }, deps(todos, filter, search));
 
     function onAdd() {
+      if (submitting)
+        return;
       final trimmed = StringTools.trim(title);
       if (trimmed.length == 0) {
         errorState.set("Title is required");
+        final input = titleInputRef.current;
+        if (input != null)
+          input.focus();
         return;
       }
       errorState.set("");
+      submittingState.set(true);
       Client.createTodo(trimmed).then(todo -> {
-        todosState.set(todos.concat([todo]));
+        todosState.update(current -> current.concat([todo]));
         titleState.set("");
+        submittingState.set(false);
+        workspace.announce('Added "${todo.title}"');
+        final input = titleInputRef.current;
+        if (input != null)
+          input.focus();
       }).catchError(_ -> {
         errorState.set("Failed to create todo");
+        submittingState.set(false);
       });
     }
 
-    final errorView: ReactChild = error != "" ? <p style={{color: "crimson"}}>{error}</p> : null;
+    final composerInputAttrs = {
+      id: "new-todo-input",
+      name: "title",
+      autoComplete: "off",
+      placeholder: "New todo"
+    };
 
-    function renderTodoTitle(todo: Todo): ReactChild {
-      return if (todo.completed) <s>{todo.title}</s> else todo.title;
-    }
+    // The Haxe formatter does not yet understand self-closing component HXX reliably.
+    // @formatter:off
+    final errorView: ReactChild = error != "" ? <StatusBanner
+      message={error}
+      tone={BannerTone.Error}
+      onRetry={handleRetry}
+      onDismiss={handleDismissError}
+    /> : null;
 
-    function renderTodoItem(todo: Todo): ReactElement {
-      return <li key={todo.id} style={{
-        display: "flex",
-        alignItems: "center",
-        gap: "8px",
-        padding: "8px 0",
-        borderBottom: "1px solid #eee"
-      }}>
-        <input
-          type={"checkbox"}
-          checked={todo.completed}
-          onChange={() -> {
-            return Client.updateTodoCompleted(todo.id, !todo.completed).then(updated -> { replaceTodo(updated); return null; });
-          }}
-        />
-        <Link to={"/todos/" + todo.id} style={{flex: "1"}}>
-          {renderTodoTitle(todo)}
-        </Link>
-        <button
-          onClick={() -> Client.deleteTodo(todo.id).then(_ -> { removeTodo(todo.id); return null; })}
-        >
-          Delete
-        </button>
-      </li>;
-    }
+    final noticeView: ReactChild = switch workspace.notice {
+      case null: null;
+      case text if (error == ""):
+        final noticeText: String = text;
+        <StatusBanner
+          message={noticeText}
+          tone={BannerTone.Success}
+          onDismiss={workspace.dismissNotice}
+        />;
+      case _: null;
+    };
+    // @formatter:on
+    final hasActiveFilters = filter != TodoFilter.All
+      || StringTools.trim(search).length > 0;
 
-    function renderFilterButton(label: String,
-        value: TodoFilter): ReactElement {
-      final selected = filter == value;
-      return <button
-        aria-pressed={selected}
-        onClick={() -> filterState.set(value)}
-        style={{
-          padding: "6px 10px",
-          border: selected ? "1px solid #2563eb" : "1px solid #d1d5db",
-          borderRadius: "999px",
-          backgroundColor: selected ? "#dbeafe" : "white",
-          color: selected ? "#1e3a8a" : "#374151"
-        }}
-      >{label}</button>;
-    }
+    final listBody: Element = if (loading) {
+      <div className="ledger-state-panel" aria-busy={true} role="status">
+        <p className="ledger-state-title">Loading ledger...</p>
+        <p className="ledger-state-copy">
+          Reading persisted tasks from the local Express store.
+        </p>
+      </div>;
+    } else if (visibleTodos.length == 0 && !hasActiveFilters) {
+      <div className="ledger-state-panel">
+        <p className="ledger-state-title">Your ledger is clear</p>
+        <p className="ledger-state-copy">
+          Add your first task above or press / at any time to focus the entry
+          line.
+        </p>
+      </div>;
+    } else if (visibleTodos.length == 0) {
+      <div className="ledger-state-panel">
+        <p className="ledger-state-title">No matching tasks</p>
+        <p className="ledger-state-copy">
+          Adjust the active filter or clear the search query to see every
+          persisted entry.
+        </p>
+        <div className="ledger-state-actions">
+          <button
+            type="button"
+            className="secondary-btn"
+            onClick={() -> {
+              filterState.set(TodoFilter.All);
+              searchState.set("");
+            }}
+          >
+            Reset filters
+          </button>
+        </div>
+      </div>;
+    } else {
+      <ul className="todo-list" aria-label="Task entries">
+        {[
+          for (todo in visibleTodos)
+            <TodoItemRow
+              key={todo.id}
+              todo={todo}
+              busy={busyId == todo.id}
+              onToggle={handleToggle}
+              onDelete={handleDelete}
+            />
+        ]}
+      </ul>;
+    };
 
-    final visibleTodos = [for (todo in todos) if (isVisible(todo)) todo];
+    final footerMeta = jsx('<>
+      <span>One Haxe UI compiled to TSX, createElement TS, and classic ESM</span>
+      <code className="ledger-footer-code">{interopBanner()}</code>
+    </>');
 
-    return <div>
-      <h2>Todos</h2>
+    return <div className="ledger-main">
+      <section className="ledger-overview" aria-labelledby="ledger-heading">
+        <div>
+          <h2 id="ledger-heading" className="ledger-section-heading">
+            Active Ledger
+          </h2>
+          <p className="ledger-subtitle">
+            {summary.open == 0 ? "All recorded tasks are checked off." : '${summary.open} open item(s) waiting for review.'}
+          </p>
+        </div>
+        <ProgressGauge completed={summary.completed} total={summary.total} />
+      </section>
       {errorView}
-      <div style={{display: "flex", gap: "8px", marginBottom: "12px"}}>
-        <input
-          value={title}
-          placeholder={"New todo"}
-          onChange={(e: ChangeEvent) -> titleState.set(e.target.value)}
-          style={{flex: "1", padding: "8px"}}
-        />
-        <PrettyButton label={"Add"} onClick={() -> onAdd()} variant={PrettyButtonVariant.Primary} />
-      </div>
-      <div style={{display: "flex", gap: "8px", marginBottom: "12px"}}>
-        {renderFilterButton("All todos", TodoFilter.All)}
-        {renderFilterButton("Open todos", TodoFilter.Open)}
-        {renderFilterButton("Completed todos", TodoFilter.Completed)}
-      </div>
-      <ul style={{listStyle: "none", padding: "0", margin: "0"}}>
-        {visibleTodos.map(renderTodoItem)}
-      </ul>
-      <p style={{marginTop: "16px", color: "#666", fontSize: "12px"}}>
-        {interopBanner()}
-      </p>
+      {noticeView}
+      <section className="ledger-sheet" aria-label="Task workspace">
+        <form
+          className="composer-form"
+          onSubmit={event -> {
+            event.preventDefault();
+            onAdd();
+          }}
+        >
+          <div className="composer-label-row">
+            <label htmlFor="new-todo-input" className="composer-label">
+              New task
+            </label>
+            <span className="composer-hint">
+              Press <kbd className="ledger-kbd">/</kbd> to focus, <kbd className="ledger-kbd">Enter</kbd> to save
+            </span>
+          </div>
+          <div className="composer-row">
+            <input
+              {...composerInputAttrs}
+              ref={titleInputRef}
+              className="ledger-input"
+              value={title}
+              disabled={submitting}
+              onChange={event -> titleState.set(event.target.value)}
+              onKeyDown={event -> {
+                if (event.key == "Escape") {
+                  titleState.set("");
+                  errorState.set("");
+                }
+              }}
+            />
+            <PrettyButton
+              label={submitting ? "Adding..." : "Add"}
+              buttonType={PrettyButtonType.Submit}
+              disabled={submitting}
+              variant={PrettyButtonVariant.Primary}
+            />
+          </div>
+        </form>
+        <div className="ledger-toolbar">
+          <ChoiceGroup.View
+            ariaLabel="Filter tasks"
+            items={filterChoices}
+            isSelected={choice -> filter == choice.value}
+            getKey={choice -> choice.key}
+            getLabel={choice -> choice.label}
+            getCount={choice -> choice.count}
+            onSelect={choice -> filterState.set(choice.value)}
+          />
+          <div className="search-box">
+            <input
+              type="search"
+              className="search-input"
+              aria-label="Filter tasks by title"
+              placeholder="Search titles..."
+              value={search}
+              onChange={event -> searchState.set(event.target.value)}
+              onKeyDown={event -> {
+                if (event.key == "Escape")
+                  searchState.set("");
+              }}
+            />
+          </div>
+        </div>
+        {listBody}
+      </section>
+      <footer className="ledger-footer">{footerMeta}</footer>
     </div>;
   }
 }
 
 typedef PrettyButtonProps = {
   final label: String;
-  final onClick: Void->Void;
+  final ?onClick: Void->Void;
   final ?variant: PrettyButtonVariant;
+  final ?buttonType: PrettyButtonType;
+  final ?disabled: Bool;
 }
 
 /**
@@ -204,4 +456,10 @@ typedef PrettyButtonProps = {
 enum abstract PrettyButtonVariant(String) to String {
   var Primary = "primary";
   var Danger = "danger";
+}
+
+@:ts.type("'button' | 'submit'")
+enum abstract PrettyButtonType(String) to String {
+  var Button = "button";
+  var Submit = "submit";
 }

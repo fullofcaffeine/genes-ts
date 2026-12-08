@@ -40,3 +40,5 @@ Register.setHxClass("haxe.iterators.ArrayIterator", ArrayIterator);
 Register.seedProtoField(ArrayIterator, "array");
 
 Register.seedProtoField(ArrayIterator, "current");
+
+//# sourceMappingURL=ArrayIterator.tsx.map

@@ -21,3 +21,5 @@ export class Router {
 }
 Router.useParam = useParam;
 Register.setHxClass("todo.web.Router", Router);
+
+//# sourceMappingURL=Router.tsx.map

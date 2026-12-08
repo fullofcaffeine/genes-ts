@@ -1,6 +1,7 @@
 import { deepStrictEqual, throws } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -270,11 +271,16 @@ function formatCommand(spec: CommandSpec): string {
   return [spec.command, ...spec.args.map((arg) => JSON.stringify(arg))].join(" ");
 }
 
-function run(spec: CommandSpec, label: string): void {
+function run(
+  spec: CommandSpec,
+  label: string,
+  extraEnv?: NodeJS.ProcessEnv
+): void {
   console.log(`examples:${label}: ${formatCommand(spec)}`);
   execFileSync(spec.command, [...spec.args], {
     cwd: repoRoot,
-    stdio: "inherit"
+    stdio: "inherit",
+    env: extraEnv === undefined ? process.env : { ...process.env, ...extraEnv }
   });
 }
 
@@ -302,27 +308,44 @@ const executedBuilds = new Set<string>();
 let executedExamples = 0;
 let executedProfiles = 0;
 
-for (const example of examples) {
-  if (skipTodoapp && example.name === "todoapp") continue;
-  executedExamples++;
+const parityDir = withPlaywright
+  ? mkdtempSync(path.join(os.tmpdir(), "genes-todoapp-visual-parity-"))
+  : null;
 
-  for (const profileName of PROFILE_NAMES) {
-    const build = example.profiles[profileName].build;
-    const buildKey = JSON.stringify([build.command, build.args]);
-    if (!executedBuilds.has(buildKey)) {
-      run(build, `${example.name}:${profileName}:build`);
-      executedBuilds.add(buildKey);
+try {
+  for (const example of examples) {
+    if (skipTodoapp && example.name === "todoapp") continue;
+    executedExamples++;
+
+    for (const profileName of PROFILE_NAMES) {
+      const build = example.profiles[profileName].build;
+      const buildKey = JSON.stringify([build.command, build.args]);
+      if (!executedBuilds.has(buildKey)) {
+        run(build, `${example.name}:${profileName}:build`);
+        executedBuilds.add(buildKey);
+      }
+    }
+
+    for (const profileName of PROFILE_NAMES) {
+      const profile = example.profiles[profileName];
+      if (profile.runtime === null) continue;
+      const qa = withPlaywright && profile.playwright !== null
+        ? profile.playwright
+        : profile.runtime;
+      const extraEnv = parityDir !== null && example.name === "todoapp"
+        ? { TODOAPP_VISUAL_PARITY_DIR: parityDir }
+        : undefined;
+      run(
+        qa,
+        `${example.name}:${profileName}:${withPlaywright && profile.playwright !== null ? "playwright" : "runtime"}`,
+        extraEnv
+      );
+      executedProfiles++;
     }
   }
-
-  for (const profileName of PROFILE_NAMES) {
-    const profile = example.profiles[profileName];
-    if (profile.runtime === null) continue;
-    const qa = withPlaywright && profile.playwright !== null
-      ? profile.playwright
-      : profile.runtime;
-    run(qa, `${example.name}:${profileName}:${withPlaywright && profile.playwright !== null ? "playwright" : "runtime"}`);
-    executedProfiles++;
+} finally {
+  if (parityDir !== null) {
+    rmSync(parityDir, { recursive: true, force: true });
   }
 }
 
