@@ -3,7 +3,6 @@ package todo.server;
 import genes.js.Async.await;
 import js.lib.Promise;
 import js.node.Path;
-import js.node.console.Console;
 import todo.extern.FsPromises;
 import todo.shared.Todo;
 import todo.shared.TodoId;
@@ -22,18 +21,21 @@ private typedef PersistedStore = {
  * succeeds.
  */
 class Store {
+  static inline var FAIL_PERSISTENCE_TITLE_ENV = "TODOAPP_TEST_FAIL_PERSISTENCE_TITLE";
+  static var writeSequence: Int = 0;
+
   var todos: Array<Todo> = [];
   final dataPath: Null<String>;
-  final console: Console;
   final processId: Int;
-  var writeSequence: Int = 0;
+  final failBeforePublishTitle: Null<String>;
   var pending: Promise<Void> = Promise.resolve();
 
   public function new(?dataPath: String) {
     this.dataPath = dataPath;
     // Use the warning-free global binding (see `todo.server.NodeGlobals`).
-    this.console = NodeGlobals.console();
-    this.processId = NodeGlobals.process().pid;
+    final nodeProcess = NodeGlobals.process();
+    this.processId = nodeProcess.pid;
+    this.failBeforePublishTitle = dataPath == null ? null : readOptionalEnv(nodeProcess.env.get(FAIL_PERSISTENCE_TITLE_ENV));
   }
 
   static function nowIso(): String
@@ -69,7 +71,6 @@ class Store {
           todos = [];
           return;
         }
-        console.error("Failed to load data:", e);
         throw e;
       }
     });
@@ -87,7 +88,7 @@ class Store {
       };
       final nextTodos = todos.copy();
       nextTodos.push(todo);
-      await(publish(nextTodos));
+      await(publish(nextTodos, title));
       todos = nextTodos;
       return todo;
     });
@@ -112,7 +113,7 @@ class Store {
       };
       final nextTodos = todos.copy();
       nextTodos[index] = updated;
-      await(publish(nextTodos));
+      await(publish(nextTodos, title));
       todos = nextTodos;
       return updated;
     });
@@ -158,7 +159,7 @@ class Store {
       };
       final nextTodos = todos.copy();
       nextTodos[index] = updated;
-      await(publish(nextTodos));
+      await(publish(nextTodos, title));
       todos = nextTodos;
       return updated;
     });
@@ -207,7 +208,8 @@ class Store {
   }
 
   @:async
-  function publish(nextTodos: Array<Todo>): Promise<Void> {
+  function publish(nextTodos: Array<Todo>,
+      ?candidateTitle: String): Promise<Void> {
     final path = dataPath;
     if (path == null)
       return;
@@ -217,17 +219,34 @@ class Store {
     final tempPath = Path.join(dir, '.$base.$processId.$writeSequence.tmp');
     final payload: PersistedStore = {todos: nextTodos};
     final serialized = haxe.Json.stringify(payload, null, "  ");
-    await(FsPromises.mkdir(dir, {recursive: true}));
     try {
+      await(FsPromises.mkdir(dir, {recursive: true}));
       await(FsPromises.writeFile(tempPath, serialized, "utf8"));
+      if (shouldFailBeforePublish(candidateTitle)) {
+        throw new PersistenceError('Injected persistence failure before atomic publish for "$path"');
+      }
       await(FsPromises.rename(tempPath, path));
     } catch (e) {
       try {
         await(FsPromises.unlink(tempPath));
       } catch (_) {}
-      console.error("Failed to save data:", e);
-      throw e;
+      if (Std.isOfType(e, PersistenceError))
+        throw e;
+      throw new PersistenceError('Failed to persist todos to "$path": ${e.message}',
+        e);
     }
+  }
+
+  function shouldFailBeforePublish(candidateTitle: Null<String>): Bool {
+    final target = failBeforePublishTitle;
+    return target != null && candidateTitle != null && candidateTitle == target;
+  }
+
+  static function readOptionalEnv(raw: Null<String>): Null<String> {
+    if (raw == null)
+      return null;
+    final trimmed = StringTools.trim(raw);
+    return trimmed.length == 0 ? null : trimmed;
   }
 
   static function isNotFoundError(error: haxe.Exception): Bool {

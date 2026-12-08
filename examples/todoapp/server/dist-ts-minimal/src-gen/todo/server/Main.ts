@@ -6,8 +6,10 @@ import {ExpressAsync} from "../extern/Express.js"
 import {Exception} from "../../haxe/Exception.js"
 import * as FsPromises from "fs/promises"
 import {Std} from "../../Std.js"
+import {TodoId} from "../shared/TodoId.js"
+import {PersistenceError} from "./PersistenceError.js"
 import {Register} from "../../genes/Register.js"
-import type {ExpressResponse, ExpressApp, ExpressRequest} from "../extern/Express.js"
+import type {ExpressRequest, ExpressResponse, ExpressApp} from "../extern/Express.js"
 import type {Console} from "console"
 import type {TodoListResponse, TodoResponse, CreateTodoBody, ErrorResponse} from "../shared/Api.js"
 import type {ApiDecode, DecodedTodoUpdate} from "./ApiRequestDecoder.js"
@@ -156,6 +158,7 @@ export class Main {
 				res.set("Content-Type", "text/html; charset=utf-8").send(indexHtml);
 			});
 			app.use(ApiRequestDecoder.handleMalformedJson);
+			app.use(ExpressAsync.errorHandler(Main.handleServerError));
 			app.listen(port, function () {
 				nodeConsole.log("todoapp listening on http://localhost:" + port);
 			});
@@ -191,6 +194,14 @@ export class Main {
 		} else {
 			return n;
 		};
+	}
+	static handleServerError(error: Exception, req: ExpressRequest, res: ExpressResponse): void {
+		const headerId: string | null = ExpressAsync.requestId(req);
+		const requestId: string = (headerId != null) ? headerId : TodoId.create();
+		const errorCode: string = (((error) instanceof PersistenceError)) ? "persistence_failed" : "internal_error";
+		console.error("[todoapp] request=" + requestId + " " + req.method + " " + req.path + " -> 500 " + errorCode + ": " + error.get_message());
+		res.set("X-Request-Id", requestId);
+		Main.sendError(res, 500, errorCode);
 	}
 	static sendError(res: ExpressResponse, status: number, error: string): void {
 		const body: ErrorResponse = {"error": error};

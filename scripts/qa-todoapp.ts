@@ -1,4 +1,4 @@
-import { deepStrictEqual } from "node:assert";
+import { deepStrictEqual, rejects } from "node:assert";
 import {
   execFileSync,
   spawn,
@@ -6,7 +6,7 @@ import {
   type ExecFileSyncOptions,
   type SpawnOptions
 } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import net from "node:net";
 import os from "node:os";
@@ -71,12 +71,25 @@ async function waitForHealth(baseUrl: string, { timeoutMs }: { timeoutMs: number
   throw new Error(`Server did not become healthy within ${timeoutMs}ms`);
 }
 
-type JsonHttpResponse = { status: number; ok: boolean; json: unknown };
+type JsonHttpResponse = {
+  status: number;
+  ok: boolean;
+  json: unknown;
+  headers: Headers;
+};
 
-async function requestJson(method: string, url: string, body?: unknown): Promise<JsonHttpResponse> {
+async function requestJson(
+  method: string,
+  url: string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>
+): Promise<JsonHttpResponse> {
   const res = await fetch(url, {
     method,
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      ...extraHeaders
+    },
     body: body == null ? undefined : JSON.stringify(body)
   });
   let json: unknown = null;
@@ -92,7 +105,7 @@ async function requestJson(method: string, url: string, body?: unknown): Promise
       }
     }
   }
-  return { status: res.status, ok: res.ok, json };
+  return { status: res.status, ok: res.ok, json, headers: res.headers };
 }
 
 async function requestMalformedJson(url: string): Promise<JsonHttpResponse> {
@@ -108,7 +121,35 @@ async function requestMalformedJson(url: string): Promise<JsonHttpResponse> {
   } catch {
     // Preserve an unexpected non-JSON response for the assertion diagnostic.
   }
-  return { status: res.status, ok: res.ok, json };
+  return { status: res.status, ok: res.ok, json, headers: res.headers };
+}
+
+async function waitForLoggedLines(
+  readLog: () => string,
+  offset: number,
+  pattern: RegExp,
+  waitMs = 1500
+): Promise<string[]> {
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    const lines = readLog()
+      .slice(offset)
+      .split(/\r?\n/u)
+      .filter((line) => pattern.test(line));
+    if (lines.length > 0) {
+      // Allow one brief tick to catch any accidental duplicate log emission.
+      await sleep(30);
+      return readLog()
+        .slice(offset)
+        .split(/\r?\n/u)
+        .filter((line) => pattern.test(line));
+    }
+    await sleep(20);
+  }
+  return readLog()
+    .slice(offset)
+    .split(/\r?\n/u)
+    .filter((line) => pattern.test(line));
 }
 
 function assertApiError(
@@ -201,7 +242,9 @@ const port = await pickFreePort();
 const baseUrl = `http://localhost:${port}`;
 
 let server: ChildProcess | null = null;
+let faultServer: ChildProcess | null = null;
 let serverLog = "";
+let faultServerLog = "";
 
 try {
   if (!skipBuild) {
@@ -223,15 +266,28 @@ try {
     profile === "ts" ? "dist/index.js" : "classic-src-gen/index.js"
   );
 
-  const spawnServer = (): ChildProcess => {
+  type SpawnServerConfig = {
+    portNumber?: number;
+    dataFile?: string;
+    failPersistenceTitle?: string;
+    onChunk?: (chunk: string) => void;
+  };
+
+  const spawnServer = (config: SpawnServerConfig = {}): ChildProcess => {
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      PORT: String(config.portNumber ?? port),
+      TODOAPP_DATA_PATH: config.dataFile ?? dataPath,
+      TODOAPP_WEB_DIST: webDist
+    };
+    if (config.failPersistenceTitle !== undefined) {
+      childEnv.TODOAPP_TEST_FAIL_PERSISTENCE_TITLE = config.failPersistenceTitle;
+    } else {
+      delete childEnv.TODOAPP_TEST_FAIL_PERSISTENCE_TITLE;
+    }
     const spawnOpts: SpawnOptions = {
       cwd: repoRoot,
-      env: {
-        ...process.env,
-        PORT: String(port),
-        TODOAPP_DATA_PATH: dataPath,
-        TODOAPP_WEB_DIST: webDist
-      },
+      env: childEnv,
       stdio: ["ignore", "pipe", "pipe"],
       // The outer acceptance owner already provides one private process group.
       // Keep this server inside it so an abrupt gate stop cannot orphan a
@@ -239,14 +295,16 @@ try {
       detached: ownsPrivateProcessGroup
     };
 
-    const child = spawn("node", [serverEntry], spawnOpts);
-    child.stdout?.on("data", (buf: Buffer) => {
-      serverLog += buf.toString("utf8");
+    const appendChunk = config.onChunk ?? ((chunk: string) => {
+      serverLog += chunk;
       serverLog = serverLog.slice(-200_000);
     });
+    const child = spawn("node", [serverEntry], spawnOpts);
+    child.stdout?.on("data", (buf: Buffer) => {
+      appendChunk(buf.toString("utf8"));
+    });
     child.stderr?.on("data", (buf: Buffer) => {
-      serverLog += buf.toString("utf8");
-      serverLog = serverLog.slice(-200_000);
+      appendChunk(buf.toString("utf8"));
     });
     return child;
   };
@@ -429,6 +487,151 @@ try {
   const directLeftoverTemps = readdirSync(tmpRoot).filter((entry) => entry.endsWith(".tmp"));
   if (directLeftoverTemps.length > 0) {
     throw new Error(`Leaked temp files after direct Store writes: ${directLeftoverTemps.join(", ")}`);
+  }
+
+  // Direct Store persistence-failure sensitivity + Express error-boundary proof.
+  const failSentinel = "__todoapp_fail_persistence_before_publish__";
+  const expressModule = path.join(
+    exampleRoot,
+    "server",
+    profile === "ts"
+      ? "dist/todo/extern/Express.js"
+      : "classic-src-gen/todo/extern/Express.js"
+  );
+  const importedExpress: unknown = await import(pathToFileURL(expressModule).href);
+  const expressAsyncExport = isRecord(importedExpress) ? importedExpress.ExpressAsync : null;
+  if (typeof expressAsyncExport !== "function"
+    || !("errorHandler" in expressAsyncExport)
+    || typeof expressAsyncExport.errorHandler !== "function") {
+    throw new Error(`Generated ExpressAsync.errorHandler export is unavailable: ${expressModule}`);
+  }
+  type ErrorBoundaryFactory = (
+    onError: (err: Error, req: unknown, res: unknown) => void
+  ) => (err: unknown, req: unknown, res: unknown, next: (err: unknown) => void) => void;
+  const createErrorBoundary = expressAsyncExport.errorHandler as ErrorBoundaryFactory;
+  const boundaryCounts = { handled: 0, forwarded: 0, message: "" };
+  const boundary = createErrorBoundary((err) => {
+    boundaryCounts.handled++;
+    boundaryCounts.message = err.message;
+  });
+  if (boundary.length !== 4) {
+    throw new Error(`Express error boundary must have arity 4, got ${boundary.length}`);
+  }
+  boundary(
+    new Error("probe_unhandled"),
+    {},
+    { headersSent: false },
+    () => { boundaryCounts.forwarded++; }
+  );
+  deepStrictEqual(boundaryCounts, {
+    handled: 1,
+    forwarded: 0,
+    message: "probe_unhandled"
+  });
+  boundary(
+    new Error("probe_after_headers"),
+    {},
+    { headersSent: true },
+    () => { boundaryCounts.forwarded++; }
+  );
+  deepStrictEqual(boundaryCounts, {
+    handled: 1,
+    forwarded: 1,
+    message: "probe_unhandled"
+  });
+
+  // Ordinary default server control: the test-only sentinel must stay inert
+  // when TODOAPP_TEST_FAIL_PERSISTENCE_TITLE is unset.
+  const inertControlCreate = await requestJson("POST", `${baseUrl}/api/todos`, {
+    title: failSentinel
+  });
+  if (!(inertControlCreate.status === 201 && isRecord(inertControlCreate.json)
+    && isRecord(inertControlCreate.json.todo)
+    && typeof inertControlCreate.json.todo.id === "string")) {
+    throw new Error(
+      `Test failure seam was not inert in the ordinary default run: ${JSON.stringify(inertControlCreate)}`
+    );
+  }
+  const inertControlDelete = await requestJson(
+    "DELETE",
+    `${baseUrl}/api/todos/${inertControlCreate.json.todo.id}`
+  );
+  if (inertControlDelete.status !== 204) {
+    throw new Error(`Failed to clean up inert-seam control todo: ${JSON.stringify(inertControlDelete)}`);
+  }
+
+  const directFaultDir = path.join(tmpRoot, "direct-fault");
+  mkdirSync(directFaultDir, { recursive: true });
+  const directFaultPath = path.join(directFaultDir, "data.json");
+  const priorFailEnv = process.env.TODOAPP_TEST_FAIL_PERSISTENCE_TITLE;
+  try {
+    process.env.TODOAPP_TEST_FAIL_PERSISTENCE_TITLE = failSentinel;
+    const faultStore = new Store(directFaultPath);
+    await faultStore.load();
+    const directGood = await faultStore.create("Last good direct todo");
+    const directLastGoodRaw = readFileSync(directFaultPath, "utf8");
+    await rejects(
+      faultStore.create(failSentinel),
+      /Injected persistence failure before atomic publish/
+    );
+    deepStrictEqual(
+      faultStore.list().map((todo) => todo.title),
+      ["Last good direct todo"]
+    );
+    if (readFileSync(directFaultPath, "utf8") !== directLastGoodRaw) {
+      throw new Error("Injected direct Store create failure altered persisted JSON");
+    }
+    const directFaultTempsAfterCreate = readdirSync(directFaultDir).filter((entry) => entry.endsWith(".tmp"));
+    if (directFaultTempsAfterCreate.length > 0) {
+      throw new Error(`Leaked temp files after direct create failure: ${directFaultTempsAfterCreate.join(", ")}`);
+    }
+    await rejects(
+      faultStore.updateTitle(directGood.id, failSentinel),
+      /Injected persistence failure before atomic publish/
+    );
+    if (faultStore.get(directGood.id)?.title !== "Last good direct todo"
+      || readFileSync(directFaultPath, "utf8") !== directLastGoodRaw) {
+      throw new Error("Injected direct Store update failure corrupted last-good state");
+    }
+    const directRecovered = await faultStore.create("Recovered direct todo");
+    const directUpdated = await faultStore.updateTitle(directGood.id, "Direct todo recovered");
+    if (directRecovered.title !== "Recovered direct todo"
+      || directUpdated?.title !== "Direct todo recovered") {
+      throw new Error("Direct Store failed to recover after rejected persistence");
+    }
+    const directReloaded = new Store(directFaultPath);
+    await directReloaded.load();
+    deepStrictEqual(
+      directReloaded.list().map((todo) => todo.title),
+      ["Direct todo recovered", "Recovered direct todo"]
+    );
+
+    // Real OS rename failure sensitivity: renaming a temp file onto a directory
+    // must reject, clean up its temporary file, and keep in-memory state empty.
+    const osFaultDir = path.join(tmpRoot, "os-fault");
+    const directoryTargetPath = path.join(osFaultDir, "target-is-dir.json");
+    mkdirSync(directoryTargetPath, { recursive: true });
+    const osFaultStore = new Store(directoryTargetPath);
+    await rejects(osFaultStore.create("OS rename failure"), /Failed to persist todos/);
+    deepStrictEqual(osFaultStore.list(), []);
+    const osFaultTemps = readdirSync(osFaultDir).filter((entry) => entry.endsWith(".tmp"));
+    if (osFaultTemps.length > 0) {
+      throw new Error(`Leaked temp files after OS rename failure: ${osFaultTemps.join(", ")}`);
+    }
+
+    // Real OS mkdir failure sensitivity: creating a parent directory under a
+    // regular file must also classify as PersistenceError and keep state empty.
+    const blockingParentFile = path.join(osFaultDir, "parent-is-file");
+    writeFileSync(blockingParentFile, "not a directory", "utf8");
+    const mkdirFaultStore = new Store(path.join(blockingParentFile, "data.json"));
+    await rejects(mkdirFaultStore.create("OS mkdir failure"), /Failed to persist todos/);
+    deepStrictEqual(mkdirFaultStore.list(), []);
+  } finally {
+    if (priorFailEnv === undefined) {
+      delete process.env.TODOAPP_TEST_FAIL_PERSISTENCE_TITLE;
+    } else {
+      process.env.TODOAPP_TEST_FAIL_PERSISTENCE_TITLE = priorFailEnv;
+    }
   }
 
   const list1 = await requestJson("GET", `${baseUrl}/api/todos`);
@@ -620,6 +823,160 @@ try {
   }
   console.log(`persistence-contract (${profile}, overlapBatchMs=${overlapElapsedMs}, surviving=6, restartVerified=true)`);
 
+  // HTTP persistence-failure propagation and in-process recovery contract.
+  const faultDir = path.join(tmpRoot, "http-fault");
+  mkdirSync(faultDir, { recursive: true });
+  const faultDataPath = path.join(faultDir, "data.json");
+  writeFileSync(faultDataPath, JSON.stringify({ todos: [] }, null, 2), "utf8");
+  const faultPort = await pickFreePort();
+  const faultBaseUrl = `http://localhost:${faultPort}`;
+  faultServer = spawnServer({
+    portNumber: faultPort,
+    dataFile: faultDataPath,
+    failPersistenceTitle: failSentinel,
+    onChunk: (chunk: string) => {
+      faultServerLog += chunk;
+      faultServerLog = faultServerLog.slice(-200_000);
+    }
+  });
+  await waitForHealth(faultBaseUrl, { timeoutMs });
+  const faultServerPid = faultServer.pid;
+  const faultSeedRes = await requestJson("POST", `${faultBaseUrl}/api/todos`, {
+    title: "Last good HTTP todo"
+  });
+  if (!(faultSeedRes.status === 201 && isRecord(faultSeedRes.json)
+    && isRecord(faultSeedRes.json.todo) && typeof faultSeedRes.json.todo.id === "string")) {
+    throw new Error(`Failed to seed fault-mode server: ${JSON.stringify(faultSeedRes)}`);
+  }
+  const faultSeedId = faultSeedRes.json.todo.id;
+  const lastGoodHttpRaw = readFileSync(faultDataPath, "utf8");
+
+  const postFailLogOffset = faultServerLog.length;
+  const postCorrId = `corr-post-fail-${profile}`;
+  const failedPost = await requestJson(
+    "POST",
+    `${faultBaseUrl}/api/todos`,
+    { title: failSentinel },
+    { "x-request-id": postCorrId }
+  );
+  assertApiError(failedPost, 500, "persistence_failed", "failing POST /api/todos");
+  if (failedPost.headers.get("x-request-id") !== postCorrId) {
+    throw new Error(
+      `Expected x-request-id=${postCorrId} on failing POST, got ${String(failedPost.headers.get("x-request-id"))}`
+    );
+  }
+  const postErrorLogs = await waitForLoggedLines(
+    () => faultServerLog,
+    postFailLogOffset,
+    new RegExp(`\\[todoapp\\] request=${postCorrId} POST /api/todos -> 500 persistence_failed:`)
+  );
+  if (postErrorLogs.length !== 1) {
+    throw new Error(
+      `Expected exactly 1 correlated error log for ${postCorrId}, got ${postErrorLogs.length}: ${faultServerLog.slice(postFailLogOffset)}`
+    );
+  }
+  const postSegment = faultServerLog.slice(postFailLogOffset);
+  if (/UnhandledPromiseRejection|ERR_HTTP_HEADERS_SENT|Failed to save data/u.test(postSegment)) {
+    throw new Error(`Unexpected extra or unhandled error output during POST failure: ${postSegment}`);
+  }
+  if (readFileSync(faultDataPath, "utf8") !== lastGoodHttpRaw) {
+    throw new Error("Failing POST altered last-good persisted JSON");
+  }
+  JSON.parse(readFileSync(faultDataPath, "utf8"));
+  const postFailTemps = readdirSync(faultDir).filter((entry) => entry.endsWith(".tmp"));
+  if (postFailTemps.length > 0) {
+    throw new Error(`Leaked temp files after failing POST: ${postFailTemps.join(", ")}`);
+  }
+
+  const patchFailLogOffset = faultServerLog.length;
+  const patchCorrId = `corr-patch-fail-${profile}`;
+  const failedPatch = await requestJson(
+    "PATCH",
+    `${faultBaseUrl}/api/todos/${faultSeedId}`,
+    { title: failSentinel },
+    { "x-request-id": patchCorrId }
+  );
+  assertApiError(failedPatch, 500, "persistence_failed", "failing PATCH /api/todos/:id");
+  if (failedPatch.headers.get("x-request-id") !== patchCorrId) {
+    throw new Error(
+      `Expected x-request-id=${patchCorrId} on failing PATCH, got ${String(failedPatch.headers.get("x-request-id"))}`
+    );
+  }
+  const patchErrorLogs = await waitForLoggedLines(
+    () => faultServerLog,
+    patchFailLogOffset,
+    new RegExp(`\\[todoapp\\] request=${patchCorrId} PATCH /api/todos/${faultSeedId} -> 500 persistence_failed:`)
+  );
+  if (patchErrorLogs.length !== 1) {
+    throw new Error(
+      `Expected exactly 1 correlated error log for ${patchCorrId}, got ${patchErrorLogs.length}: ${faultServerLog.slice(patchFailLogOffset)}`
+    );
+  }
+  if (readFileSync(faultDataPath, "utf8") !== lastGoodHttpRaw) {
+    throw new Error("Failing PATCH altered last-good persisted JSON");
+  }
+  const patchFailTemps = readdirSync(faultDir).filter((entry) => entry.endsWith(".tmp"));
+  if (patchFailTemps.length > 0) {
+    throw new Error(`Leaked temp files after failing PATCH: ${patchFailTemps.join(", ")}`);
+  }
+
+  // Verify in-memory state stayed untouched and corrected mutations succeed
+  // on the exact same running process without restarting.
+  if (faultServer.pid !== faultServerPid || faultServer.exitCode !== null) {
+    throw new Error("Fault-mode server exited instead of remaining healthy for recovery");
+  }
+  const beforeRecoveryList = await requestJson("GET", `${faultBaseUrl}/api/todos`);
+  if (!(beforeRecoveryList.ok && isRecord(beforeRecoveryList.json)
+    && Array.isArray(beforeRecoveryList.json.todos)
+    && beforeRecoveryList.json.todos.length === 1)) {
+    throw new Error(`Unexpected list after failed mutations: ${JSON.stringify(beforeRecoveryList)}`);
+  }
+  const recoveredCreate = await requestJson("POST", `${faultBaseUrl}/api/todos`, {
+    title: "Recovered after persistence failure"
+  });
+  if (!(recoveredCreate.status === 201 && isRecord(recoveredCreate.json)
+    && isRecord(recoveredCreate.json.todo)
+    && recoveredCreate.json.todo.title === "Recovered after persistence failure")) {
+    throw new Error(`Corrected POST failed without restart: ${JSON.stringify(recoveredCreate)}`);
+  }
+  const recoveredPatch = await requestJson("PATCH", `${faultBaseUrl}/api/todos/${faultSeedId}`, {
+    title: "Last good HTTP todo updated",
+    completed: true
+  });
+  if (!(recoveredPatch.status === 200 && isRecord(recoveredPatch.json)
+    && isRecord(recoveredPatch.json.todo)
+    && recoveredPatch.json.todo.title === "Last good HTTP todo updated"
+    && recoveredPatch.json.todo.completed === true)) {
+    throw new Error(`Corrected PATCH failed without restart: ${JSON.stringify(recoveredPatch)}`);
+  }
+  const afterRecoveryList = await requestJson("GET", `${faultBaseUrl}/api/todos`);
+  if (!(afterRecoveryList.ok && isRecord(afterRecoveryList.json)
+    && Array.isArray(afterRecoveryList.json.todos))) {
+    throw new Error(`Unexpected post-recovery list: ${JSON.stringify(afterRecoveryList)}`);
+  }
+  const recoveredDisk: unknown = JSON.parse(readFileSync(faultDataPath, "utf8"));
+  if (!isRecord(recoveredDisk) || !Array.isArray(recoveredDisk.todos)) {
+    throw new Error("Invalid persisted JSON after recovery");
+  }
+  deepStrictEqual(recoveredDisk.todos, afterRecoveryList.json.todos);
+  deepStrictEqual(
+    (afterRecoveryList.json.todos as StoreTodo[]).map((todo) => ({
+      title: todo.title,
+      completed: todo.completed
+    })),
+    [
+      { title: "Last good HTTP todo updated", completed: true },
+      { title: "Recovered after persistence failure", completed: false }
+    ]
+  );
+  const recoveryTemps = readdirSync(faultDir).filter((entry) => entry.endsWith(".tmp"));
+  if (recoveryTemps.length > 0) {
+    throw new Error(`Leaked temp files after recovery: ${recoveryTemps.join(", ")}`);
+  }
+  await stopServer(faultServer);
+  faultServer = null;
+  console.log(`failure-recovery-contract (${profile}, defaultInert=true, status=500, loggedErrors=1+1, recoveredWithoutRestart=true)`);
+
   if (!apiOnly) {
     const htmlRes = await fetch(`${baseUrl}/`, { method: "GET" });
     const html = await htmlRes.text();
@@ -649,24 +1006,29 @@ try {
     console.error("\n--- todoapp server log (tail) ---\n");
     console.error(serverLog.slice(-20_000));
   }
+  if (faultServerLog.length) {
+    console.error("\n--- todoapp fault server log (tail) ---\n");
+    console.error(faultServerLog.slice(-20_000));
+  }
   throw err;
 } finally {
-  if (server) {
-    killProcessTree(server);
+  for (const child of [faultServer, server]) {
+    if (!child) continue;
+    killProcessTree(child);
     await Promise.race([
-      new Promise<void>((resolve) => server?.once("exit", () => resolve())),
+      new Promise<void>((resolve) => child.once("exit", () => resolve())),
       sleep(2000)
     ]);
-    if (server.exitCode == null) {
+    if (child.exitCode == null) {
       try {
-        if (ownsPrivateProcessGroup && server.pid) {
-          process.kill(-server.pid, "SIGKILL");
+        if (ownsPrivateProcessGroup && child.pid) {
+          process.kill(-child.pid, "SIGKILL");
         }
       } catch {
         // ignore
       }
       try {
-        server.kill("SIGKILL");
+        child.kill("SIGKILL");
       } catch {
         // ignore
       }

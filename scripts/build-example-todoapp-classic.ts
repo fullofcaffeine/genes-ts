@@ -203,6 +203,10 @@ doesNotMatch(classicWeb, /@:ts\.|satisfies\s/);
 match(classicReactTypes, /^import type \{JSX\} from "react"\n/);
 match(classicComponentDeclaration, /^import type \{JSX\} from "react"\n/);
 doesNotMatch(classicDomainDeclaration, /^import type \{JSX\} from "react"\n/m);
+const classicExpress = readFileSync(
+  path.join(exampleRoot, "server/classic-src-gen/todo/extern/Express.js"),
+  "utf8"
+);
 const classicStore = readFileSync(
   path.join(exampleRoot, "server/classic-src-gen/todo/server/Store.js"),
   "utf8"
@@ -213,9 +217,18 @@ const classicStoreDeclaration = readFileSync(
 );
 match(classicServer, /import Express from "express"/);
 match(classicServer, /TODOAPP_WEB_DIST/);
+match(classicServer, /app\.use\(ApiRequestDecoder\.handleMalformedJson\)/);
+match(classicServer, /app\.use\(ExpressAsync\.errorHandler\(Main\.handleServerError\)\)/);
+match(classicServer, /"persistence_failed"/);
+match(classicExpress, /\berrorHandler\s*\(/);
+match(classicExpress, /\bheadersSent\b/);
 match(classicStore, /from "fs\/promises"/);
 match(classicStore, /\bwriteFile\s*\(/);
+match(classicStore, /\bTODOAPP_TEST_FAIL_PERSISTENCE_TITLE\b/);
+match(classicStore, /\bshouldFailBeforePublish\s*\(/);
 match(classicStore, /\brename\s*\(/);
+match(classicStore, /\bunlink\s*\(/);
+doesNotMatch(classicStore, /\bconsole\.error\b/);
 doesNotMatch(
   `${classicStore}\n${classicServer}`,
   /\b(?:readFileSync|writeFileSync|existsSync|renameSync|unlinkSync)\b/

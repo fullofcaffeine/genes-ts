@@ -10,6 +10,7 @@ import todo.shared.Api;
 import todo.shared.Api.ErrorResponse;
 import todo.shared.Api.TodoListResponse;
 import todo.shared.Api.TodoResponse;
+import todo.shared.TodoId;
 
 class Main {
   static function main() {
@@ -83,77 +84,74 @@ class Main {
         }
       });
 
-      app.post(Api.TODOS,
-        ExpressAsync.route(@:async
-          function(req: ExpressRequest, res: ExpressResponse): Promise<Void> {
-            final decodedBody = ApiRequestDecoder.create(req.body);
-            final body = decodedBody.value;
-            if (body == null) {
-              sendError(res, 400, decodedBody.error);
-              return;
-            }
-            final todo = await(store.create(body.title));
-            final out: TodoResponse = {todo: todo};
-            res.status(201).json(out);
-          }));
+      app.post(Api.TODOS, ExpressAsync.route(@:async function(req: ExpressRequest,
+        res: ExpressResponse): Promise<Void> {
+        final decodedBody = ApiRequestDecoder.create(req.body);
+        final body = decodedBody.value;
+        if (body == null) {
+          sendError(res, 400, decodedBody.error);
+          return;
+        }
+        final todo = await(store.create(body.title));
+        final out: TodoResponse = {todo: todo};
+        res.status(201).json(out);
+      }));
 
-      app.patch("/api/todos/:id",
-        ExpressAsync.route(@:async
-          function(req: ExpressRequest, res: ExpressResponse): Promise<Void> {
-            final decodedId = ApiRequestDecoder.todoId(req.params.get("id"));
-            final id = decodedId.value;
-            if (id == null) {
-              sendError(res, 400, decodedId.error);
-              return;
-            }
-            final decodedPatch = ApiRequestDecoder.update(req.body);
-            final patch = decodedPatch.value;
-            if (patch == null) {
-              sendError(res, 400, decodedPatch.error);
-              return;
-            }
-            final title = patch.title;
-            final completed = patch.completed;
-            final todo = if (title != null) {
-              if (completed != null)
-                await(store.updateBoth(id, title, completed));
-              else
-                await(store.updateTitle(id, title));
-            } else if (completed != null) {
-              await(store.updateCompleted(id, completed));
-            } else {
-              // The decoder rejects empty objects. Keep this branch fail-closed if a
-              // future decoder change ever violates that invariant.
-              sendError(res, 400, "invalid_patch");
-              return;
-            }
-            switch todo {
-              case null:
-                sendError(res, 404, "not_found");
-              case updated:
-                // Same Haxe 4.3.7 anonymous-record narrowing limitation as GET.
-                @:nullSafety(Off)
-                final out: TodoResponse = {todo: updated};
-                res.json(out);
-            }
-          }));
+      app.patch("/api/todos/:id", ExpressAsync.route(@:async function(req: ExpressRequest,
+        res: ExpressResponse): Promise<Void> {
+        final decodedId = ApiRequestDecoder.todoId(req.params.get("id"));
+        final id = decodedId.value;
+        if (id == null) {
+          sendError(res, 400, decodedId.error);
+          return;
+        }
+        final decodedPatch = ApiRequestDecoder.update(req.body);
+        final patch = decodedPatch.value;
+        if (patch == null) {
+          sendError(res, 400, decodedPatch.error);
+          return;
+        }
+        final title = patch.title;
+        final completed = patch.completed;
+        final todo = if (title != null) {
+          if (completed != null)
+            await(store.updateBoth(id, title, completed));
+          else
+            await(store.updateTitle(id, title));
+        } else if (completed != null) {
+          await(store.updateCompleted(id, completed));
+        } else {
+          // The decoder rejects empty objects. Keep this branch fail-closed if a
+          // future decoder change ever violates that invariant.
+          sendError(res, 400, "invalid_patch");
+          return;
+        }
+        switch todo {
+          case null:
+            sendError(res, 404, "not_found");
+          case updated:
+            // Same Haxe 4.3.7 anonymous-record narrowing limitation as GET.
+            @:nullSafety(Off)
+            final out: TodoResponse = {todo: updated};
+            res.json(out);
+        }
+      }));
 
-      app.delete("/api/todos/:id",
-        ExpressAsync.route(@:async
-          function(req: ExpressRequest, res: ExpressResponse): Promise<Void> {
-            final decodedId = ApiRequestDecoder.todoId(req.params.get("id"));
-            final id = decodedId.value;
-            if (id == null) {
-              sendError(res, 400, decodedId.error);
-              return;
-            }
-            final ok = await(store.remove(id));
-            if (!ok) {
-              sendError(res, 404, "not_found");
-              return;
-            }
-            res.status(204).send("");
-          }));
+      app.delete("/api/todos/:id", ExpressAsync.route(@:async function(req: ExpressRequest,
+        res: ExpressResponse): Promise<Void> {
+        final decodedId = ApiRequestDecoder.todoId(req.params.get("id"));
+        final id = decodedId.value;
+        if (id == null) {
+          sendError(res, 400, decodedId.error);
+          return;
+        }
+        final ok = await(store.remove(id));
+        if (!ok) {
+          sendError(res, 404, "not_found");
+          return;
+        }
+        res.status(204).send("");
+      }));
 
       // Serve the built web frontend (React Router SPA).
       if (await(hasDirectory(webDist))) {
@@ -181,8 +179,10 @@ class Main {
       // Express parses JSON before route handlers run. A syntax error therefore
       // cannot reach ApiRequestDecoder, but it is still part of the same public
       // HTTP boundary. Recognize only body-parser's documented parse-failure
-      // identity; unrelated middleware errors continue through Express.
+      // identity; unrelated middleware errors continue through Express to the
+      // typed application error boundary below.
       app.useError(ApiRequestDecoder.handleMalformedJson);
+      app.useError(ExpressAsync.errorHandler(handleServerError));
 
       app.listen(port, () -> {
         nodeConsole.log('todoapp listening on http://localhost:$port');
@@ -217,6 +217,18 @@ class Main {
       return fallback;
     final n = Std.parseInt(v);
     return n == null ? fallback : n;
+  }
+
+  static function handleServerError(error: haxe.Exception,
+      req: ExpressRequest, res: ExpressResponse): Void {
+    final headerId = ExpressAsync.requestId(req);
+    final requestId: String = headerId != null ? headerId : TodoId.create();
+    final errorCode = Std.isOfType(error,
+      PersistenceError) ? PersistenceError.CODE : "internal_error";
+    NodeGlobals.console()
+      .error('[todoapp] request=$requestId ${req.method} ${req.path} -> 500 $errorCode: ${error.message}');
+    res.set("X-Request-Id", requestId);
+    sendError(res, 500, errorCode);
   }
 
   static function sendError(res: ExpressResponse, status: Int,

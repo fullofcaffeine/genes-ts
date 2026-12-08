@@ -103,6 +103,10 @@ function assertClosedStoreUpdateSurface(): void {
     path.join(exampleRoot, "server", "src-gen", "todo", "server", "Main.ts"),
     "utf8"
   );
+  const express = readFileSync(
+    path.join(exampleRoot, "server", "src-gen", "todo", "extern", "Express.ts"),
+    "utf8"
+  );
   assert.doesNotMatch(store, /\bupdateFields\s*\(/);
   assert.match(store, /\bload\(\): globalThis\.Promise<void>/);
   assert.match(store, /\bcreate\(title: string\): globalThis\.Promise<Todo>/);
@@ -115,7 +119,16 @@ function assertClosedStoreUpdateSurface(): void {
   assert.match(store, /\bremove\(id: string\): globalThis\.Promise<boolean>/);
   assert.match(store, /from "fs\/promises"/);
   assert.match(store, /\bwriteFile\s*\(/);
+  assert.match(store, /\bTODOAPP_TEST_FAIL_PERSISTENCE_TITLE\b/);
+  assert.match(store, /\bshouldFailBeforePublish\s*\(/);
   assert.match(store, /\brename\s*\(/);
+  assert.match(store, /\bunlink\s*\(/);
+  assert.doesNotMatch(store, /\bconsole\.error\b/);
+  assert.match(express, /\berrorHandler\s*\(/);
+  assert.match(express, /\bheadersSent\b/);
+  assert.match(main, /app\.use\(ApiRequestDecoder\.handleMalformedJson\)/);
+  assert.match(main, /app\.use\(ExpressAsync\.errorHandler\(Main\.handleServerError\)\)/);
+  assert.match(main, /"persistence_failed"/);
   assert.doesNotMatch(`${store}\n${main}`, /\b(?:readFileSync|writeFileSync|existsSync|renameSync|unlinkSync)\b/);
 }
 
