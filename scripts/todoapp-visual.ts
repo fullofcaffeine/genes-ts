@@ -290,11 +290,26 @@ export function assertVisualComparatorSensitivity(): void {
     throw new Error("Visual comparator sensitivity check failed to reject a mutated pixel");
   }
 
+  let crossOsBudgetRejected = false;
+  try {
+    // 1 mutated pixel out of 16 (6.25%) must still fail under the cross-OS baseline budget (5.5%).
+    comparePngBuffers(changedPng, basePng, "sensitivity-budget.png", {
+      channelThreshold: 28,
+      maxDiffRatio: 0.055,
+      label: "sensitivity"
+    });
+  } catch {
+    crossOsBudgetRejected = true;
+  }
+  if (!crossOsBudgetRejected) {
+    throw new Error("Visual comparator sensitivity check failed to reject 6.25% drift under cross-OS budget");
+  }
+
   let sizeRejected = false;
   try {
     comparePngBuffers(smallPng, basePng, "sensitivity-size.png", {
       channelThreshold: 28,
-      maxDiffRatio: 0.05,
+      maxDiffRatio: 0.055,
       label: "sensitivity"
     });
   } catch {
