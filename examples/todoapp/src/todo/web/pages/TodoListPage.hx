@@ -92,8 +92,9 @@ class TodoListPage {
     final submittingState = useState(false);
     final submitting = submittingState.value;
 
-    final busyIdState = useState("");
-    final busyId = busyIdState.value;
+    @:nullSafety(Off)
+    final busyIdsState = useState(([] : Array<String>));
+    final busyIds = busyIdsState.value;
 
     final filterState = useStateLazy(() -> TodoFilter.All);
     final filter = filterState.value;
@@ -162,7 +163,9 @@ class TodoListPage {
     }, deps());
 
     final handleToggle = useCallback(function(todo: Todo): Void {
-      busyIdState.set(todo.id);
+      final targetId: String = todo.id;
+      busyIdsState.update(current ->
+        current.indexOf(targetId) == -1 ? current.concat([targetId]) : current);
       errorState.set("");
       errorCanRetryState.set(false);
       Client.updateTodoCompleted(todo.id, !todo.completed).then(updated -> {
@@ -171,27 +174,41 @@ class TodoListPage {
             item.id == updated.id ? updated : item
         ]);
         workspace.announce(updated.completed ? 'Completed "${updated.title}"' : 'Reopened "${updated.title}"');
-        busyIdState.set("");
+        busyIdsState.update(current -> [
+          for (item in current)
+            if (item != targetId) item
+        ]);
       }).catchError(_ -> {
         errorState.set("Failed to update todo");
         errorCanRetryState.set(false);
-        busyIdState.set("");
+        busyIdsState.update(current -> [
+          for (item in current)
+            if (item != targetId) item
+        ]);
       });
     }, deps(workspace));
 
     final handleDelete = useCallback(function(id: TodoId): Void {
-      busyIdState.set(id);
+      final targetId: String = id;
+      busyIdsState.update(current ->
+        current.indexOf(targetId) == -1 ? current.concat([targetId]) : current);
       errorState.set("");
       errorCanRetryState.set(false);
       Client.deleteTodo(id).then(_ -> {
         todosState.update(current ->
           [for (item in current) if (item.id != id) item]);
         workspace.announce("Removed task from ledger");
-        busyIdState.set("");
+        busyIdsState.update(current -> [
+          for (item in current)
+            if (item != targetId) item
+        ]);
       }).catchError(_ -> {
         errorState.set("Failed to delete todo");
         errorCanRetryState.set(false);
-        busyIdState.set("");
+        busyIdsState.update(current -> [
+          for (item in current)
+            if (item != targetId) item
+        ]);
       });
     }, deps(workspace));
 
@@ -371,7 +388,7 @@ class TodoListPage {
             <TodoItemRow
               key={todo.id}
               todo={todo}
-              busy={busyId == todo.id}
+              busy={busyIds.indexOf(todo.id) != -1}
               onToggle={handleToggle}
               onDelete={handleDelete}
             />
@@ -426,6 +443,7 @@ class TodoListPage {
                 if (event.key == "Escape") {
                   titleState.set("");
                   errorState.set("");
+                  errorCanRetryState.set(false);
                 }
               }}
             />

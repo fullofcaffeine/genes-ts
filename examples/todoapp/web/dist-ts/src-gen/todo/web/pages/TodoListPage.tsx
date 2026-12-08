@@ -46,8 +46,8 @@ function Component(): JSX.Element {
 	const search: string = searchState[0];
 	const submittingState: UseStateResult<boolean> = useState<boolean>(false);
 	const submitting: boolean = submittingState[0];
-	const busyIdState: UseStateResult<string> = useState<string>("");
-	const busyId: string = busyIdState[0];
+	const busyIdsState = useState<string[]>([]);
+	const busyIds: string[] = busyIdsState[0];
 	const filterState: UseStateResult<TodoFilter> = useState<TodoFilter>(function () {
 		return TodoFilter.All;
 	});
@@ -115,7 +115,14 @@ function Component(): JSX.Element {
 		errorCanRetryState[1](false);
 	}, []);
 	const handleToggle: ((arg0: Todo) => void) = useCallback(function (todo: Todo) {
-		busyIdState[1](todo.id);
+		const targetId: string = todo.id;
+		busyIdsState[1](function (current: string[]) {
+			if (current.indexOf(targetId) == -1) {
+				return current.concat([targetId]);
+			} else {
+				return current;
+			};
+		});
 		errorState[1]("");
 		errorCanRetryState[1](false);
 		Client.updateTodoCompleted(todo.id, !todo.completed).then(function (updated: Todo) {
@@ -130,45 +137,96 @@ function Component(): JSX.Element {
 				return _g;
 			});
 			workspace.announce((updated.completed) ? "Completed \"" + updated.title + "\"" : "Reopened \"" + updated.title + "\"");
-			busyIdState[1]("");
-		})["catch"](function (_) {
-			errorState[1]("Failed to update todo");
-			errorCanRetryState[1](false);
-			busyIdState[1]("");
-		});
-	}, [workspace]);
-	const handleDelete: ((arg0: string) => void) = useCallback(function (id: string) {
-		busyIdState[1](id);
-		errorState[1]("");
-		errorCanRetryState[1](false);
-		Client.deleteTodo(id).then(function (_: boolean) {
-			todosState[1](function (current: Todo[]) {
-				const _g_1: Todo[] = [];
+			busyIdsState[1](function (current: string[]) {
+				const _g_1: string[] = [];
 				let _g1_1: number = 0;
 				while (_g1_1 < current.length) {
-					const item: Todo = current[_g1_1]!;
+					const item: string = current[_g1_1]!;
 					++_g1_1;
-					if (item.id != id) {
+					if (item != targetId) {
 						_g_1.push(item);
 					};
 				};
 				return _g_1;
 			});
+		})["catch"](function (_) {
+			errorState[1]("Failed to update todo");
+			errorCanRetryState[1](false);
+			busyIdsState[1](function (current: string[]) {
+				const _g_2: string[] = [];
+				let _g1_2: number = 0;
+				while (_g1_2 < current.length) {
+					const item: string = current[_g1_2]!;
+					++_g1_2;
+					if (item != targetId) {
+						_g_2.push(item);
+					};
+				};
+				return _g_2;
+			});
+		});
+	}, [workspace]);
+	const handleDelete: ((arg0: string) => void) = useCallback(function (id: string) {
+		const targetId: string = id;
+		busyIdsState[1](function (current: string[]) {
+			if (current.indexOf(targetId) == -1) {
+				return current.concat([targetId]);
+			} else {
+				return current;
+			};
+		});
+		errorState[1]("");
+		errorCanRetryState[1](false);
+		Client.deleteTodo(id).then(function (_: boolean) {
+			todosState[1](function (current: Todo[]) {
+				const _g_3: Todo[] = [];
+				let _g1_3: number = 0;
+				while (_g1_3 < current.length) {
+					const item: Todo = current[_g1_3]!;
+					++_g1_3;
+					if (item.id != id) {
+						_g_3.push(item);
+					};
+				};
+				return _g_3;
+			});
 			workspace.announce("Removed task from ledger");
-			busyIdState[1]("");
+			busyIdsState[1](function (current: string[]) {
+				const _g_4: string[] = [];
+				let _g1_4: number = 0;
+				while (_g1_4 < current.length) {
+					const item: string = current[_g1_4]!;
+					++_g1_4;
+					if (item != targetId) {
+						_g_4.push(item);
+					};
+				};
+				return _g_4;
+			});
 		})["catch"](function (_) {
 			errorState[1]("Failed to delete todo");
 			errorCanRetryState[1](false);
-			busyIdState[1]("");
+			busyIdsState[1](function (current: string[]) {
+				const _g_5: string[] = [];
+				let _g1_5: number = 0;
+				while (_g1_5 < current.length) {
+					const item: string = current[_g1_5]!;
+					++_g1_5;
+					if (item != targetId) {
+						_g_5.push(item);
+					};
+				};
+				return _g_5;
+			});
 		});
 	}, [workspace]);
 	const items: Todo[] = todos;
 	const summary: TodoSummary = useMemo(function () {
 		let completedCount: number = 0;
-		let _g_2: number = 0;
-		while (_g_2 < items.length) {
-			const todo: Todo = items[_g_2]!;
-			++_g_2;
+		let _g_6: number = 0;
+		while (_g_6 < items.length) {
+			const todo: Todo = items[_g_6]!;
+			++_g_6;
 			if (todo.completed) {
 				++completedCount;
 			};
@@ -184,11 +242,11 @@ function Component(): JSX.Element {
 	const query: string = search;
 	const visibleTodos: Todo[] = useMemo(function () {
 		const needle: string = StringTools.trim(query).toLowerCase();
-		const _g_3: Todo[] = [];
-		let _g1_2: number = 0;
-		while (_g1_2 < items1.length) {
-			const todo: Todo = items1[_g1_2]!;
-			++_g1_2;
+		const _g_7: Todo[] = [];
+		let _g1_6: number = 0;
+		while (_g1_6 < items1.length) {
+			const todo: Todo = items1[_g1_6]!;
+			++_g1_6;
 			let matchesFilter: boolean;
 			switch (activeFilter._hx_index) {
 				case 0: {
@@ -206,10 +264,10 @@ function Component(): JSX.Element {
 			};
 			const matchesQuery: boolean = needle.length == 0 || todo.title.toLowerCase().indexOf(needle) != -1;
 			if (matchesFilter && matchesQuery) {
-				_g_3.push(todo);
+				_g_7.push(todo);
 			};
 		};
-		return _g_3;
+		return _g_7;
 	}, [items1, activeFilter, query]);
 	const onAdd: (() => void) = function () {
 		if (submitting) {
@@ -253,11 +311,11 @@ function Component(): JSX.Element {
 	} = {"id": "new-todo-input", "name": "title", "autoComplete": "off", "placeholder": "New todo"};
 	const errorView: ReactChild = (error != "") ? (errorCanRetry) ? <StatusBanner message={error} tone="error" onRetry={handleRetry} onDismiss={handleDismissError} /> : <StatusBanner message={error} tone="error" onDismiss={handleDismissError} /> : Register.unsafeCast<ReactChild>(null);
 	let noticeView: ReactChild;
-	const _g_4: string | null = workspace.notice;
-	if (_g_4 == null) {
+	const _g_8: string | null = workspace.notice;
+	if (_g_8 == null) {
 		noticeView = Register.unsafeCast<ReactChild>(null);
 	} else {
-		const text: string = _g_4;
+		const text: string = _g_8;
 		if (error == "") {
 			const noticeText: string = text;
 			noticeView = <StatusBanner message={noticeText} tone="success" onDismiss={workspace.dismissNotice} />;
@@ -279,14 +337,14 @@ function Component(): JSX.Element {
 			searchState[1]("");
 		}}> Reset filters </button></div></div>;
 	} else {
-		const _g_5: JSX.Element[] = [];
-		let _g1_3: number = 0;
-		while (_g1_3 < visibleTodos.length) {
-			const todo: Todo = visibleTodos[_g1_3]!;
-			++_g1_3;
-			_g_5.push(<TodoItemRow key={todo.id} todo={todo} busy={busyId == todo.id} onToggle={handleToggle} onDelete={handleDelete} />);
+		const _g_9: JSX.Element[] = [];
+		let _g1_7: number = 0;
+		while (_g1_7 < visibleTodos.length) {
+			const todo: Todo = visibleTodos[_g1_7]!;
+			++_g1_7;
+			_g_9.push(<TodoItemRow key={todo.id} todo={todo} busy={busyIds.indexOf(todo.id) != -1} onToggle={handleToggle} onDelete={handleDelete} />);
 		};
-		listBody = <ul className="todo-list" aria-label="Task entries">{_g_5}</ul>;
+		listBody = <ul className="todo-list" aria-label="Task entries">{_g_9}</ul>;
 	};
 	const footerMeta: JSX.Element = <span>One Haxe UI compiled to TSX, createElement TS, and classic ESM</span>;
 	const footerMeta1: string = TodoListPage.interopBanner();
@@ -303,6 +361,7 @@ function Component(): JSX.Element {
 		if (event.key == "Escape") {
 			titleState[1]("");
 			errorState[1]("");
+			errorCanRetryState[1](false);
 		};
 	}} />;
 	const tmp11: JSX.Element = <TodoListPage.PrettyButton label={(submitting) ? "Adding..." : "Add"} buttonType="submit" disabled={submitting} variant="primary" />;
