@@ -1,12 +1,24 @@
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { createWriteStream } from "node:fs";
-import { pipeline } from "node:stream/promises";
+import {
+  chmodSync,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import https from "node:https";
-import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  buildBundledLockfile,
+  collectBundledDependencyInventory,
+} from "./bundled-dependencies.js";
 
 // 2.7 identifies Git dependencies by repository and commit rather than the
 // Yarn alias's npm version. Keep the native fork checks in test:vulns too.
@@ -92,7 +104,7 @@ function platformInfo(): PlatformInfo {
   }
 }
 
-async function ensureOsvScanner(): Promise<string> {
+export async function ensureOsvScanner(): Promise<string> {
   const info = platformInfo();
   const cacheDir = path.join(
     os.homedir(),
@@ -128,19 +140,64 @@ async function ensureOsvScanner(): Promise<string> {
   return binPath;
 }
 
-const osvScanner = await ensureOsvScanner();
+export async function runRepositoryOsvScan(): Promise<void> {
+  const osvScanner = await ensureOsvScanner();
 
-// Scan every lockfile installed by a required repository test. The focused CSS
-// Modules tracer has its own npm package so it can prove the real processor and
-// loader without adding those packages to the compiler's runtime dependencies.
-// Note: This may perform network requests to OSV; it should be run in CI.
-const configPath = path.join(repoRoot, ".osv-scanner.toml");
-const lockfiles = [
-  "yarn.lock",
-  "tests/css-module-companions/provider/package-lock.json",
-];
-run(osvScanner, [
-  "scan",
-  ...lockfiles.flatMap((lockfile) => ["--lockfile", lockfile]),
-  ...(existsSync(configPath) ? ["--config", configPath] : []),
-]);
+  // 1. Scan lockfiles owned by the repository (root Yarn dependencies plus the
+  // focused CSS Modules tracer package-lock). Lockfile scans do NOT observe
+  // physical packages bundled inside tarballs (bundleDependencies), so those
+  // are enumerated and scanned in pass 2 with their own scoped config.
+  const configPath = path.join(repoRoot, ".osv-scanner.toml");
+  const lockfiles = [
+    "yarn.lock",
+    "tests/css-module-companions/provider/package-lock.json",
+  ];
+  console.log(`[osv-scan] Pass 1/2: lockfiles (${lockfiles.join(", ")})`);
+  run(osvScanner, [
+    "scan",
+    ...lockfiles.flatMap((lockfile) => ["--lockfile", lockfile]),
+    ...(existsSync(configPath) ? ["--config", configPath] : []),
+  ]);
+
+  // 2. Scan physical bundled dependencies installed under node_modules.
+  const inventory = collectBundledDependencyInventory(repoRoot);
+  const bundlerSummary =
+    inventory.bundlers.length === 0
+      ? "none"
+      : inventory.bundlers
+          .map((bundler) => `${bundler.name}@${bundler.version} (${bundler.bundledPackages.length} bundled)`)
+          .join(", ");
+  const uniquePackages = new Set(
+    inventory.packages.map((entry) => `${entry.name}@${entry.version}`)
+  ).size;
+  console.log(
+    `[osv-scan] Pass 2/2: installed bundled dependencies (${inventory.packages.length} physical package(s), ${uniquePackages} unique name@version across ${inventory.bundlers.length} bundler(s): ${bundlerSummary})`
+  );
+
+  if (inventory.packages.length === 0) {
+    return;
+  }
+
+  const bundledConfigPath = path.join(repoRoot, ".osv-scanner.bundled.toml");
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), "genes-osv-bundled-"));
+  try {
+    const bundledLockfilePath = path.join(tempDir, "package-lock.json");
+    writeFileSync(
+      bundledLockfilePath,
+      `${JSON.stringify(buildBundledLockfile(inventory), null, 2)}\n`,
+      "utf8"
+    );
+    run(osvScanner, [
+      "scan",
+      "--lockfile",
+      bundledLockfilePath,
+      ...(existsSync(bundledConfigPath) ? ["--config", bundledConfigPath] : []),
+    ]);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  await runRepositoryOsvScan();
+}

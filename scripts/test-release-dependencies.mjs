@@ -172,10 +172,15 @@ assert.deepEqual(qs.parse('a[b]=1&c=2'), {a:{b:'1'}, c:'2'});
 assert.equal(qs.stringify({a:['b','c']}, {arrayFormat:'comma'}), 'a=b%2Cc');
 assert.doesNotThrow(() => qs.stringify({a:[{toString:'x'}]}, {arrayFormat:'comma'}));
 
-// Direct genes-ts scripts run on patched tar@8.0.5 (listSync). Transitive
+// Direct genes-ts scripts run on patched tar@8.0.5 (listSync). Hoisted
 // tar@7.5.24 exists only under semantic-release -> @semantic-release/npm -> npm
-// (pacote, node-gyp, libnpmdiff), which release.config.cjs never loads.
+// (pacote, node-gyp, libnpmdiff). release.config.cjs never loads
+// @semantic-release/npm; repository test routes that run `npm` via Yarn select
+// node_modules/.bin/npm (npm@11.21.3), whose physical bundled copies under
+// node_modules/npm/node_modules/** are audited separately by Pass 2 of
+// scripts/osv-scan.ts and scripts/test-bundled-dependencies.ts.
 assert.equal(require('tar/package.json').version, '8.0.5', 'direct root tar');
+assert.equal(require('npm/package.json').version, '11.21.3', 'installed transitive npm');
 const releaseConfig = require('../release.config.cjs');
 assert.ok(Array.isArray(releaseConfig.plugins) && releaseConfig.plugins.length > 0, 'release.config.cjs plugins');
 for (const plugin of releaseConfig.plugins) {

@@ -1,9 +1,16 @@
-# OSV-Scanner configuration for genes-ts.
+# OSV-Scanner configuration for genes-ts lockfile scans.
+#
+# This config applies ONLY to Pass 1 of scripts/osv-scan.ts (yarn.lock and
+# tests/css-module-companions/provider/package-lock.json). Physical packages
+# bundled inside installed tarballs (such as node_modules/npm/node_modules/**)
+# are NOT observed by lockfile-only scans; Pass 2 of scripts/osv-scan.ts
+# enumerates and scans them separately against .osv-scanner.bundled.toml.
+# A passing lockfile scan alone is not whole-installed-tree clearance.
 #
 # Keep exceptions narrow and time-bounded. Prefer upgrading dependencies over
 # ignoring vulnerabilities.
 #
-# Removal and re-evaluation owner for all tar@7.5.24 exceptions below:
+# Removal and re-evaluation owner for all hoisted tar@7.5.24 exceptions below:
 # genes-x6hg, due before 2026-12-31.
 #
 # Why tar@7.5.24 remains in yarn.lock:
@@ -11,14 +18,16 @@
 #   scripts/test-tooling-package.ts) use patched tar@8.0.5 (tar.listSync), which
 #   fixes all 23 tar advisories (including GHSA-ph3c-p786-j4rp, also patched in
 #   tar@7.5.24).
-# - tar@7.5.24 exists in yarn.lock only under transitive devDependency
+# - Hoisted tar@7.5.24 exists in yarn.lock only under transitive devDependency
 #   semantic-release -> @semantic-release/npm -> npm -> {pacote, node-gyp,
 #   libnpmdiff}, which all require tar@^7.x (forcing breaking major tar@8 breaks
 #   pacote/lib/dir.js with TypeError: tar.c(...).on is not a function).
 # - genes-ts has no runtime npm dependencies, ships none of these packages, and
 #   release.config.cjs explicitly configures plugins without @semantic-release/npm
-#   (verified by scripts/test-release-dependencies.mjs), so the @semantic-release/npm
-#   / tar@7.5.24 subtree is never loaded by any build, test, or release workflow.
+#   (verified by scripts/test-release-dependencies.mjs). Repository test routes
+#   that spawn `npm` via Yarn select node_modules/.bin/npm (npm@11.21.3), which
+#   resolves its own bundled copies under node_modules/npm/node_modules/** (not
+#   these hoisted lockfile copies) and is audited separately in Pass 2.
 # - Remove all exceptions and drop the scoped tar@7.5.24 resolutions once upstream
 #   npm/pacote/node-gyp/libnpmdiff adopt tar@^8 or semantic-release stops pulling
 #   @semantic-release/npm. These are reachability and upstream-compatibility
