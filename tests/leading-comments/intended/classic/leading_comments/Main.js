@@ -11,7 +11,9 @@ import {Register} from "../genes/Register.js"
  * What: `translated` marks a call; `plain` is an unmarked call right after
  * it; `grouped` marks a non-primary value that must stay one operand;
  * `statement` marks a call used as a statement; `chosen` marks one branch of
- * a conditional. `main` prints one report that both profiles must match.
+ * a conditional; `awaited` marks a native `await`, which prints as a unary
+ * expression and must stay grouped under `.length`. `main` prints one report
+ * that both profiles must match.
  */
 export const Main = Register.hxClasses()["leading_comments.Main"] =
 class Main {
@@ -38,6 +40,9 @@ class Main {
 			return Main.greet("second");
 		};
 	}
+	static async awaited() {
+		return /* an awaited value */ (await Promise.resolve("abcd")).length;
+	}
 
 	/**
 	 * Prints one deterministic report.
@@ -47,13 +52,16 @@ class Main {
 	 * serialized `String`; it does not take part in the feature under test.
 	 */
 	static main() {
-		const report = Main.translated("Ada");
-		const report1 = Main.plain();
-		const report2 = Main.grouped(3, 4);
-		const report3 = Main.chosen(true) + "|" + Main.chosen(false);
+		const translated = Main.translated("Ada");
+		const plain = Main.plain();
+		const grouped = Main.grouped(3, 4);
+		const chosen = Main.chosen(true) + "|" + Main.chosen(false);
 		Main.statement();
-		const report4 = {"translated": report, "plain": report1, "grouped": report2, "chosen": report3, "events": Main.events.slice()};
-		console.log(JSON.stringify(report4));
+		const events = Main.events.slice();
+		Main.awaited().then(function (length) {
+			const report = {"translated": translated, "plain": plain, "grouped": grouped, "chosen": chosen, "awaited": length, "events": events};
+			return console.log(JSON.stringify(report));
+		});
 	}
 	static get __name__() {
 		return "leading_comments.Main"

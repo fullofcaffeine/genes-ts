@@ -1382,6 +1382,9 @@ class ExprEmitter extends Emitter {
    * destination type. A call is a primary expression, so a value that is not
    * one (an operator, a conditional, a function, an assertion) is grouped in
    * parentheses; otherwise `2 * marker(a + b)` would print as `2 * a + b`.
+   * A Haxe call that prints as raw syntax, such as `genes.js.Async.await(x)`
+   * (`await x`), is grouped too, so `marker(await(x)).length` prints
+   * `(await x).length` rather than `await x.length`.
    *
    * How: `CompilerInternal.leadingCommentMarkerCall` decodes the marker. The
    * macro is its only producer and already checked the comment, so a failure
@@ -1402,7 +1405,9 @@ class ExprEmitter extends Emitter {
         callee.pos);
     emitPos(callee.pos);
     write('/* ' + marker.text + ' */ ');
-    final group = !isPrimaryForLeadingComment(marker.value);
+    // A call that prints as raw syntax, such as native `await x`, is not primary either.
+    final group = !isPrimaryForLeadingComment(marker.value)
+      || rawSyntaxReceiverNeedsParens(marker.value);
     if (group)
       write('(');
     emitValue(marker.value);

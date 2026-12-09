@@ -11,7 +11,9 @@ import {Register} from "../genes/Register.js"
  * What: `translated` marks a call; `plain` is an unmarked call right after
  * it; `grouped` marks a non-primary value that must stay one operand;
  * `statement` marks a call used as a statement; `chosen` marks one branch of
- * a conditional. `main` prints one report that both profiles must match.
+ * a conditional; `awaited` marks a native `await`, which prints as a unary
+ * expression and must stay grouped under `.length`. `main` prints one report
+ * that both profiles must match.
  */
 export class Main {
 	declare static events: string[];
@@ -38,6 +40,9 @@ export class Main {
 			return Main.greet("second");
 		};
 	}
+	static async awaited(): globalThis.Promise<number> {
+		return /* an awaited value */ (await globalThis.Promise.resolve("abcd")).length;
+	}
 
 	/**
 	 * Prints one deterministic report.
@@ -52,14 +57,18 @@ export class Main {
 		const grouped: number = Main.grouped(3, 4);
 		const chosen: string = Main.chosen(true) + "|" + Main.chosen(false);
 		Main.statement();
-		const report: {
-			chosen: string,
-			events: string[],
-			grouped: number,
-			plain: string,
-			translated: string
-		} = {"translated": translated, "plain": plain, "grouped": grouped, "chosen": chosen, "events": Main.events.slice()};
-		console.log(JSON.stringify(report));
+		const events: string[] = Main.events.slice();
+		Main.awaited().then(function (length: number) {
+			const report: {
+				awaited: number,
+				chosen: string,
+				events: string[],
+				grouped: number,
+				plain: string,
+				translated: string
+			} = {"translated": translated, "plain": plain, "grouped": grouped, "chosen": chosen, "awaited": length, "events": events};
+			return console.log(JSON.stringify(report));
+		});
 	}
 	static get __name__(): string {
 		return "leading_comments.Main"

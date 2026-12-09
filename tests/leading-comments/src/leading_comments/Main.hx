@@ -1,6 +1,8 @@
 package leading_comments;
 
 import genes.LeadingComment;
+import genes.js.Async.await;
+import js.lib.Promise;
 
 /**
  * Leading block comments on emitted expressions, in both output profiles.
@@ -13,7 +15,9 @@ import genes.LeadingComment;
  * What: `translated` marks a call; `plain` is an unmarked call right after
  * it; `grouped` marks a non-primary value that must stay one operand;
  * `statement` marks a call used as a statement; `chosen` marks one branch of
- * a conditional. `main` prints one report that both profiles must match.
+ * a conditional; `awaited` marks a native `await`, which prints as a unary
+ * expression and must stay grouped under `.length`. `main` prints one report
+ * that both profiles must match.
  */
 class Main {
   static var events: Array<String> = [];
@@ -50,6 +54,13 @@ class Main {
       greet("first")) : greet("second");
   }
 
+  @:async
+  public static function awaited(): Int {
+    return LeadingComment.value("an awaited value",
+      await(Promise.resolve("abcd")))
+      .length;
+  }
+
   /**
    * Prints one deterministic report.
    *
@@ -58,16 +69,22 @@ class Main {
    * serialized `String`; it does not take part in the feature under test.
    */
   public static function main(): Void {
-    final report = {
-      translated: translated("Ada"),
-      plain: plain(),
-      grouped: grouped(3, 4),
-      chosen: chosen(true) + "|" + chosen(false),
-      events: {
-        statement();
-        events.copy();
-      }
-    };
-    js.Syntax.code('console.log({0})', haxe.Json.stringify(report));
+    final translated = translated("Ada");
+    final plain = plain();
+    final grouped = grouped(3, 4);
+    final chosen = chosen(true) + "|" + chosen(false);
+    statement();
+    final events = events.copy();
+    awaited().then(length -> {
+      final report = {
+        translated: translated,
+        plain: plain,
+        grouped: grouped,
+        chosen: chosen,
+        awaited: length,
+        events: events
+      };
+      js.Syntax.code('console.log({0})', haxe.Json.stringify(report));
+    });
   }
 }

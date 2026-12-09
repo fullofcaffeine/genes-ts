@@ -61,13 +61,15 @@ for (const [generated, intended] of [
 
 runGeneratedTypeScriptMatrix("tests/leading-comments/tsconfig.json");
 
-// Hand-written: each marked call runs once, where it was written, and the
-// grouped sum stays one operand (2 * (3 + 4)).
+// Hand-written: each marked call runs once, where it was written, the
+// grouped sum stays one operand (2 * (3 + 4)), and the awaited string's
+// length is read after the await ("abcd".length).
 const expected = {
   translated: "Hello Ada",
   plain: "Hello plain",
   grouped: 14,
   chosen: "Hello first|Hello second",
+  awaited: 4,
   events: ["Ada", "plain", "first", "second", "statement"]
 };
 deepStrictEqual(JSON.parse(lastLine(capture("node",
@@ -81,8 +83,12 @@ const negatives = [
   ["ComputedComment", [], "GENES-LEADING-COMMENT-AUTHORING-001", "ComputedComment.hx:7:"],
   ["InterpolatedComment", [], "GENES-LEADING-COMMENT-AUTHORING-001", "InterpolatedComment.hx:7:"],
   ["EndsComment", [], "GENES-LEADING-COMMENT-AUTHORING-002] LeadingComment.value comment must not contain */", "EndsComment.hx:7:"],
-  ["LineBreak", [], "GENES-LEADING-COMMENT-AUTHORING-002] LeadingComment.value comment must be one line", "LineBreak.hx:7:"],
+  ["LineBreak", [], "GENES-LEADING-COMMENT-AUTHORING-002] LeadingComment.value comment must be one line, without control characters or line separators", "LineBreak.hx:7:"],
+  // JavaScript line terminators that are not control characters: inside the comment they would end `return`.
+  ["LineSeparator", [], "GENES-LEADING-COMMENT-AUTHORING-002] LeadingComment.value comment must be one line, without control characters or line separators", "LineSeparator.hx:8:"],
+  ["ParagraphSeparator", [], "GENES-LEADING-COMMENT-AUTHORING-002] LeadingComment.value comment must be one line, without control characters or line separators", "ParagraphSeparator.hx:8:"],
   ["EmptyComment", [], "GENES-LEADING-COMMENT-AUTHORING-002] LeadingComment.value comment must hold text", "EmptyComment.hx:7:"],
+  ["BlankComment", [], "GENES-LEADING-COMMENT-AUTHORING-002] LeadingComment.value comment must hold text", "BlankComment.hx:8:"],
   ["DirectMarker", [], "GENES-LEADING-COMMENT-MARKER-001", "DirectMarker.hx:9:"],
   ["Inactive", ["-D", "genes.disable"], "GENES-LEADING-COMMENT-TARGET-001", "Inactive.hx:8:"]
 ] as const;
@@ -102,4 +108,4 @@ for (const [name, defines, diagnostic, location] of negatives) {
   }
 }
 
-console.log("leading-comments:ok (reviewed TS + classic source, typed TS lanes, runtime, 7 negatives)");
+console.log(`leading-comments:ok (reviewed TS + classic source, typed TS lanes, runtime, ${negatives.length} negatives)`);

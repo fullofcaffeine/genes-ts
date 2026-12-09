@@ -368,25 +368,48 @@ class CompilerInternal {
    * Returns why `text` cannot be a leading block comment, or null when it can.
    *
    * Why: the comment is printed verbatim between the block-comment markers,
-   * so it must not close the comment early, and a line break would let the
-   * comment span lines that tools such as extractors read separately. Empty
-   * text is refused because the marker would then print nothing useful.
+   * so it must not close the comment early. It must also stay on one line:
+   * JavaScript treats a block comment that contains a line terminator as a
+   * line break, so automatic semicolon insertion would end `return` or
+   * `throw` before the value: `return`, then a comment holding U+2028, then
+   * `f()` returns `undefined` without calling `f`, and the same `throw` is a
+   * syntax error. The terminators are
+   * LF and CR, which the control-character check covers, and U+2028 and
+   * U+2029. Text that is only white space is refused because the marker would
+   * then print nothing useful.
    *
    * What/How: `genes.LeadingComment.value` reports this reason as an
    * authoring error at the call; `leadingCommentMarkerCall` refuses the same
    * text again if the internal marker is called directly.
    */
   public static function leadingCommentProblem(text: String): Null<String> {
-    if (StringTools.trim(text).length == 0)
-      return 'must hold text';
-    if (text.indexOf('*/') >= 0)
+    if (text.indexOf('*' + '/') >= 0)
       return 'must not contain */, which would end the block comment';
+    var hasText = false;
     for (index in 0...text.length) {
       final code = text.charCodeAt(index);
-      if (code < 0x20 || code == 0x7f)
-        return 'must be one line without control characters';
+      if (code == null
+        || code < 0x20
+        || code == 0x7f
+        || code == 0x2028
+        || code == 0x2029)
+        return
+          'must be one line, without control characters or line separators';
+      if (!isUnicodeSpace(code))
+        hasText = true;
     }
-    return null;
+    return hasText ? null : 'must hold text';
+  }
+
+  /**
+   * Reports whether a code point is white space for `leadingCommentProblem`:
+   * the ASCII space and the Unicode space separators, which print as blank
+   * text. (Control characters are refused before this is asked.)
+   */
+  static function isUnicodeSpace(code: Int): Bool {
+    return code == 0x20 || code == 0xa0 || code == 0x1680
+      || (code >= 0x2000 && code <= 0x200a) || code == 0x202f
+      || code == 0x205f || code == 0x3000 || code == 0xfeff;
   }
 
   /**
