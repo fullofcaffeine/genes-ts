@@ -29,6 +29,11 @@ typedef NativeAsyncMarkerCall = {
   final value: TypedExpr;
 }
 
+typedef LeadingCommentMarkerCall = {
+  final text: String;
+  final value: TypedExpr;
+}
+
 #if genes.lexical_binding_inventory
 typedef LexicalBindingQueryMarkerCall = {
   final group: String;
@@ -92,6 +97,8 @@ class CompilerInternal {
   public static inline final DYNAMIC_BINDING_DECLARATION_MARKER_MODULE = 'genes.internal.DynamicBindingDeclarationMarker';
   public static inline final UNDEFINABLE_PRESENT_MARKER_MODULE = 'genes.internal.UndefinablePresentMarker';
   public static inline final NATIVE_ASYNC_MARKER_MODULE = 'genes.internal.NativeAsyncMarker';
+  public static inline final LEADING_COMMENT_MARKER_MODULE = 'genes.internal.LeadingCommentMarker';
+  static inline final LEADING_COMMENT_MARKER_FIELD = '__emit';
   #if genes.lexical_binding_inventory
   public static inline final LEXICAL_BINDING_QUERY_MARKER_MODULE = 'genes.internal.LexicalBindingQueryMarker';
   #end
@@ -352,6 +359,67 @@ class CompilerInternal {
         TFun(_, resultType)
       ] if (owner.module == UNDEFINABLE_PRESENT_MARKER_MODULE):
         {value: value, resultType: resultType};
+      default:
+        null;
+    }
+  }
+
+  /**
+   * Returns why `text` cannot be a leading block comment, or null when it can.
+   *
+   * Why: the comment is printed verbatim between the block-comment markers,
+   * so it must not close the comment early, and a line break would let the
+   * comment span lines that tools such as extractors read separately. Empty
+   * text is refused because the marker would then print nothing useful.
+   *
+   * What/How: `genes.LeadingComment.value` reports this reason as an
+   * authoring error at the call; `leadingCommentMarkerCall` refuses the same
+   * text again if the internal marker is called directly.
+   */
+  public static function leadingCommentProblem(text: String): Null<String> {
+    if (StringTools.trim(text).length == 0)
+      return 'must hold text';
+    if (text.indexOf('*/') >= 0)
+      return 'must not contain */, which would end the block comment';
+    for (index in 0...text.length) {
+      final code = text.charCodeAt(index);
+      if (code < 0x20 || code == 0x7f)
+        return 'must be one line without control characters';
+    }
+    return null;
+  }
+
+  /**
+   * Returns whether a callee is the exact leading-comment marker field.
+   *
+   * Every call expression passes through this check in both emitters, so the
+   * field name (the text of a field reference) is compared before the owner
+   * declaration is copied with `ref.get()`.
+   */
+  public static function isLeadingCommentMarkerCallee(callee: TypedExpr): Bool {
+    return switch callee.expr {
+      case TField(_, FStatic(owner, field)): field.toString() == LEADING_COMMENT_MARKER_FIELD && owner.get()
+          .module == LEADING_COMMENT_MARKER_MODULE;
+      default:
+        false;
+    }
+  }
+
+  /**
+   * Decodes one leading-comment marker call: its literal text and its value.
+   *
+   * Returns null when the callee is not the marker or the call does not have
+   * the shape `genes.LeadingComment.value` produces: a string literal that
+   * `leadingCommentProblem` accepts, and one value.
+   */
+  public static function leadingCommentMarkerCall(callee: TypedExpr,
+      arguments: Array<TypedExpr>): Null<LeadingCommentMarkerCall> {
+    if (!isLeadingCommentMarkerCallee(callee))
+      return null;
+    return switch arguments {
+      case [{expr: TConst(TString(text))}, value]
+        if (leadingCommentProblem(text) == null):
+        {text: text, value: value};
       default:
         null;
     }

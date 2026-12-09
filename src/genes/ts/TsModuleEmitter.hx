@@ -781,6 +781,8 @@ class TsModuleEmitter extends JsModuleEmitter {
       inValue: Bool, callExpression: Null<TypedExpr> = null) {
     if (emitPlannedTemplateLiteralCall(e, params))
       return;
+    if (emitLeadingCommentCall(e, params))
+      return;
     if (emitPlannedJsxCall(callExpression, e, params))
       return;
     if (CompilerInternal.isUndefinablePresentMarkerCallee(e)) {
