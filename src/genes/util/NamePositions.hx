@@ -10,21 +10,22 @@ import haxe.macro.ExprTools;
  * Why: Haxe records where each declared name is written, and editors use it:
  * go-to-definition answers with that range. Some of these positions live in
  * fields that the `haxe.macro.Expr` typedefs do not declare (`name_pos` of a
- * function argument and of a catch variable, written by `encode_fun` and
- * `encode_expr` in Haxe's `macroApi.ml`), and Haxe 4.3's `ExprTools.map`
- * does not copy the declared `namePos` of a local variable either. A macro
+ * function argument, a catch variable, and an object-literal key, written by
+ * `encode_fun` and `encode_expr` in Haxe's `macroApi.ml`), and Haxe 4.3's
+ * `ExprTools.map` does not copy the declared `namePos` of a local variable
+ * either. A macro
  * that rebuilds such an object therefore loses the position: definition on a
- * parameter or a catch variable answered `[null]`, and definition on a local
- * variable selected its whole declaration, in every module that a global
- * Genes build macro processed.
+ * parameter, a catch variable, or an object-literal key answered `[null]`,
+ * and definition on a local variable selected its whole declaration, in
+ * every module that a global Genes build macro processed.
  *
  * What: `argWithType` and `argWithValue` copy a function argument with one
  * changed field. `map` is `ExprTools.map` that keeps the name position of the
- * local variables and catch variables it rebuilds. The originals are not
- * changed.
+ * local variables, catch variables, and object-literal keys it rebuilds. The
+ * originals are not changed.
  *
- * How: `Reflect.copy` copies every field of an argument or catch object,
- * declared or not. A local variable gets only its `namePos` back: `map`
+ * How: `Reflect.copy` copies every field of an argument, catch, or
+ * object-field object, declared or not. A local variable gets only its `namePos` back: `map`
  * still drops local-variable metadata, as Haxe 4.3's `map` does. Restoring
  * that metadata would change generated output, because Haxe's `@:this`
  * metadata lets the inliner place an abstract constructor's value without a
@@ -49,7 +50,8 @@ class NamePositions {
 
   /**
    * Returns `ExprTools.map(expr, f)` with the name positions of the local
-   * variables and catch variables that it rebuilt restored.
+   * variables, catch variables, and object-literal keys that it rebuilt
+   * restored.
    */
   public static function map(expr: Expr, f: Expr->Expr): Expr {
     final mapped = ExprTools.map(expr, f);
@@ -62,9 +64,24 @@ class NamePositions {
           for (index in 0...before.length)
             catchWithExpr(before[index], after[index].expr)
         ]);
+      case [EObjectDecl(before), EObjectDecl(after)]:
+        mapped.expr = EObjectDecl([
+          for (index in 0...before.length)
+            objectFieldWithExpr(before[index], after[index].expr)
+        ]);
       default:
     }
     return mapped;
+  }
+
+  static function objectFieldWithExpr(field: ObjectField,
+      expr: Expr): ObjectField {
+    final copy = Reflect.copy(field);
+    // `Reflect.copy` is typed for a nullable input; `field` is never null.
+    if (copy == null)
+      throw 'Genes could not copy the object field ${field.field}';
+    copy.expr = expr;
+    return copy;
   }
 
   static function catchWithExpr(clause: Catch, expr: Expr): Catch {

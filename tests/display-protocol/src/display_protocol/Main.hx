@@ -57,6 +57,10 @@ class Main {
     return <Card label="aliased" />;
   }
 
+  static function direct(): Element {
+    return Badge({label: "direct"});
+  }
+
   static function recover(): String {
     try {
       throw "failed";
@@ -77,12 +81,19 @@ class Main {
   }
   #end
 
+  #if display_protocol_empty_section
+  static function emptySection(): Element {
+    return <b>{}</b>;
+  }
+  #end
+
   static function main(): Void {
     final plain = "control".length;
     delayed(plain).then(value -> trace(value));
     trace(view("x", ["a"]) != null
       && aliased() != null
       && plain > show("y") + withDefault() + recover().length
-      && findName(["abcd"]) != null);
+      && findName(["abcd"]) != null
+      && Plain.twice(1) > 0);
   }
 }

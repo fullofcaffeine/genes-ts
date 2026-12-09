@@ -2047,30 +2047,33 @@
       ],
       "evidence": [
         "haxe-compile",
+        "compiler-server",
         "policy"
       ],
       "ownerPaths": [
         "scripts/test-display-protocol.ts",
         "tests/display-protocol"
       ],
-      "proves": "Haxe editor requests (hover, definition, completion) answer exactly for authored HXX expressions, unfinished tag names, and callbacks, and go-to-definition returns the declared name range of parameters, local and catch variables, and methods that Genes build macros process, while a normal build with an unknown tag still fails.",
-      "doesNotProve": "Prop-name answers, signature help, intrinsic tag names, compiler-server display sessions, and a real editor client remain outside this fixture.",
+      "proves": "Haxe editor requests (hover, definition, completion) answer exactly for authored HXX expressions, unfinished tag names, and callbacks, in cold processes and through a compilation server after a build, and go-to-definition returns the declared name range of parameters, local and catch variables, object-literal keys, and methods that Genes build macros process, while normal builds with an unknown tag or an empty section still fail.",
+      "doesNotProve": "Prop-name answers, signature help, intrinsic tag names, markup typed into a file that had none at its last server build, and a real editor client remain outside this fixture.",
       "owners": [
         "scripts/test-display-protocol.ts",
         "tests/display-protocol"
       ],
       "families": [
         "compiler",
+        "compiler-server",
         "policy"
       ],
       "capabilities": [
         "haxe-compile",
+        "compiler-server",
         "policy"
       ],
       "ring": "R0",
       "size": "medium",
       "alwaysRun": false,
-      "timeoutSeconds": 600,
+      "timeoutSeconds": 1200,
       "historicalDurationMs": null,
       "cacheMode": "cold",
       "command": "yarn test:display-protocol",

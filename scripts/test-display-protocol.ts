@@ -10,20 +10,25 @@
  * failed as an unknown identifier, and go-to-definition on any function
  * parameter answered `[null]`.
  *
- * What: each question below is one cold `haxe build.hxml --display <json>`
- * call against `tests/display-protocol`. Every answer is compared exactly:
+ * What: each question below is one `haxe build.hxml --display <json>` call
+ * against `tests/display-protocol`, first in cold processes and then, for a
+ * subset, through a compilation server (`haxe --wait`) after a normal build,
+ * which is how editors run Haxe. Every answer is compared exactly:
  * the kind, name, and type of a hover item; the source range of a hover and
  * of a definition; and the names and kinds of completion items. A substring
  * match on the answer would also accept a hover on the markup literal
  * itself, so none is used. A normal build of the same source must compile,
- * and a normal build with an unknown tag must still fail with Haxe's error.
+ * and normal builds with an unknown tag or an empty `{}` section must still
+ * fail with their errors.
  *
  * How: a question names a unique marker in the source and the cursor offset
  * inside it; the expected source range names a marker and the target text
  * inside it, and is converted to the protocol's zero-based line and
  * character. Questions with `edit` send an unsaved editor buffer
- * (`contents`). Independent questions run a few at a time; display requests
- * write no output, so they cannot disturb each other.
+ * (`contents`). Independent cold questions run a few at a time; display
+ * requests write no output, so they cannot disturb each other. The server
+ * questions run in order on one owned server, which is stopped afterwards
+ * even when a question fails.
  *
  * See also: `docs/typescript-target/REACT_HXX.md#editor-support` and
  * `src/genes/react/internal/HxxDisplay.hx`.
@@ -34,13 +39,21 @@ import { readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  OwnedHaxeCompilerServer,
+  selectedHaxeCompiler
+} from "./compiler-server-lifecycle.js";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDirectory, "../..");
 const sourceFile = "tests/display-protocol/src/display_protocol/Main.hx";
+const plainFile = "tests/display-protocol/src/display_protocol/Plain.hx";
 const typescriptBuild = "tests/display-protocol/build.hxml";
 const classicBuild = "tests/display-protocol/build-classic.hxml";
-const savedSource = readFileSync(path.join(repoRoot, sourceFile), "utf8");
+
+function saved(file: string): string {
+  return readFileSync(path.join(repoRoot, file), "utf8");
+}
 
 type Method = "display/hover" | "display/definition" | "display/completion";
 
@@ -54,6 +67,8 @@ type Question = {
   readonly name: string;
   readonly method: Method;
   readonly hxml?: string;
+  /** The source file of the cursor; `Main.hx` when omitted. */
+  readonly file?: string;
   /** Unique text around the cursor, in the buffer that the question sends. */
   readonly marker: string;
   /** Cursor offset inside `marker`. */
@@ -75,12 +90,14 @@ function array(value: unknown, label: string): ReadonlyArray<unknown> {
   return value;
 }
 
-function bufferFor(edit: Edit | undefined): string {
+function bufferFor(question: Question): string {
+  const source = saved(question.file ?? sourceFile);
+  const edit = question.edit;
   if (edit === undefined)
-    return savedSource;
-  strictEqual(savedSource.split(edit.from).length, 2,
+    return source;
+  strictEqual(source.split(edit.from).length, 2,
     `edit text must occur once: ${edit.from}`);
-  return savedSource.replace(edit.from, edit.to);
+  return source.replace(edit.from, edit.to);
 }
 
 function uniqueIndex(source: string, marker: string): number {
@@ -159,15 +176,16 @@ function fieldTypeText(type: unknown): string {
   return `(${parameters.join(", ")}) -> ${typePath(args.ret)}`;
 }
 
-function expectDefinition(marker: string, target: string) {
+function expectDefinition(marker: string, target: string,
+    file = sourceFile) {
   return (result: unknown): void => {
     const locations = array(result, "definition result");
     strictEqual(locations.length, 1,
       `one definition expected: ${JSON.stringify(result)}`);
     const location = object(locations[0], "definition location");
-    ok(String(location.file).endsWith(sourceFile),
+    ok(String(location.file).endsWith(file),
       `definition file: ${String(location.file)}`);
-    deepStrictEqual(location.range, rangeOf(savedSource, marker, target),
+    deepStrictEqual(location.range, rangeOf(saved(file), marker, target),
       "definition range");
   };
 }
@@ -428,6 +446,21 @@ const questions: ReadonlyArray<Question> = [
     check: expectDefinition("static function delayed(", "delayed")
   },
   {
+    name: "definition of an object-literal key",
+    method: "display/definition",
+    marker: "label: \"direct\"",
+    cursor: 2,
+    check: expectDefinition("final label: String;", "label")
+  },
+  {
+    name: "hover on an object-literal key",
+    method: "display/hover",
+    marker: "label: \"direct\"",
+    cursor: 2,
+    check: expectHover("ClassField", "label", "String", "label: \"direct\"",
+      "label")
+  },
+  {
     name: "hover outside markup (control)",
     method: "display/hover",
     marker: "plain > show",
@@ -470,23 +503,49 @@ const questions: ReadonlyArray<Question> = [
   }
 ];
 
-function ask(question: Question): Promise<unknown> {
-  const source = bufferFor(question.edit);
+/** The JSON-RPC request and command arguments for one question. */
+function displayArgs(question: Question): string[] {
+  const source = bufferFor(question);
   const offset = uniqueIndex(source, question.marker) + question.cursor;
   const request = {
     jsonrpc: "2.0",
     id: 1,
     method: question.method,
     params: {
-      file: sourceFile,
+      file: question.file ?? sourceFile,
       offset,
       wasAutoTriggered: false,
       ...(question.edit === undefined ? {} : { contents: source })
     }
   };
-  const hxml = question.hxml ?? typescriptBuild;
+  return [question.hxml ?? typescriptBuild, "--display", JSON.stringify(request)];
+}
+
+function answerOf(question: Question, output: string): unknown {
+  try {
+    const response = object(JSON.parse(output), "response");
+    ok(response.error === undefined,
+      `protocol error: ${JSON.stringify(response.error)}`);
+    return object(response.result, "response result").result;
+  } catch (failure) {
+    throw new Error(`${question.name}: ${String(failure)}\n${output}`);
+  }
+}
+
+/**
+ * Asks one question in a new `haxe` process, or through the compilation
+ * server at `connect`. Display answers can be megabytes (a toplevel
+ * completion lists every type), so the client output is read in full here
+ * rather than through the server helper's bounded log.
+ */
+function ask(question: Question,
+    connect?: { binary: string, port: number }): Promise<unknown> {
+  const command = connect?.binary ?? "haxe";
+  const args = connect === undefined
+    ? displayArgs(question)
+    : ["--connect", `127.0.0.1:${connect.port}`, ...displayArgs(question)];
   return new Promise((resolve, reject) => {
-    execFile("haxe", [hxml, "--display", JSON.stringify(request)],
+    execFile(command, args,
       { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
       (error, stdout, stderr) => {
         const output = `${stdout}${stderr}`.trim();
@@ -495,18 +554,21 @@ function ask(question: Question): Promise<unknown> {
           return;
         }
         try {
-          const response = object(JSON.parse(output), "response");
-          ok(response.error === undefined,
-            `protocol error: ${JSON.stringify(response.error)}`);
-          resolve(object(response.result, "response result").result);
+          resolve(answerOf(question, output));
         } catch (failure) {
-          reject(new Error(`${question.name}: ${String(failure)}\n${output}`));
+          reject(failure);
         }
       });
   });
 }
 
-async function askAll(): Promise<void> {
+function failureText(question: Question, failure: unknown): string {
+  return `${question.name}: ${failure instanceof Error
+    ? failure.message
+    : String(failure)}`;
+}
+
+async function askAllCold(): Promise<void> {
   const failures: string[] = [];
   let next = 0;
   const workerCount = Math.max(1, Math.min(4, availableParallelism() - 1));
@@ -514,17 +576,93 @@ async function askAll(): Promise<void> {
     while (next < questions.length) {
       const question = questions[next++];
       try {
-        question.check(await ask(question), bufferFor(question.edit));
+        question.check(await ask(question), bufferFor(question));
       } catch (failure) {
-        failures.push(`${question.name}: ${failure instanceof Error
-          ? failure.message
-          : String(failure)}`);
+        failures.push(failureText(question, failure));
       }
     }
   }
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
   strictEqual(failures.length, 0,
     `${failures.length} display question(s) failed:\n${failures.join("\n\n")}`);
+}
+
+function question(name: string): Question {
+  const found = questions.find((candidate) => candidate.name === name);
+  ok(found !== undefined, `no display question named ${name}`);
+  return found;
+}
+
+/**
+ * Questions for a compilation server that has already built the fixture.
+ *
+ * On a server, Haxe keeps the typed module of each built file and, for an
+ * editor request, types only the field under the cursor again from its
+ * unprocessed syntax (`DisplayTexpr.check_display_file`), without build
+ * macros. Inside markup, that used to fail with "Markup literals must be
+ * processed by a macro". `Plain.hx` holds no markup and must keep that fast
+ * path.
+ */
+const warmQuestions: ReadonlyArray<Question> = [
+  question("hover on an attribute value"),
+  question("definition of a component tag"),
+  question("field completion inside a field name"),
+  question("toplevel completion of an unfinished tag name"),
+  question("definition of a local variable used as a tag"),
+  question("hover on a callback parameter in a callback body"),
+  question("definition of an object-literal key"),
+  question("definition of a module function whose body holds a lambda"),
+  {
+    name: "definition in a file without markup",
+    method: "display/definition",
+    file: plainFile,
+    marker: "plainArg * 2",
+    cursor: 2,
+    check: expectDefinition("twice(plainArg: Int)", "plainArg", plainFile)
+  }
+];
+
+async function askWarm(connect: { binary: string, port: number },
+    label: string, asked: ReadonlyArray<Question>): Promise<string[]> {
+  const failures: string[] = [];
+  for (const entry of asked) {
+    try {
+      entry.check(await ask(entry, connect), bufferFor(entry));
+    } catch (failure) {
+      failures.push(`${label} ${failureText(entry, failure)}`);
+    }
+  }
+  return failures;
+}
+
+/**
+ * Builds the fixture through one owned compilation server, then asks the
+ * warm questions; repeats one question after a `--no-output` build, the
+ * other way editors build. The server is always stopped.
+ */
+async function askAllWarm(): Promise<void> {
+  const compiler = selectedHaxeCompiler(repoRoot);
+  const server = await OwnedHaxeCompilerServer.start(repoRoot, compiler);
+  server.installSignalCleanup();
+  const connect = { binary: compiler.binary, port: server.port };
+  try {
+    const build = await server.compile([typescriptBuild], "warm build",
+      300_000);
+    strictEqual(build.code, 0,
+      `warm build failed:\n${build.stdout}${build.stderr}\n${server.logs}`);
+    const failures = await askWarm(connect, "warm:", warmQuestions);
+    const noOutput = await server.compile([typescriptBuild, "--no-output"],
+      "warm --no-output build", 300_000);
+    strictEqual(noOutput.code, 0,
+      `warm --no-output build failed:\n${noOutput.stdout}${noOutput.stderr}`);
+    failures.push(...await askWarm(connect, "warm after --no-output:",
+      [question("hover on an attribute value")]));
+    strictEqual(failures.length, 0,
+      `${failures.length} warm display question(s) failed:\n`
+      + failures.join("\n\n"));
+  } finally {
+    await server.stop();
+  }
 }
 
 function compile(hxml: string, defines: ReadonlyArray<string> = []) {
@@ -538,14 +676,22 @@ for (const hxml of [typescriptBuild, classicBuild]) {
     `${hxml} must compile normally:\n${build.stdout}${build.stderr}`);
 }
 
-// The display-only tag path must not hide a real error from a normal build.
-const unknownTag = compile(typescriptBuild, ["display_protocol_unknown_tag"]);
-strictEqual(unknownTag.status === 0, false,
-  "a normal build with an unknown tag must fail");
-ok(`${unknownTag.stdout}${unknownTag.stderr}`.includes("Unknown identifier : Bad"),
-  `a normal build must report the unknown tag:\n${unknownTag.stdout}${unknownTag.stderr}`);
+// The display-only paths must not hide a real error from a normal build.
+for (const [define, message] of [
+  ["display_protocol_unknown_tag", "Unknown identifier : Bad"],
+  ["display_protocol_empty_section", "Empty `{}` expression in jsx()"]
+] as const) {
+  const failing = compile(typescriptBuild, [define]);
+  const output = `${failing.stdout}${failing.stderr}`;
+  strictEqual(failing.status === 0, false,
+    `a normal build with -D ${define} must fail`);
+  ok(output.includes(message),
+    `a normal build with -D ${define} must report ${message}:\n${output}`);
+}
 
-await askAll();
+await askAllCold();
+await askAllWarm();
 
-console.log(`display-protocol:ok (${questions.length} exact display answers; `
-  + "genes-ts and classic builds; unknown tag still fails a normal build)");
+console.log(`display-protocol:ok (${questions.length} exact cold answers and `
+  + `${warmQuestions.length + 1} through a compilation server; genes-ts and `
+  + "classic builds; unknown tag and empty section still fail a normal build)");

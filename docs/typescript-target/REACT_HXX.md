@@ -155,7 +155,8 @@ plain Haxe, in every module that Genes' build macros process and in both
 output profiles: parameters (of methods, local functions, `@:async`
 functions, and markup callbacks, with or without a default value), local
 variables (also a local variable used as a tag, such as `final Card = Badge;
-<Card />`), catch variables, and methods. Before this support, a hover or
+<Card />`), catch variables, object-literal keys, and methods. Before this
+support, a hover or
 definition request inside markup failed with `jsx() expects a string
 literal`, completion listed every compiler metadata name, an unfinished tag
 name failed as an unknown identifier, definition on a parameter or a catch
@@ -174,6 +175,19 @@ macros now keep the objects they change, or copy them with those positions
 markup nodes. A normal build creates no marker, and its generated
 JavaScript and TypeScript are unchanged.
 
+**On a compilation server.** Editors run the Haxe compilation server
+(`haxe --wait`). After a build, the server keeps each file's typed module.
+For an editor request, Haxe then types only the field under the cursor
+again, from its unprocessed syntax and without build macros. Inside markup
+that failed with `Markup literals must be processed by a macro`. Genes
+therefore invalidates the display file for an editor request with a cursor
+when the file's classes held markup at their last build, so the server types
+the module with its build macros, as it does without a server. The cost is
+the same as an edit of that file: the request retypes the module, and the next
+build retypes the modules that depend on it. Files without markup keep
+Haxe's fast path. One case is not covered: markup typed into a file that had
+none when it was last built answers only after the next build.
+
 Not answered yet: prop names (`label` in `<Badge label={x} />`), intrinsic tag
 names such as `div`, and signature help inside markup. With the cursor between
 the dot and an existing field name (`{props.|label}`), Haxe's own parser for
@@ -181,8 +195,9 @@ macro strings reports `Unexpected label`; completion after a newly typed dot
 (`{props.|}`) works.
 
 `yarn test:display-protocol` asks the compiler each of these questions in a
-cold process and compares the exact answers: item kinds, names, types, and
-source ranges.
+cold process, asks a subset again through a compilation server after a
+normal build and after a `--no-output` build, and compares the exact answers:
+item kinds, names, types, and source ranges.
 
 ## Output capability table
 
