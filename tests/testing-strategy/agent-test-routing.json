@@ -2058,7 +2058,7 @@
         "scripts/test-react-hooks.ts",
         "tests/react-hooks"
       ],
-      "proves": "The named React hook semantics, analyzer rules, placement diagnostics, snapshots, and profile outputs remain aligned.",
+      "proves": "The named React hook semantics, analyzer rules, placement diagnostics, HXX list-key diagnostics, snapshots, and profile outputs remain aligned.",
       "doesNotProve": "Hook fixtures do not establish every React library or browser integration.",
       "owners": [
         "scripts/test-react-hooks.ts",
@@ -3927,7 +3927,7 @@
         },
         {
           "gate": "react-hooks",
-          "when": "React hook semantics, analyzers, placement, or dependency snapshots change"
+          "when": "React hook semantics, analyzers, placement, list keys, or dependency snapshots change"
         },
         {
           "gate": "react-flight",

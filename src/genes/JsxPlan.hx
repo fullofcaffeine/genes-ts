@@ -79,8 +79,13 @@ enum JsxIntent {
   FragmentIntent(children: Array<JsxChildIntent>, pos: Position);
 }
 
-/** The typed calls in the internal JSX marker protocol. */
-private enum JsxMarkerKind {
+/**
+ * The typed calls in the internal JSX marker protocol.
+ *
+ * `genes.react.ReactDiagnosticsMacro` reads the HXX root kinds to find an
+ * authored element or fragment that becomes a list item.
+ */
+enum JsxMarkerKind {
   ElementMarker;
   FragmentMarker;
   HxxElementMarker;
@@ -893,7 +898,7 @@ class JsxPlan {
    * declaration, about 10 microseconds). The text of a class reference is
    * its package and name; the text of a field reference is the field name.
    */
-  static function markerKind(callee: TypedExpr): Null<JsxMarkerKind> {
+  public static function markerKind(callee: TypedExpr): Null<JsxMarkerKind> {
     return switch unwrap(callee).expr {
       case TField(_, FStatic(owner, field))
         if (owner.toString() == 'genes.react.internal.Jsx'):

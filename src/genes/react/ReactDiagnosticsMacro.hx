@@ -2,6 +2,8 @@ package genes.react;
 
 #if macro
 import genes.AfterTypingPasses.AfterTypingClass;
+import genes.JsxPlan;
+import genes.JsxPlan.JsxMarkerKind;
 import genes.incremental.GenerationChangeSet;
 import genes.incremental.KeptRecords;
 import haxe.macro.Context;
@@ -13,6 +15,7 @@ import haxe.macro.Type.FieldAccess;
 
 using Lambda;
 using haxe.macro.TypeTools;
+using haxe.macro.TypedExprTools;
 
 private enum ReactFunctionKind {
   OrdinaryFunction;
@@ -67,13 +70,33 @@ private enum ReactClassAudit {
    */
   SkippedByRecord;
 }
+
+/**
+ * What `GTS-REACT-KEY-001` does with a list item that has no key.
+ * `-D genes.react.list_keys=warning|error|off` selects it.
+ *
+ * `warning` is the default. The check arrived after projects had already
+ * built HXX lists, and a missing key is a React runtime warning rather than
+ * a type error, so an upgrade reports these lists without failing a build
+ * that worked before. A project that wants compile-time enforcement, as the
+ * TypeScript react/jsx-key lint rule gives, sets `error`.
+ */
+private enum ListKeySeverity {
+  ListKeyError;
+  ListKeyWarning;
+  ListKeyOff;
+}
 #end
 
 /**
- * Audits locally provable React Hook placement and render-purity mistakes.
+ * Audits locally provable React Hook placement and render-purity mistakes,
+ * and HXX list items that have no `key`.
  *
  * Calls are classified from typed field identity and reviewed metadata. Names
  * alone never turn an ordinary Haxe function into a Hook.
+ *
+ * The list-key check (`GTS-REACT-KEY-001`, see `checkListItem`) shares this
+ * walk over every typed body, so it costs no second pass over the program.
  *
  * This is a compiler-only module because the pass owns no runtime object,
  * inheritance contract, or constructible identity.
@@ -104,6 +127,48 @@ private inline final AUDIT_PASS = "reactAudit";
 private final NO_RETURN: ReturnFlow = {mayReturn: false, alwaysReturns: false};
 private final MAY_RETURN: ReturnFlow = {mayReturn: true, alwaysReturns: false};
 private var installed: Bool = false;
+
+/** The define that selects the severity of `GTS-REACT-KEY-001`. */
+private inline final LIST_KEYS_DEFINE = "genes.react.list_keys";
+
+private inline final LIST_KEY_CODE = "GTS-REACT-KEY-001";
+
+/**
+ * The list-key severity of this request. `auditMembers` reads the define
+ * again for each class it audits, so no value survives into a later request.
+ */
+private var listKeySeverity: ListKeySeverity = ListKeyWarning;
+
+/**
+ * Whether the class under audit gets the list-key check: the severity is not
+ * `off`, and Haxe expanded HXX markup of the class in this request
+ * (`markupClasses`). `auditMembers` sets it for each class.
+ */
+private var checkListKeys: Bool = false;
+
+/**
+ * The classes whose HXX markup `genes.react.JSX.jsx` expanded in this
+ * request, by module and class name.
+ *
+ * Why: a compilation server gives the after-typing passes the body that Haxe
+ * already optimized for a module that it did not type again. In that body
+ * Haxe's analyzer has moved list items into temporary locals and merged
+ * single-use locals into their use, so the list-key check could give another
+ * answer than a cold build: it could miss an item, or report one that the
+ * cold build accepted. Markup expansion happens only while Haxe types a
+ * module, so a class in this set has its authored body in this request. A
+ * class outside it passed the same check when Haxe last typed it, with the
+ * same defines; Haxe types it again when it or a module that it reads
+ * changes. Errors (`-D genes.react.list_keys=error`) therefore match a cold
+ * build. Warnings (the default severity) appear only in a request that types
+ * the module; unlike Haxe's own typing warnings, the server does not replay
+ * them for an unchanged module, because replaying them would need warning
+ * records kept between requests.
+ *
+ * Lifetime: an ordinary module variable, so Haxe empties it at the start of
+ * each compilation, also on a compilation server. It holds strings only.
+ */
+private final markupClasses: Map<String, Bool> = [];
 
 /**
  * Compare mode only: the key of the class under audit when the keep rule
@@ -363,8 +428,11 @@ private function failImpureCall(label: String, value: ReactPlacement,
 
 private function validateCall(call: TypedExpr, callee: TypedExpr,
     arguments: Array<TypedExpr>, value: ReactPlacement): Void {
-  // Three checks ask about the same called field; resolve it once.
+  // Four checks ask about the same called field; resolve it once.
   final resolved = calledField(callee);
+  if (isArrayInsertion(resolved)) {
+    checkListItems(arguments);
+  }
   if (isCurrentDateConstruction(resolved, arguments)) {
     failImpureCall("Date.now", value, call.pos);
   }
@@ -432,6 +500,293 @@ private function validateStaticMutation(target: TypedExpr,
 }
 
 /**
+ * Reads `-D genes.react.list_keys`. A missing define means `warning`; any
+ * value other than `warning`, `error`, or `off` stops the build, so a
+ * misspelled severity is never ignored.
+ */
+private function readListKeySeverity(): ListKeySeverity {
+  return switch Context.definedValue(LIST_KEYS_DEFINE) {
+    case null | "warning": ListKeyWarning;
+    case "error": ListKeyError;
+    case "off": ListKeyOff;
+    case other: Context.fatalError('[GTS-REACT-KEY-002] -D $LIST_KEYS_DEFINE=$other '
+        + 'is not a list-key severity. Use warning, error, or off.',
+        Context.currentPos());
+  };
+}
+
+/**
+ * True for `Array.push` and `Array.unshift`, the two calls that add their
+ * arguments to a Haxe array. An array comprehension
+ * (`[for (item in items) <li />]`) reaches this check too, because Haxe types
+ * it as a loop that pushes each value. `Array.insert` does not: Haxe inlines
+ * it into a native `splice` call through a temporary local.
+ */
+private function isArrayInsertion(resolved: Null<FieldUse>): Bool {
+  if (resolved == null) {
+    return false;
+  }
+  final name = resolved.field.name;
+  return (name == "push" || name == "unshift")
+    && resolved.owner.toString() == "Array";
+}
+
+private function isArrayType(type: Type): Bool {
+  return switch type.follow() {
+    case TInst(owner, _): owner.toString() == "Array";
+    case _: false;
+  };
+}
+
+/** Checks each value of an array literal or of an `Array.push` call. */
+private function checkListItems(values: Array<TypedExpr>): Void {
+  if (!checkListKeys) {
+    return;
+  }
+  for (value in values) {
+    checkListItem(value);
+  }
+}
+
+/**
+ * Checks the value of an indexed write into an `Array`, `items[i] = value`.
+ * Haxe inlines `Array.map` into a loop that writes each callback result in
+ * this way.
+ */
+private function checkIndexedArrayWrite(target: TypedExpr,
+    value: TypedExpr): Void {
+  if (!checkListKeys) {
+    return;
+  }
+  switch target.expr {
+    case TArray(array, _) if (isArrayType(array.t)):
+      checkListItem(value);
+    case _:
+  }
+}
+
+/**
+ * Reports each authored HXX element or fragment without a key that
+ * `expression` places into an array (`GTS-REACT-KEY-001`).
+ *
+ * Why: React matches the items of an array between two renders by their
+ * `key`. Without one it prints "Each child in a list should have a unique
+ * key prop" and can give an item's state and DOM node to a different item
+ * when the list changes. TypeScript projects find this before running with
+ * the react/jsx-key lint rule; Genes finds it while Haxe compiles.
+ *
+ * What: the callers pass a value that the typed tree stores in an `Array`:
+ * an array literal item, an `Array.push` or `Array.unshift` argument (also
+ * an array comprehension), or the value of an indexed `Array` write. From
+ * there this function follows only the places that give the stored value:
+ * parentheses, casts, and metadata; the last expression of a block; both
+ * branches of an `if` or a `?:`; every `switch` case; and the `return`
+ * values of a function literal that is called at once. That last form is how
+ * Haxe inlines a callback passed to `Array.map`, `Lambda.map`, or
+ * `genes.js.ArrayCallbacks.mapWithIndex`. An element at any other place is a
+ * fixed child, a property value, or a local, and React does not need a key
+ * for it.
+ *
+ * How: the audit runs after typing and before the analyzer, when a list is
+ * still written the way the author wrote it. The generation-time `JsxPlan`
+ * sees the analyzer's form instead, where elements may already sit in
+ * temporary locals. Only the authored HXX root markers count (`__hxxJsx`,
+ * `__hxxFrag`); the low-level markers that ts2hx emits keep the meaning of
+ * their original TSX. Deliberate limits: an element stored in a local before
+ * it reaches the array, and a callback passed by name
+ * (`items.map(renderRow)`), are not followed.
+ */
+private function checkListItem(expression: TypedExpr): Void {
+  switch expression.expr {
+    case TParenthesis(inner) | TCast(inner, _) | TMeta(_, inner):
+      checkListItem(inner);
+    case TBlock(expressions) if (expressions.length > 0):
+      checkListItem(expressions[expressions.length - 1]);
+    case TIf(_, positive, negative):
+      checkListItem(positive);
+      if (negative != null) {
+        checkListItem(negative);
+      }
+    case TSwitch(_, cases, fallback):
+      for (caseValue in cases) {
+        checkListItem(caseValue.expr);
+      }
+      if (fallback != null) {
+        checkListItem(fallback);
+      }
+    case TCall(callee, arguments):
+      switch JsxPlan.unwrap(callee).expr {
+        case TFunction(callback):
+          checkReturnedListItems(callback.expr);
+        case _:
+          checkListMarker(expression, callee, arguments);
+      }
+    case _:
+  }
+}
+
+/**
+ * Checks every value that a function body returns. A nested function
+ * returns to its own caller, so the search does not enter it.
+ */
+private function checkReturnedListItems(expression: TypedExpr): Void {
+  switch expression.expr {
+    case TReturn(result):
+      if (result != null) {
+        checkListItem(result);
+      }
+    case TFunction(_):
+    case _:
+      expression.iter(checkReturnedListItems);
+  }
+}
+
+/** Reports `call` when it is an authored HXX root marker without a key. */
+private function checkListMarker(call: TypedExpr, callee: TypedExpr,
+    arguments: Array<TypedExpr>): Void {
+  switch JsxPlan.markerKind(callee) {
+    case HxxElementMarker
+      if (arguments.length == 4 && !hasListKey(arguments[2])):
+      reportUnkeyedListItem('${listItemLabel(arguments[1])} is an item of an '
+        + 'array (an array literal, push, an array comprehension, or a map '
+        + 'callback) but has no key.',
+        'Add a key that identifies the item, for example key={item.id}.',
+        arguments[1].pos);
+    case HxxFragmentMarker:
+      reportUnkeyedListItem('A <>...</> fragment is an item of an array (an '
+        + 'array literal, push, an array comprehension, or a map callback), '
+        + 'and the fragment shorthand cannot carry a key.',
+        'Wrap the item in one element that has a key, or use a keyed '
+        + 'fragment component such as React\'s Fragment with key={item.id}.',
+        call.pos);
+    case _:
+  }
+}
+
+private function reportUnkeyedListItem(problem: String, remedy: String,
+    position: Position): Void {
+  final message = '$problem React needs a key on every list item to keep '
+    + 'each item\'s state and DOM node with the right data when the list '
+    + 'changes, and it logs a warning when one is missing. $remedy '
+    + '-D $LIST_KEYS_DEFINE selects how Genes reports this: warning (the '
+    + 'default), error, or off.';
+  switch listKeySeverity {
+    case ListKeyError:
+      fail(LIST_KEY_CODE, message, position);
+    case ListKeyWarning:
+      Context.warning('[$LIST_KEY_CODE] $message', position);
+    case ListKeyOff:
+  }
+}
+
+/**
+ * Reads the props carrier of one HXX element and says whether it gives the
+ * element a key: a `key` attribute (any value; React turns even `null` into
+ * the key "null"), or a spread whose typed structure declares `key`.
+ *
+ * The carrier is the linked record that `genes.react.JSX` builds, one
+ * attribute or spread per node. An unexpected shape answers `true`: this
+ * audit does not own the marker protocol, and `JsxPlan` rejects a malformed
+ * carrier with its own diagnostic.
+ */
+private function hasListKey(props: TypedExpr): Bool {
+  var current = props;
+  while (true) {
+    final fields = switch JsxPlan.unwrap(current).expr {
+      case TObjectDecl(fields): fields;
+      case _: return true;
+    };
+    var next: Null<TypedExpr> = null;
+    for (field in fields) {
+      switch field.name {
+        case "__genesJsxPropsEnd":
+          return false;
+        case "__genesJsxPropName":
+          switch JsxPlan.unwrap(field.expr).expr {
+            case TConst(TString("key")): return true;
+            case _:
+          }
+        case "__genesJsxSpreadValue":
+          if (spreadMayCarryKey(field.expr.t, 0)) {
+            return true;
+          }
+        case "__genesJsxPropNext":
+          next = field.expr;
+        case _:
+      }
+    }
+    if (next == null) {
+      return true;
+    }
+    current = next;
+  }
+}
+
+/**
+ * True when a spread of `type` can give the element a key: its structure
+ * declares a `key` field, optional or not, or the audit cannot read its
+ * structure (HXX's own spread check owns that case). React reads a key that
+ * arrives in a spread, so the list check accepts it.
+ */
+private function spreadMayCarryKey(type: Type, depth: Int): Bool {
+  if (depth > 16) {
+    return true;
+  }
+  switch type.follow() {
+    case TAnonymous(anonymous):
+      return anonymous.get().fields.exists(field -> field.name == "key");
+    case TInst(owner, _):
+      final declaration = owner.get();
+      switch declaration.kind {
+        case KTypeParameter(constraints):
+          if (constraints.length == 0) {
+            return true;
+          }
+          for (constraint in constraints) {
+            if (spreadMayCarryKey(constraint, depth + 1)) {
+              return true;
+            }
+          }
+          return false;
+        case _:
+      }
+      var current: Null<ClassType> = declaration;
+      while (current != null) {
+        if (current.fields.get().exists(field -> field.name == "key")) {
+          return true;
+        }
+        final parent = current.superClass;
+        current = parent == null ? null : parent.t.get();
+      }
+      return false;
+    case TAbstract(owner, _):
+      final declaration = owner.get();
+      if (declaration.meta.has(":coreType") || declaration.meta.has(":enum")) {
+        return true;
+      }
+      return spreadMayCarryKey(declaration.type, depth + 1);
+    case _:
+      return true;
+  }
+}
+
+/** Names the tag of an unkeyed element for the diagnostic, as `<li>`. */
+private function listItemLabel(tag: TypedExpr): String {
+  switch JsxPlan.unwrap(tag).expr {
+    case TConst(TString(name)):
+      return '<$name>';
+    case TField(_, FInstance(_, _, field)) | TField(_, FStatic(_, field)):
+      return '<${field.get().name}>';
+    case TTypeExpr(TClassDecl(owner)):
+      return '<${owner.get().name}>';
+    case TLocal(variable):
+      return '<${variable.name}>';
+    case _:
+      return 'A component element';
+  }
+}
+
+/**
  * Audits every expression of a list in order. The result says whether one of
  * them may return; a list never proves that control always returns.
  *
@@ -495,8 +850,10 @@ private function analyze(expression: TypedExpr,
     case TArray(left, right):
       eitherMayReturn(analyze(left, value), analyze(right, value));
     case TBinop(op, left, right): switch op {
-        case OpAssign | OpAssignOp(_): validateStaticMutation(left, value,
-            expression.pos);
+        case OpAssign:
+          validateStaticMutation(left, value, expression.pos);
+          checkIndexedArrayWrite(left, right);
+        case OpAssignOp(_): validateStaticMutation(left, value, expression.pos);
         case _:
       } final rightPlacement = switch op {
         case OpBoolAnd | OpBoolOr | OpNullCoal: withConditional(value);
@@ -512,6 +869,7 @@ private function analyze(expression: TypedExpr,
     case TObjectDecl(fields):
       analyzeObjectFields(fields, value);
     case TArrayDecl(expressions):
+      checkListItems(expressions);
       analyzeList(expressions, value);
     case TCall(callee, arguments):
       validateCall(expression, callee, arguments, value);
@@ -707,10 +1065,15 @@ private function auditField(current: AfterTypingClass, field: ClassField,
  * A diagnostic stops the compilation inside this function (`fail`), so a
  * caller that gets a value back knows that every member was read and none
  * failed. The explicit result is what permits a record: a path that is added
- * later and returns early must name another result.
+ * later and returns early must name another result. A list-key warning does
+ * not prevent a record: the class is then unchanged until Haxe types it
+ * again, and only then does the list-key check run for it (`markupClasses`).
  */
 private function auditMembers(current: AfterTypingClass): ReactClassAudit {
   final type = current.type;
+  listKeySeverity = readListKeySeverity();
+  checkListKeys = listKeySeverity != ListKeyOff
+    && markupClasses.exists(markupClassKey(type));
   for (field in current.statics()) {
     auditField(current, field, true);
   }
@@ -759,6 +1122,27 @@ private function auditClass(current: AfterTypingClass): ReactClassAudit {
     case SkippedByRecord:
   }
   return result;
+}
+
+/**
+ * The key of a class in `markupClasses`: its module, then the dotted path
+ * that the text of a class reference gives (`pack.Name`).
+ */
+private function markupClassKey(type: ClassType): String {
+  return type.module + ":" + type.pack.concat([type.name]).join(".");
+}
+
+/**
+ * Records that Haxe is expanding HXX markup of the class that it types now.
+ * `genes.react.JSX.jsx` calls it for each markup literal; see
+ * `markupClasses`. It reads the text of the class reference, not the class
+ * record, because `ref.get()` copies the whole declaration.
+ */
+function noteMarkupClass(): Void {
+  final local = Context.getLocalClass();
+  if (local != null) {
+    markupClasses.set(Context.getLocalModule() + ":" + local.toString(), true);
+  }
 }
 
 /** Installs one typed React diagnostics pass for the compilation. */
