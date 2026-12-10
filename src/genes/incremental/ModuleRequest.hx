@@ -2562,9 +2562,10 @@ class ModuleRequest {
   static function scanSources(folder: String): Void {
     final entries = try FileSystem.readDirectory(folder)
     catch (_:haxe.Exception) [];
-    final folderPrefix = folder == '.' ? '' : (StringTools.endsWith(folder, '/')
-      || StringTools.endsWith(folder, '\\')) ? folder : folder
-      + '/';
+    final normFolder = Path.normalize(folder);
+    final folderPrefix = (normFolder == '' || normFolder == '.') ? '' : (StringTools.endsWith(normFolder,
+      '/') ? normFolder : normFolder
+      + '/');
     for (entry in entries) {
       final path = folderPrefix + entry;
       if (StringTools.endsWith(entry, '.hx')) {

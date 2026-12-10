@@ -945,10 +945,6 @@ class WarmMacroDefinerGuard {
     return raw != null && StringTools.startsWith(raw, '--macro');
   }
 
-  static function posFile(pos: Position): Null<String> {
-    return resolvePosFile(rawPosFile(pos));
-  }
-
   static function resolvePosFile(raw: Null<String>): Null<String> {
     if (raw == null || raw.length == 0 || raw == '?')
       return null;

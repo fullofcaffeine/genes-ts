@@ -173,6 +173,9 @@ class WarmMonomorphGuard {
   static function onAfterTyping(types: Array<ModuleType>): Void {
     if (!enabledForRequest)
       return;
+    // Scope `posFileCache` to one `onAfterTyping` wave so a forged missing-file
+    // position in wave 1 cannot hide a file created on disk before wave 2.
+    posFileCache = new Map();
     final keptModules = new Map<String, Bool>();
     for (module in GenerationChangeSet.keptModules())
       keptModules.set(module, true);

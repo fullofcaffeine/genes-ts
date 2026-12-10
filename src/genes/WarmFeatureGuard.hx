@@ -507,6 +507,10 @@ class WarmFeatureGuard {
           clearParams(ov.params);
       }
     }
+    // Deduplicate `TInst` vs `TAbstract.impl` by `ref.toString()`. Safe here
+    // because `onGenerateTypes` runs in `Context.onGenerate` before
+    // `Filters.rename_types`, so every class still has its unique declared path
+    // (two `@:native` twins do not collide yet).
     final seenClasses = new Map<String, Bool>();
     for (type in types) {
       switch type {
