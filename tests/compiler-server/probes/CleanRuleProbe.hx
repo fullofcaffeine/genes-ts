@@ -1033,13 +1033,90 @@ class CleanRuleProbe {
     // comparison (`BEFORE_DCE_EXCLUDED_META`), and `of` still holds it.
     switch target {
       case TInst(ref, _):
+        final cls = ref.get();
         final digestBefore = digestOf(target)();
         final ofBefore = ofType(target)();
         ref.get().meta.add(':keep', [], pos);
         expectText('metadata digest leaves out :keep', digestBefore,
           digestOf(target)());
         expectDifferent('fingerprint holds :keep', ofBefore, ofType(target)());
-        ref.get().meta.remove(':keep');
+        // Verify `metaTextPair` + precomputed `addClassDeclaration` +
+        // `ofDeclarations` stay byte-identical across `:keep`, multiline block
+        // expressions, quote-escaped strings, int suffixes, safe field chains,
+        // casts, and dotted-call metadata arguments, and lock `fastPrintExpr`
+        // parity against `ExprTools.toString`.
+        final multiExpr = Context.parse('{ var a = 1; a; }', pos);
+        final quoteExpr: haxe.macro.Expr = {
+          expr: EConst(CString('"low" | \'high\'', SingleQuotes)),
+          pos: pos
+        };
+        final suffixExpr: haxe.macro.Expr = {
+          expr: EConst(CInt('42', 'i64')),
+          pos: pos
+        };
+        final safeFieldExpr: haxe.macro.Expr = {
+          expr: EField({expr: EConst(CIdent('a')), pos: pos}, 'b', Safe),
+          pos: pos
+        };
+        final castExpr: haxe.macro.Expr = {
+          expr: ECast({expr: EConst(CString('auto', DoubleQuotes)), pos: pos},
+            null),
+          pos: pos
+        };
+        final callExpr = Context.parse('genes.js.Async.build()', pos);
+        final added: Array<{name: String, expr: haxe.macro.Expr}> = [
+          {name: ':probeMulti', expr: multiExpr},
+          {name: ':probeQuote', expr: quoteExpr},
+          {name: ':probeSuffix', expr: suffixExpr},
+          {name: ':probeSafeField', expr: safeFieldExpr},
+          {name: ':probeCast', expr: castExpr},
+          {name: ':probeCall', expr: callExpr}
+        ];
+        for (item in added)
+          cls.meta.add(item.name, [item.expr], pos);
+        final pair = genes.incremental.ModuleFingerprint.metaTextPair(cls.meta);
+        expectText('metaTextPair.full matches metaText',
+          genes.incremental.ModuleFingerprint.metaText(cls.meta), pair.full);
+        for (item in added) {
+          final expectedEntry = '@${item.name}(${haxe.macro.ExprTools.toString(item.expr)})';
+          if (pair.full.indexOf(expectedEntry) < 0)
+            fail('fastPrintExpr parity (${item.name})', expectedEntry,
+              pair.full);
+        }
+        final directBuf = new StringBuf();
+        genes.incremental.ModuleFingerprint.addClassDeclaration(directBuf, cls);
+        final precomputedBuf = new StringBuf();
+        genes.incremental.ModuleFingerprint.addClassDeclaration(precomputedBuf,
+          cls, null, pair.beforeDce);
+        expectText('addClassDeclaration with metaTextPair.beforeDce matches direct',
+          directBuf.toString(), precomputedBuf.toString());
+        expectText('ofDeclarations matches of',
+          genes.incremental.ModuleFingerprint.of([target], ['d1'], ['e1']),
+          genes.incremental.ModuleFingerprint.ofDeclarations([UDClass(cls)],
+            ['d1'], ['e1']));
+        // Verify `metaTextPair` newline-escaping branch when `:keep` is absent.
+        cls.meta.remove(':keep');
+        final pairNoKeep = genes.incremental.ModuleFingerprint.metaTextPair(cls.meta);
+        expectText('metaTextPair.full (no :keep) matches metaText',
+          genes.incremental.ModuleFingerprint.metaText(cls.meta),
+          pairNoKeep.full);
+        if (pairNoKeep.full.indexOf('\n') < 0)
+          fail('multiline probe precondition', 'raw newline in full metaText',
+            pairNoKeep.full);
+        if (pairNoKeep.beforeDce.indexOf('\n') >= 0
+          || pairNoKeep.beforeDce.indexOf('\\n') < 0)
+          fail('metaTextPair.beforeDce escapes newlines',
+            'escaped \\n without raw newline', pairNoKeep.beforeDce);
+        final directNoKeep = new StringBuf();
+        genes.incremental.ModuleFingerprint.addClassDeclaration(directNoKeep,
+          cls);
+        final preNoKeep = new StringBuf();
+        genes.incremental.ModuleFingerprint.addClassDeclaration(preNoKeep,
+          cls, null, pairNoKeep.beforeDce);
+        expectText('addClassDeclaration (no :keep, multiline) matches direct',
+          directNoKeep.toString(), preNoKeep.toString());
+        for (item in added)
+          cls.meta.remove(item.name);
       default:
     }
   }

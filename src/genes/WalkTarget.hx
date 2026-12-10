@@ -127,34 +127,35 @@ function inputsText(inputs: StepInputs): String {
 }
 
 /** Formats `inputsText` directly for an already-unwrapped `ClassType`. */
-function classInputsText(cls: ClassType): String {
+function classInputsText(cls: ClassType, ?metaText: Null<String>): String {
   return
     formatInputsText(cls.kind.match(KTypeParameter(_)) ? TypeParameterTarget : ClassTarget,
-    cls.isExtern, cls.module, cls.name, cls.meta);
+    cls.isExtern, cls.module, cls.name, cls.meta, metaText);
 }
 
 /** Formats `inputsText` directly for an already-unwrapped `EnumType`. */
-function enumInputsText(enm: EnumType): String {
+function enumInputsText(enm: EnumType, ?metaText: Null<String>): String {
   return formatInputsText(EnumTarget, enm.isExtern, enm.module, enm.name,
-    enm.meta);
+    enm.meta, metaText);
 }
 
 /** Formats `inputsText` directly for an already-unwrapped `DefType`. */
-function typedefInputsText(def: DefType): String {
+function typedefInputsText(def: DefType, ?metaText: Null<String>): String {
   return formatInputsText(TypedefTarget, def.isExtern, def.module, def.name,
-    def.meta);
+    def.meta, metaText);
 }
 
 /** Formats `inputsText` directly for an already-unwrapped `AbstractType`. */
-function abstractInputsText(abs: AbstractType): String {
+function abstractInputsText(abs: AbstractType,
+    ?metaText: Null<String>): String {
   return formatInputsText(AbstractTarget, abs.isExtern, abs.module, abs.name,
-    abs.meta);
+    abs.meta, metaText);
 }
 
 function formatInputsText(kind: StepTargetKind, isExtern: Bool,
-    module: Null<String>, name: String, meta: MetaAccess): String {
-  return '$kind${isExtern ? ' extern' : ''} '
-    + '$module.$name'
-    + ModuleFingerprint.metaText(meta);
+    module: Null<String>, name: String, meta: MetaAccess,
+    ?precomputedMeta: Null<String>): String {
+  final metaPart = precomputedMeta != null ? precomputedMeta : ModuleFingerprint.metaText(meta);
+  return '$kind${isExtern ? ' extern' : ''} ' + '$module.$name' + metaPart;
 }
 #end

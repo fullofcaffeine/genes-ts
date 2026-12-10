@@ -1607,20 +1607,53 @@ class IncrementalShadow {
       return;
     shadow.rootModule = root;
     final fingerprintStart = haxe.Timer.stamp();
-    final grouped = new Map<String, Array<Type>>();
+    final grouped = new Map<String,
+      Array<ModuleFingerprint.UnwrappedDeclaration>>();
+    final groupedExterns = new Map<String, Null<Array<ClassType>>>();
     final order = [];
     for (type in types) {
-      final base = declarationOf(type);
+      var base: Null<BaseType> = null;
+      var decl: ModuleFingerprint.UnwrappedDeclaration = UDOther;
+      var externCls: Null<ClassType> = null;
+      switch type {
+        case TInst(ref, _):
+          final cls = ref.get();
+          base = cls;
+          decl = UDClass(cls);
+          if (cls.isExtern)
+            externCls = cls;
+        case TEnum(ref, _):
+          final enm = ref.get();
+          base = enm;
+          decl = UDEnum(enm);
+        case TType(ref, _):
+          final def = ref.get();
+          base = def;
+          decl = UDTypedef(def);
+        case TAbstract(ref, _):
+          final abs = ref.get();
+          base = abs;
+          decl = UDAbstract(abs);
+        default:
+      }
       if (base == null)
         continue;
       final module = base.module;
       shadow.listedDeclarations.set(listedKey(base), true);
       final list = grouped.get(module);
       if (list == null) {
-        grouped.set(module, [type]);
+        grouped.set(module, [decl]);
+        groupedExterns.set(module, externCls != null ? [externCls] : null);
         order.push(module);
       } else {
-        list.push(type);
+        list.push(decl);
+        final extList = groupedExterns.get(module);
+        if (extList != null) {
+          if (externCls != null)
+            extList.push(externCls);
+          else
+            groupedExterns.set(module, null);
+        }
       }
     }
     for (module in order) {
@@ -1631,12 +1664,13 @@ class IncrementalShadow {
       // library) never gets an output file. Other modules print what its
       // class and field metadata says, so rule 6 reads it
       // (`ModuleFingerprint.ofExtern`: a shorter text than `of`).
-      final externs = externClasses(list);
-      if (externs != null) {
+      final externs = groupedExterns.get(module);
+      if (externs != null && externs.length > 0) {
         shadow.fingerprints.set(module, ModuleFingerprint.ofExtern(externs));
         continue;
       }
-      shadow.fingerprints.set(module, fingerprintOf(module, list, exposed));
+      shadow.fingerprints.set(module,
+        fingerprintOfDeclarations(module, list, exposed));
     }
     // Every other declaration that Haxe typed (genes-f8vc.9.27): a printer
     // can read the metadata of a declaration that dead-code elimination
@@ -3003,6 +3037,20 @@ class IncrementalShadow {
     final sortedNames = names == null ? [] : names.copy();
     sortedNames.sort(compareStrings);
     return ModuleFingerprint.of(types, directives, sortedNames);
+  }
+
+  static function fingerprintOfDeclarations(module: String,
+      declarations: Array<ModuleFingerprint.UnwrappedDeclaration>,
+      exposed: Map<String, Array<String>>): String {
+    final directives = [
+      for (directive in ModuleDirectivePlan.forModule(module).directives)
+        directive.value
+    ];
+    final names = exposed.get(module);
+    final sortedNames = names == null ? [] : names.copy();
+    sortedNames.sort(compareStrings);
+    return ModuleFingerprint.ofDeclarations(declarations, directives,
+      sortedNames);
   }
 
   /**

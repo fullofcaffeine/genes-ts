@@ -3072,11 +3072,13 @@ class ModuleRequest {
             final module = cls.module;
             registerModule(module, type, cls.pos);
             final parts = ModuleFingerprint.classParts(cls);
-            final walkText = WalkTarget.classInputsText(cls);
+            final metaPair = ModuleFingerprint.metaTextPair(cls.meta);
+            final walkText = WalkTarget.classInputsText(cls, metaPair.full);
             final buffer = new StringBuf();
             buffer.add(walkText);
             buffer.add('\n');
-            ModuleFingerprint.addClassDeclaration(buffer, cls, parts);
+            ModuleFingerprint.addClassDeclaration(buffer, cls, parts,
+              metaPair.beforeDce);
             final targetTexts = targetTextsByModule.get(module);
             if (targetTexts != null)
               targetTexts.push(buffer.toString());
@@ -3102,11 +3104,13 @@ class ModuleRequest {
             final enm = reference.get();
             final module = enm.module;
             registerModule(module, type, enm.pos);
-            final walkText = WalkTarget.enumInputsText(enm);
+            final metaPair = ModuleFingerprint.metaTextPair(enm.meta);
+            final walkText = WalkTarget.enumInputsText(enm, metaPair.full);
             final buffer = new StringBuf();
             buffer.add(walkText);
             buffer.add('\n');
-            ModuleFingerprint.addEnumDeclaration(buffer, enm);
+            ModuleFingerprint.addEnumDeclaration(buffer, enm,
+              metaPair.beforeDce);
             final targetTexts = targetTextsByModule.get(module);
             if (targetTexts != null)
               targetTexts.push(buffer.toString());
@@ -3122,11 +3126,13 @@ class ModuleRequest {
             final def = reference.get();
             final module = def.module;
             registerModule(module, type, def.pos);
-            final walkText = WalkTarget.typedefInputsText(def);
+            final metaPair = ModuleFingerprint.metaTextPair(def.meta);
+            final walkText = WalkTarget.typedefInputsText(def, metaPair.full);
             final buffer = new StringBuf();
             buffer.add(walkText);
             buffer.add('\n');
-            ModuleFingerprint.addTypedefDeclaration(buffer, def);
+            ModuleFingerprint.addTypedefDeclaration(buffer, def,
+              metaPair.beforeDce);
             final targetTexts = targetTextsByModule.get(module);
             if (targetTexts != null)
               targetTexts.push(buffer.toString());
@@ -3137,11 +3143,13 @@ class ModuleRequest {
             final abs = reference.get();
             final module = abs.module;
             registerModule(module, type, abs.pos);
-            final walkText = WalkTarget.abstractInputsText(abs);
+            final metaPair = ModuleFingerprint.metaTextPair(abs.meta);
+            final walkText = WalkTarget.abstractInputsText(abs, metaPair.full);
             final buffer = new StringBuf();
             buffer.add(walkText);
             buffer.add('\n');
-            ModuleFingerprint.addAbstractDeclaration(buffer, abs);
+            ModuleFingerprint.addAbstractDeclaration(buffer, abs,
+              metaPair.beforeDce);
             final targetTexts = targetTextsByModule.get(module);
             if (targetTexts != null)
               targetTexts.push(buffer.toString());
@@ -3164,12 +3172,15 @@ class ModuleRequest {
       final macroByModule = new Map<String, Bool>();
       for (module => _ in grouped) {
         final targetTexts = targetTextsByModule.get(module) ?? [];
-        targetTexts.sort(compareStrings);
-        requestFacts.set(module, Context.signature(targetTexts.join('')));
+        if (targetTexts.length > 1)
+          targetTexts.sort(compareStrings);
+        requestFacts.set(module,
+          Context.signature(targetTexts.length == 1 ? targetTexts[0] : targetTexts.join('')));
         final declTexts = declTextsByModule.get(module) ?? [];
-        declTexts.sort(compareStrings);
+        if (declTexts.length > 1)
+          declTexts.sort(compareStrings);
         requestDeclarationFacts.set(module,
-          Context.signature(declTexts.join('\n')));
+          Context.signature(declTexts.length == 1 ? declTexts[0] : declTexts.join('\n')));
         if (stdProfile) {
           final cached = macroCached.get(module);
           final has = if (cached != null) cached else {
