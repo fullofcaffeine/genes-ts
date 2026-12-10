@@ -166,13 +166,18 @@ class ModuleFingerprint {
    * reason names.
    */
   public static final EXCLUDED_META: Map<String,
-    String> = [':genes.generate' => 'the request number of `Generator.use()` '
+    String> = [':genes.generate' =>
+    'the request stamp `(N, nonce, key)` of `Generator.use()` '
     + '(`onGenerate`); read only by `Generator.needsGen`, which the classic '
     + 'profile uses and the TypeScript profile does not, and by '
-    + '`WarmFeatureGuard.moduleStampKey` as a cache-validity key for '
-    + '`__define_feature__` scans (never alters emitted output)',
-    GenerationChangeSet.EPOCH_META => 'the declaration stamp of ' +
-      '`GenerationChangeSet`; the epochs compare it already',
+    + '`WarmFeatureGuard` (`moduleStampKey`, `hasValidGenerationStamp`) as a '
+    +
+    'cache-validity key for `__define_feature__` scans (never alters emitted output)',
+    GenerationChangeSet.EPOCH_META => 'the declaration stamp of '
+      + '`GenerationChangeSet`; the epochs compare it already, and '
+      + '`WarmFeatureGuard.typeParamMaskCache` and `moduleStampKey` read the '
+      +
+      '`sameObject`-proven stamp through `GenerationChangeSet.provenDeclarationStamp`',
     GenerationChangeSet.SAME_OBJECT_META =>
       'a token that the same-object test ' +
       'adds and removes within one call',
@@ -216,16 +221,6 @@ class ModuleFingerprint {
 
   /** Shared fallback printer for complex metadata argument expressions. */
   static final sharedPrinter = new Printer();
-
-  /**
-   * Non-persistent per-wave cache for `unwrapModuleTypes`: shares one
-   * `ref.get()` pass across Genes's consecutive `onAfterTyping` callbacks
-   * (`GenerationChangeSet`, `ModuleDirectivePlan`, `WarmMacroDefinerGuard`,
-   * `WarmMonomorphGuard`) for the exact same `Array<ModuleType>` reference.
-   */
-  static var cachedModuleTypes: Null<Array<ModuleType>> = null;
-
-  static var cachedModuleUnwrapped: Null<Array<UnwrappedDeclaration>> = null;
 
   /**
    * Returns the fingerprint text of one module's declarations: the text of
@@ -445,26 +440,9 @@ class ModuleFingerprint {
     ];
   }
 
-  /**
-   * Unwraps each `ModuleType` in `types` once (`ref.get()`), reusing the
-   * result across consecutive `onAfterTyping` callbacks that receive the
-   * exact same `Array<ModuleType>` wave instance.
-   */
+  /** Unwraps each `ModuleType` in `types` once (`ref.get()`). */
   public static function unwrapModuleTypes(types: Array<ModuleType>): Array<UnwrappedDeclaration> {
-    final cached = cachedModuleUnwrapped;
-    if (cached != null && cachedModuleTypes == types)
-      return cached;
-    return unwrapModuleTypesFresh(types);
-  }
-
-  /**
-   * Always unwraps `types` fresh from Haxe (`ref.get()`) and refreshes the
-   * per-wave cache so callbacks registered immediately after the caller in the
-   * same `Generator.use()` wave share the post-user-macro snapshot even if a
-   * second `Generator.use()` callback ran before an interleaved user macro.
-   */
-  public static function unwrapModuleTypesFresh(types: Array<ModuleType>): Array<UnwrappedDeclaration> {
-    final unwrapped: Array<UnwrappedDeclaration> = [
+    return [
       for (type in types)
         switch type {
           case TClassDecl(ref):
@@ -477,9 +455,6 @@ class ModuleFingerprint {
             UDAbstract(ref.get());
         }
     ];
-    cachedModuleTypes = types;
-    cachedModuleUnwrapped = unwrapped;
-    return unwrapped;
   }
 
   /**

@@ -406,6 +406,7 @@ class GenerationChangeSet {
   static var duplicateWaveKeys: Map<String, Bool> = new Map();
   static var declarationStamps: Map<String, String> = new Map();
   static var duplicateDeclarationKeys: Map<String, Bool> = new Map();
+  static var rttiAborted = false;
   static var objectProofs: Map<String, String> = new Map();
   static var objectFailures: Map<String, Bool> = new Map();
   static var metadataChangedModules: Array<String> = [];
@@ -440,7 +441,7 @@ class GenerationChangeSet {
         descriptor;
     }
     final started = haxe.Timer.stamp();
-    final waveUnwrapped = ModuleFingerprint.unwrapModuleTypesFresh(types);
+    final waveUnwrapped = ModuleFingerprint.unwrapModuleTypes(types);
     final classMetas: Array<Null<Array<haxe.macro.Expr.MetadataEntry>>> = [];
     var rtti = false;
     for (decl in waveUnwrapped) {
@@ -458,6 +459,11 @@ class GenerationChangeSet {
       }
     }
     if (rtti) {
+      rttiAborted = true;
+      declarationStamps = new Map();
+      duplicateDeclarationKeys = new Map();
+      objectProofs = new Map();
+      objectFailures = new Map();
       IncrementalRequest.turnOff('the program has an @:rtti class: Haxe '
         + 'prints its metadata into __rtti, so a stamp would reach output');
       stampSeconds += haxe.Timer.stamp() - started;
@@ -503,7 +509,7 @@ class GenerationChangeSet {
         case UDAbstract(abs):
           abs;
         case UDOther:
-          continue;
+          throw 'Unexpected UDOther for ModuleType at index $index';
       };
       final cachedMeta = classMetas[index];
       final metaEntries = cachedMeta != null ? cachedMeta : base.meta.get();
@@ -859,13 +865,31 @@ class GenerationChangeSet {
   }
 
   /**
-   * Returns the validated `:genes.typedEpoch` stamp (`nonce:N`) recorded for
-   * `key` in this request, or `null` when this request did not stamp
-   * declarations, `key` carried a foreign stamp, or `key` appeared more than
-   * once.
+   * True when `GenerationChangeSet` stamped declarations in this request
+   * without an `@:rtti` abort.
    */
-  public static function declarationStamp(key: String): Null<String> {
-    return declarationStamps.get(key);
+  public static function isIncrementalActive(): Bool {
+    return requestNumber != 0 && !rttiAborted;
+  }
+
+  /**
+   * Returns a `sameObject`-proven stamp (`<epoch>@<proof>`) for `key` only
+   * when this request stamped declarations without an `@:rtti` abort, `key`
+   * appeared once with no foreign stamp, and `KeptBuckets` either proved
+   * object identity (`sameObject == true`) or wrote a fresh bucket in this
+   * request with no same-object failure.
+   */
+  public static function provenDeclarationStamp(key: String): Null<String> {
+    if (requestNumber == 0
+      || rttiAborted
+      || objectFailures.exists(key)
+      || duplicateDeclarationKeys.exists(key))
+      return null;
+    final proof = objectProofs.get(key);
+    final epoch = declarationStamps.get(key);
+    if (proof == null || epoch == null)
+      return null;
+    return '$epoch@$proof';
   }
 
   /**

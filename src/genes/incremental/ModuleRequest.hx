@@ -4236,41 +4236,33 @@ class ModuleRequest {
     final previousInitMacros = storedInitMacros;
     final previousFiles = storedFiles;
     final grouped = new Map<String, Array<Type>>();
-    final groupedDecls: Null<Map<String,
-      Array<ModuleFingerprint.UnwrappedDeclaration>>> = unwrapped != null ? new Map() : null;
-    if (unwrapped != null && groupedDecls != null) {
-      for (index => decl in unwrapped) {
-        final module: Null<String> = switch decl {
-          case UDClass(cls): cls.module;
-          case UDEnum(enm): enm.module;
-          case UDTypedef(def): def.module;
-          case UDAbstract(abs): abs.module;
-          case UDOther: null;
-        };
-        if (module == null)
-          continue;
-        final type = types[index];
-        final list = grouped.get(module);
-        if (list == null) {
-          grouped.set(module, [type]);
-          groupedDecls.set(module, [decl]);
-        } else {
-          list.push(type);
-          final dList = groupedDecls.get(module);
-          if (dList != null)
-            dList.push(decl);
-        }
-      }
-    } else {
-      for (type in types) {
-        final module = moduleOf(type);
-        if (module == null)
-          continue;
-        final list = grouped.get(module);
-        if (list == null)
-          grouped.set(module, [type]);
-        else
-          list.push(type);
+    final groupedDecls = new Map<String,
+      Array<ModuleFingerprint.UnwrappedDeclaration>>();
+    // Safe to reuse `unwrapped` captured at plan start: `removeRoots()` ran
+    // before `unwrapTypes(api.types)` and emission does not mutate declaration
+    // fields or module ownership read by `keptLinesDeclarations`.
+    final resolved = unwrapped != null
+      && unwrapped.length == types.length ? unwrapped : ModuleFingerprint.unwrapTypes(types);
+    for (index => decl in resolved) {
+      final module: Null<String> = switch decl {
+        case UDClass(cls): cls.module;
+        case UDEnum(enm): enm.module;
+        case UDTypedef(def): def.module;
+        case UDAbstract(abs): abs.module;
+        case UDOther: null;
+      };
+      if (module == null)
+        continue;
+      final type = types[index];
+      final list = grouped.get(module);
+      if (list == null) {
+        grouped.set(module, [type]);
+        groupedDecls.set(module, [decl]);
+      } else {
+        list.push(type);
+        final dList = groupedDecls.get(module);
+        if (dList != null)
+          dList.push(decl);
       }
     }
     final seen = new Map<String, String>();
@@ -4292,7 +4284,7 @@ class ModuleRequest {
         continue;
       final list = grouped.get(module);
       final own = list == null ? [] : list;
-      final ownDecls = groupedDecls == null ? null : groupedDecls.get(module);
+      final ownDecls = groupedDecls.get(module);
       final kept = ownDecls != null ? keptLinesDeclarations(ownDecls) : keptLines(own);
       final earlier = sameKey ? recordOf(module) : null;
       final sameEarlier = earlier != null && earlier.epochs == epochs;

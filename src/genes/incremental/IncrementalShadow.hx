@@ -2993,6 +2993,9 @@ class IncrementalShadow {
     shadow.rootFlagTexts.set(module, rootFlags);
     final ownDecls: Array<ModuleFingerprint.UnwrappedDeclaration> = [];
     var ownExterns: Null<Array<ClassType>> = [];
+    // Safe to reuse `unwrapped` captured at plan start: `ModuleRequest.removeRoots()`
+    // ran before `unwrapTypes(api.types)` and no emission pass mutates the
+    // declaration fields or metadata that `ofExtern`/`ofDeclarations` read.
     final resolvedDecls = unwrapped != null ? unwrapped : ModuleFingerprint.unwrapTypes(types);
     for (decl in resolvedDecls) {
       var base: Null<BaseType> = null;

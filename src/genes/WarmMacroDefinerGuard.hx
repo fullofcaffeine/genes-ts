@@ -134,13 +134,13 @@ class WarmMacroDefinerGuard {
   }
 
   /**
-   * Registers the after-typing scan and post-generation commit hooks once per
-   * eligible full request.
+   * Registers the after-typing scan (when `registerAfterTyping` is true) and
+   * post-generation commit hooks once per eligible full request.
    */
-  public static function install(): Void {
+  public static function install(registerAfterTyping = true): Void {
     if (!enabledForRequest)
       return;
-    if (!afterTypingRegistered) {
+    if (registerAfterTyping && !afterTypingRegistered) {
       afterTypingRegistered = true;
       Context.onAfterTyping(onAfterTyping);
     }
@@ -151,6 +151,15 @@ class WarmMacroDefinerGuard {
   }
 
   static function onAfterTyping(types: Array<ModuleType>): Void {
+    if (!enabledForRequest)
+      return;
+    onAfterTypingUnwrapped(types,
+      genes.incremental.ModuleFingerprint.unwrapModuleTypes(types));
+  }
+
+  /** Runs the after-typing synthetic-module scan on an already-unwrapped wave. */
+  public static function onAfterTypingUnwrapped(types: Array<ModuleType>,
+      unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): Void {
     if (!enabledForRequest)
       return;
     afterTypingWave++;
@@ -166,7 +175,6 @@ class WarmMacroDefinerGuard {
     final syntheticMap = new Map<String, SyntheticModuleInfo>();
     final importHolders: Array<{module: String, definer: String}> = [];
 
-    final unwrapped = genes.incremental.ModuleFingerprint.unwrapModuleTypes(types);
     for (decl in unwrapped) {
       var cls: Null<ClassType> = null;
       final base: BaseType = switch decl {

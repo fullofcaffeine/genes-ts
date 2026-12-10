@@ -152,15 +152,15 @@ class WarmMonomorphGuard {
   }
 
   /**
-   * Registers the after-typing scan and post-generation commit hooks once per
-   * eligible full request. Call inside `Generator.use()` after the
-   * `RequestMeasure` `haxe.filters` boundary is registered so the scan runs
-   * inside `genes.after-typing`.
+   * Registers the after-typing scan (when `registerAfterTyping` is true) and
+   * post-generation commit hooks once per eligible full request. Call inside
+   * `Generator.use()` after the `RequestMeasure` `haxe.filters` boundary is
+   * registered so the scan runs inside `genes.after-typing`.
    */
-  public static function install(): Void {
+  public static function install(registerAfterTyping = true): Void {
     if (!enabledForRequest)
       return;
-    if (!afterTypingRegistered) {
+    if (registerAfterTyping && !afterTypingRegistered) {
       afterTypingRegistered = true;
       Context.onAfterTyping(onAfterTyping);
     }
@@ -173,6 +173,13 @@ class WarmMonomorphGuard {
   static function onAfterTyping(types: Array<ModuleType>): Void {
     if (!enabledForRequest)
       return;
+    onAfterTypingUnwrapped(genes.incremental.ModuleFingerprint.unwrapModuleTypes(types));
+  }
+
+  /** Runs the after-typing open-monomorph scan on an already-unwrapped wave. */
+  public static function onAfterTypingUnwrapped(unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): Void {
+    if (!enabledForRequest)
+      return;
     // Scope `posFileCache` to one `onAfterTyping` wave so a forged missing-file
     // position in wave 1 cannot hide a file created on disk before wave 2.
     posFileCache = new Map();
@@ -180,7 +187,6 @@ class WarmMonomorphGuard {
     for (module in GenerationChangeSet.keptModules())
       keptModules.set(module, true);
 
-    final unwrapped = genes.incremental.ModuleFingerprint.unwrapModuleTypes(types);
     for (decl in unwrapped) {
       switch decl {
         case UDClass(cls):

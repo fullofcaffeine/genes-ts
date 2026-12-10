@@ -95,11 +95,12 @@ class WarmFeatureGuard {
 
   /**
    * Per-declaration cached member type-parameter presence masks (plain strings
-   * and ints only, keyed by declaration key and validated against the
-   * declaration's `:genes.typedEpoch` or first `:genes.generate` stamp) so
-   * `clearTypeParamUsed` skips `fields.get()` / `statics.get()` /
-   * `constructor.get()` / `overloads.get()` / `anonRef.get()` on cached
-   * declarations whose members have no type parameters.
+   * and ints only, keyed by declaration key and validated exclusively against
+   * `GenerationChangeSet.provenDeclarationStamp` — requiring a unique,
+   * non-foreign, `sameObject`-proven stamp) so `clearTypeParamUsed` skips
+   * `fields.get()` / `statics.get()` / `constructor.get()` / `overloads.get()`
+   * / `anonRef.get()` on proven-unchanged declarations whose members have no
+   * type parameters.
    */
   @:persistent static var typeParamMaskCache: Map<String, {
     final stamp: String;
@@ -124,6 +125,11 @@ class WarmFeatureGuard {
   /** Releases request-local typed references once generation finishes or fails. */
   public static function endRequest(): Void {
     active = null;
+  }
+
+  /** True when `onGenerateTypes` already ran during this request. */
+  public static function hasRunOnGenerate(): Bool {
+    return onGenerateSeen;
   }
 
   /**
@@ -470,12 +476,17 @@ class WarmFeatureGuard {
   }
 
   /**
-   * Returns a key formed from each kept class's first `:genes.generate(N)`
-   * stamp (the generation in which Haxe typed that class fresh), or `null` if
-   * any kept class carries no stamp (for example an `@:rtti` class or a module
-   * request where stamps were skipped).
+   * Returns a key formed from each kept class's validated stamp: when
+   * incremental tracking is active, requires the `sameObject`-proven stamp
+   * from `GenerationChangeSet.provenDeclarationStamp`; otherwise uses the
+   * oldest valid `:genes.generate(N, nonce, key)` stamp for the current
+   * macro-interpreter nonce and declaration key. Returns `null` if any kept
+   * class lacks a valid stamp (for example `@:rtti`, a copied foreign stamp,
+   * an interpreter-restart stamp, or a failed `sameObject` proof).
    */
   static function moduleStampKey(types: Array<Type>): Null<String> {
+    final incremental = genes.incremental.GenerationChangeSet.isIncrementalActive();
+    final currentNonce = incremental ? '' : Generator.generatorNonce();
     final buf = new StringBuf();
     for (type in types) {
       switch type {
@@ -483,12 +494,15 @@ class WarmFeatureGuard {
           final cls = ref.get();
           if (cls.isExtern || cls.isInterface)
             continue;
-          final firstStamp = firstGenerationStamp(cls.meta);
-          if (firstStamp == null)
+          final fullName = TypeUtil.baseTypeFullName(cls);
+          final declKey = 'class:' + fullName;
+          final stamp = incremental ? genes.incremental.GenerationChangeSet.provenDeclarationStamp(declKey) : oldestGenerationStamp(cls.meta,
+            currentNonce, declKey);
+          if (stamp == null)
             return null;
-          buf.add(TypeUtil.baseTypeFullName(cls));
+          buf.add(fullName);
           buf.add('=');
-          buf.add(firstStamp);
+          buf.add(stamp);
           buf.add(';');
         default:
       }
@@ -496,14 +510,34 @@ class WarmFeatureGuard {
     return buf.toString();
   }
 
-  static function firstGenerationStamp(meta: MetaAccess): Null<String> {
+  /**
+   * True when `meta` already carries a `:genes.generate(N, nonce, key)` entry
+   * matching the current macro-interpreter `currentNonce` and `declKey`.
+   */
+  public static function hasValidGenerationStamp(meta: MetaAccess,
+      currentNonce: String, declKey: String): Bool {
+    return oldestGenerationStamp(meta, currentNonce, declKey) != null;
+  }
+
+  /**
+   * Returns `<currentNonce>:<minN>` for the oldest `:genes.generate(N, nonce, key)`
+   * stamp on `meta` matching `currentNonce` and `declKey`, or `null` when none
+   * matches. Matching both `currentNonce` and `declKey` rejects stamps left
+   * over from an earlier macro interpreter or copied from another declaration.
+   */
+  static function oldestGenerationStamp(meta: MetaAccess,
+      currentNonce: String, declKey: String): Null<String> {
     var bestValue: Null<String> = null;
     var bestInt = 0;
     for (entry in meta.extract(':genes.generate')) {
       final params = entry.params;
-      if (params != null && params.length == 1) {
-        switch params[0].expr {
-          case EConst(CInt(value)):
+      if (params != null && params.length == 3) {
+        switch params {
+          case [
+            {expr: EConst(CInt(value))},
+            {expr: EConst(CString(stampNonce, _))},
+            {expr: EConst(CString(stampKey, _))}
+          ] if (stampNonce == currentNonce && stampKey == declKey):
             final parsed = Std.parseInt(value);
             if (parsed != null && (bestValue == null || parsed < bestInt)) {
               bestInt = parsed;
@@ -513,7 +547,7 @@ class WarmFeatureGuard {
         }
       }
     }
-    return bestValue;
+    return bestValue == null ? null : '$currentNonce:$bestValue';
   }
 
   static function uniqueSorted(values: Array<String>): Array<String> {
@@ -531,13 +565,9 @@ class WarmFeatureGuard {
     return unique;
   }
 
-  static function typeParamStamp(declKey: String,
-      meta: MetaAccess): Null<String> {
-    final epoch = genes.incremental.GenerationChangeSet.declarationStamp(declKey);
-    if (epoch != null)
-      return 'e:' + epoch;
-    final gen = firstGenerationStamp(meta);
-    return gen != null ? 'g:' + gen : null;
+  static function typeParamStamp(declKey: String): Null<String> {
+    return
+      genes.incremental.GenerationChangeSet.provenDeclarationStamp(declKey);
   }
 
   static function clearTypeParamUsed(types: Array<Type>,
@@ -556,7 +586,7 @@ class WarmFeatureGuard {
     function clearClass(cls: ClassType): Void {
       clearParams(cls.params);
       final declKey = 'class:' + TypeUtil.baseTypeFullName(cls);
-      final stamp = typeParamStamp(declKey, cls.meta);
+      final stamp = typeParamStamp(declKey);
       final cached = stamp != null ? typeParamMaskCache.get(declKey) : null;
       if (cached != null && cached.stamp == stamp) {
         final mask = cached.mask;
@@ -633,7 +663,7 @@ class WarmFeatureGuard {
     function clearEnum(enm: EnumType): Void {
       clearParams(enm.params);
       final declKey = 'enum:' + TypeUtil.baseTypeFullName(enm);
-      final stamp = typeParamStamp(declKey, enm.meta);
+      final stamp = typeParamStamp(declKey);
       final cached = stamp != null ? typeParamMaskCache.get(declKey) : null;
       if (cached != null && cached.stamp == stamp) {
         if (cached.mask == 0)
@@ -656,7 +686,7 @@ class WarmFeatureGuard {
       switch def.type {
         case TAnonymous(anonRef):
           final declKey = 'typedef:' + TypeUtil.baseTypeFullName(def);
-          final stamp = typeParamStamp(declKey, def.meta);
+          final stamp = typeParamStamp(declKey);
           final cached = stamp != null ? typeParamMaskCache.get(declKey) : null;
           if (cached != null && cached.stamp == stamp) {
             if (cached.mask == 0)
@@ -681,7 +711,7 @@ class WarmFeatureGuard {
     // `Filters.rename_types`, so every class still has its unique declared path
     // (two `@:native` twins do not collide yet).
     final seenClasses = new Map<String, Bool>();
-    if (unwrapped != null) {
+    if (unwrapped != null && unwrapped.length == types.length) {
       for (index => decl in unwrapped) {
         switch decl {
           case UDClass(cls):

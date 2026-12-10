@@ -106,6 +106,7 @@ class Generator {
   static inline final OUTPUT_DESCRIPTOR_HEADER = 'genes.output-descriptor-v1';
 
   @:persistent static var generation = 0;
+  @:persistent static var generationNonceValue: Null<String> = null;
   static var warmServerRequest = false;
   static var configuredOutputFile: Null<String>;
   static var compilerSentinelFile: Null<String>;
@@ -1570,17 +1571,42 @@ class Generator {
    * number. Old request stamps are ignored; they neither retain stale modules
    * nor hide a type that was visited again in this request.
    */
+  /**
+   * Returns a 16-hex identifier unique to this macro-interpreter life so
+   * `:genes.generate(N, nonce, key)` stamps left on cached declarations from
+   * an earlier macro interpreter never collide after a restart.
+   */
+  public static function generatorNonce(): String {
+    final known = generationNonceValue;
+    if (known != null)
+      return known;
+    final created = Sha256.encode(Std.string(Sys.time())
+      + ':'
+      + Std.string(Std.random(0x3FFFFFFF))
+      + ':'
+      + Std.string(Std.random(0x3FFFFFFF)))
+      .substr(0, 16);
+    generationNonceValue = created;
+    return created;
+  }
+
   static function needsGen(module: Module) {
     if (module.expose.length > 0)
       return true;
+    final currentGeneration = Std.string(generation);
+    final currentNonce = generatorNonce();
     for (member in module.members) {
       switch member {
         case MClass({meta: meta}, _, _) | MEnum({meta: meta}, _) |
           MType({meta: meta}, _):
           for (entry in meta.extract(':genes.generate')) {
             switch entry.params {
-              case [{expr: EConst(CInt(stampedGeneration))}]
-                if (stampedGeneration == Std.string(generation)):
+              case [
+                {expr: EConst(CInt(stampedGeneration))},
+                {expr: EConst(CString(stampedNonce, _))},
+                _
+              ] if (stampedGeneration == currentGeneration
+                && stampedNonce == currentNonce):
                 return true;
               default:
             }
@@ -1907,16 +1933,24 @@ class Generator {
       ReactRefreshModulePlan.validateProfile();
       // A second `Generator.use()` in one request must not register a second
       // capture: each module list would then hold every declaration twice.
+      ModuleDirectivePlan.reset();
       if (!alreadyInstalled) {
         TypedModuleInventory.install();
-        WarmMonomorphGuard.install();
-        WarmMacroDefinerGuard.install();
+        WarmMonomorphGuard.install(false);
+        WarmMacroDefinerGuard.install(false);
+        // Share one `ref.get()` pass across Genes's consecutive post-pass
+        // `onAfterTyping` consumers in their exact original order.
+        Context.onAfterTyping(types -> {
+          final unwrapped = genes.incremental.ModuleFingerprint.unwrapModuleTypes(types);
+          ModuleDirectivePlan.captureUnwrapped(types, unwrapped);
+          WarmMacroDefinerGuard.onAfterTypingUnwrapped(types, unwrapped);
+          WarmMonomorphGuard.onAfterTypingUnwrapped(unwrapped);
+        });
         // Module requests (G3) only; without the incremental define this
         // registers nothing. Registered here, after the other installers,
         // as before; `ModuleRequest.begin` above only read the files.
         ModuleRequest.install();
       }
-      ModuleDirectivePlan.install();
       // TypeScript implementation output and classic declaration output both
       // need source-level signatures captured before runtime-oriented DCE.
       if (Context.defined('genes.ts') || Context.defined('dts')
@@ -1928,32 +1962,49 @@ class Generator {
       final typeScriptProfile = Context.defined('genes.ts');
       Context.onGenerate(types -> {
         generation++;
+        final skipStamps = ModuleRequest.skipsGenerationStamps();
+        if (skipStamps && WarmFeatureGuard.hasRunOnGenerate()) {
+          genes.ts.SignatureCache.onGenerateTypes();
+          return;
+        }
         final unwrapped = genes.incremental.ModuleFingerprint.unwrapTypes(types);
         // A module request (G3) runs only on the TypeScript profile, which
         // never reads the stamp; skip the loop over every declaration.
-        if (!ModuleRequest.skipsGenerationStamps()) {
+        if (!skipStamps) {
           final pos = Context.currentPos();
-          final stampArgs = [
-            {
-              expr: ExprDef.EConst(CInt(Std.string(generation))),
-              pos: pos
-            }
-          ];
+          final currentNonce = generatorNonce();
+          final genExpr = {
+            expr: ExprDef.EConst(CInt(Std.string(generation))),
+            pos: pos
+          };
+          final nonceExpr = {
+            expr: ExprDef.EConst(CString(currentNonce, DoubleQuotes)),
+            pos: pos
+          };
           final endStamps = RequestMeasure.open('genes.on-generate.stamps');
           if (typeScriptProfile) {
-            // On the TypeScript profile, only `WarmFeatureGuard.moduleStampKey`
-            // reads `:genes.generate`, and only the first stamp on non-extern,
-            // non-interface classes (skipping `@:rtti` classes so the stamp
-            // never reaches `__rtti`).
+            // On the TypeScript profile, only `WarmFeatureGuard`
+            // (`moduleStampKey`, `hasValidGenerationStamp`) reads
+            // `:genes.generate`, and only on non-extern, non-interface,
+            // non-`@:rtti` classes. Including `(nonce, declKey)` rejects
+            // stamps left from an earlier macro interpreter or copied from
+            // another declaration.
             for (decl in unwrapped) {
               RequestMeasure.generateDeclaration();
               switch decl {
                 case UDClass(cls)
-                  if (!cls.isExtern
-                    && !cls.isInterface
-                    && !cls.meta.has(':genes.generate')
+                  if (!cls.isExtern && !cls.isInterface
                     && !hasRuntimeTypeInfo(cls)):
-                  cls.meta.add(':genes.generate', stampArgs, pos);
+                  final declKey = 'class:' + TypeUtil.baseTypeFullName(cls);
+                  if (!WarmFeatureGuard.hasValidGenerationStamp(cls.meta,
+                    currentNonce, declKey)) cls.meta.add(':genes.generate', [
+                      genExpr,
+                      nonceExpr,
+                      {
+                        expr: ExprDef.EConst(CString(declKey, DoubleQuotes)),
+                        pos: pos
+                      }
+                    ], pos);
                 default:
               }
             }
@@ -1962,11 +2013,35 @@ class Generator {
               RequestMeasure.generateDeclaration();
               switch decl {
                 case UDClass(cls):
-                  cls.meta.add(':genes.generate', stampArgs, pos);
+                  final declKey = 'class:' + TypeUtil.baseTypeFullName(cls);
+                  cls.meta.add(':genes.generate', [
+                    genExpr,
+                    nonceExpr,
+                    {
+                      expr: ExprDef.EConst(CString(declKey, DoubleQuotes)),
+                      pos: pos
+                    }
+                  ], pos);
                 case UDEnum(enm):
-                  enm.meta.add(':genes.generate', stampArgs, pos);
+                  final declKey = 'enum:' + TypeUtil.baseTypeFullName(enm);
+                  enm.meta.add(':genes.generate', [
+                    genExpr,
+                    nonceExpr,
+                    {
+                      expr: ExprDef.EConst(CString(declKey, DoubleQuotes)),
+                      pos: pos
+                    }
+                  ], pos);
                 case UDTypedef(def):
-                  def.meta.add(':genes.generate', stampArgs, pos);
+                  final declKey = 'typedef:' + TypeUtil.baseTypeFullName(def);
+                  def.meta.add(':genes.generate', [
+                    genExpr,
+                    nonceExpr,
+                    {
+                      expr: ExprDef.EConst(CString(declKey, DoubleQuotes)),
+                      pos: pos
+                    }
+                  ], pos);
                 default:
               }
             }
