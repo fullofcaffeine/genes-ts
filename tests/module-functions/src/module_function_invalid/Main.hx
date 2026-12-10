@@ -44,7 +44,7 @@ function compilerInternalCarrier(): Int {
   || module_value_control_flow || module_value_function_value
   || module_value_property || module_value_enum
   || module_value_explicit_cast || module_value_later_reference
-  || module_value_mixed)
+  || module_value_mixed || module_value_empty_position_public_name)
 @:keep
 class ModuleValueWitness {
   static final value = ModuleValueInvalid.value;
@@ -152,7 +152,8 @@ class Invalid {
 #if !module_function_property
 #if module_function_raw_syntax
 return js.Syntax.code("{0} + 1", value);
-#elseif module_function_import_collision
+#elseif (module_function_import_collision
+  || module_function_empty_position_import_collision)
 return ImportedBinding.value();
 #elseif module_function_private_helper_collision
 return privateHelper(value);

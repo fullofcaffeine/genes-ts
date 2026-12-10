@@ -127,7 +127,7 @@ class ModuleValuePlan {
         CompilerDiagnostic.fail('GENES-MODULE-VALUE-ARITY-001: @:genes.moduleValue on '
         + '${owner.name}.${field.name} must appear once with exactly one '
         + 'string-literal binding name',
-        first.pos);
+        DirectModuleBinding.requestPosition(first.pos, owner, field));
     }
     final parameter = first.params[0];
     final requestedName = switch parameter.expr {
@@ -136,27 +136,27 @@ class ModuleValuePlan {
         return
           CompilerDiagnostic.fail('GENES-MODULE-VALUE-LITERAL-002: @:genes.moduleValue on '
           + '${owner.name}.${field.name} requires a direct string literal',
-          parameter.pos);
+          DirectModuleBinding.requestPosition(parameter.pos, owner, field));
     };
     if (requestedName.length == 0) {
       return
         CompilerDiagnostic.fail('GENES-MODULE-VALUE-EMPTY-003: @:genes.moduleValue on '
         + '${owner.name}.${field.name} requires a non-empty binding name',
-        parameter.pos);
+        DirectModuleBinding.requestPosition(parameter.pos, owner, field));
     }
     if (!IdentifierPolicy.isValidModuleBinding(requestedName)) {
       return
         CompilerDiagnostic.fail('GENES-MODULE-VALUE-IDENTIFIER-004: "${requestedName}" requested '
         + 'by ${owner.name}.${field.name} is not a valid non-reserved ASCII '
         + 'ES-module binding; use [A-Za-z_$][A-Za-z0-9_$]*',
-        parameter.pos);
+        DirectModuleBinding.requestPosition(parameter.pos, owner, field));
     }
     if (field.meta.has(DirectModuleBinding.FUNCTION_METADATA)) {
       return
         CompilerDiagnostic.fail('GENES-DIRECT-MODULE-BINDING-CONFLICT-001: '
         + '${owner.name}.${field.name} cannot be both '
         + '@:genes.moduleValue and @:genes.moduleFunction',
-        first.pos);
+        DirectModuleBinding.requestPosition(first.pos, owner, field));
     }
     if (!DirectModuleBinding.isModuleFieldsOwner(owner)) {
       return
@@ -197,7 +197,7 @@ class ModuleValuePlan {
         CompilerDiagnostic.fail('GENES-MODULE-VALUE-PUBLIC-NAME-010: public module value '
         + '${owner.name}.${field.name} exports as "${field.name}", but '
         + '@:genes.moduleValue requests "${requestedName}"',
-        parameter.pos);
+        DirectModuleBinding.requestPosition(parameter.pos, owner, field));
     }
     for (binding in bindings) {
       if (binding.name == requestedName) {
@@ -205,7 +205,7 @@ class ModuleValuePlan {
           CompilerDiagnostic.fail('GENES-MODULE-VALUE-COLLISION-012: "${requestedName}" requested '
           + 'by ${owner.name}.${field.name} collides with an existing '
           + '${binding.kind}',
-          parameter.pos);
+          DirectModuleBinding.requestPosition(parameter.pos, owner, field));
       }
     }
     final retained = Module.emittableFields(ownerFields);
@@ -235,7 +235,8 @@ class ModuleValuePlan {
         + 'value from this module.',
         rejection.pos);
     }
-    return new ModuleValueEntry(owner, field, requestedName, parameter.pos);
+    return new ModuleValueEntry(owner, field, requestedName,
+      DirectModuleBinding.requestPosition(parameter.pos, owner, field));
   }
 
   static function closedValueRejection(expression: TypedExpr,
