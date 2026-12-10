@@ -124,10 +124,10 @@ maps fixture locations to compiler surfaces.
   retyped-module case of `yarn test:compiler-server` protects this rule.
 - Do not write a `${...}` group in a single-quoted string in Genes source.
   Haxe 4.3.7 types each such group by parsing it again after as many spaces
-  as the group's character offset in its file, so the group costs about 470
+  as the group's character offset in its file, so the group costs about 400
   instructions for each character before it. Genes loads most of its own files
-  into the macro interpreter on every compile without a warm server: 708 groups
-  once cost about two thirds of the CPU of a one-class compile (genes-f8vc.25).
+  into the macro interpreter on every compile without a warm server: 709 groups
+  once took 72% of the instructions of a one-class compile (genes-f8vc.25).
   Write the concatenation that Haxe builds instead: `'kept ' + record.name`,
   `'' + count + ' items'` when the string starts with a group, and parentheses
   around an expression that is not a name, field, call or index:

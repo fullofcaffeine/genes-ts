@@ -15,14 +15,15 @@ import sys.io.File;
  * Why: Haxe 4.3.7 types each `${...}` group by parsing it again with
  * `ParserEntry.parse_expr_string`, which first puts in front of it as many
  * spaces as the group's character offset in its file. So one group costs
- * work in proportion to how far into the file it is: about 470 instructions
+ * work in proportion to how far into the file it is: about 400 instructions
  * for each character before it. A group near the end of a 300 KB file costs
- * about 150 million instructions. Genes loads about 100 of its own files into
+ * about 120 million instructions. Genes loads about 100 of its own files into
  * the macro interpreter on every compile without a warm server. Before this
- * rule, 709 such groups (61.9 million padding characters, 46 million of them
- * in `genes/incremental/ModuleRequest.hx`) took about two thirds of the CPU
- * of a one-class compile (genes-f8vc.25). A `$name` group does not take this
- * path, and neither does ordinary concatenation.
+ * rule, Genes source held 710 such groups (61.57 million padding characters,
+ * 46 million of them in `genes/incremental/ModuleRequest.hx`), and they took
+ * 72% of the instructions of a one-class compile (genes-f8vc.25). 709 were
+ * rewritten; the one in `genes/util/EsMap.hx` stays (see below). A `$name`
+ * group does not take this path, and neither does ordinary concatenation.
  *
  * What: the probe reads every `.hx` file under the `genes` folder of the
  * Genes source that this test build uses. It skips comments, double-quoted
@@ -36,6 +37,11 @@ import sys.io.File;
  * One file is exempt: `genes/util/EsMap.hx` is runtime code that Genes
  * compiles into generated programs. Its one group is near the start of a small
  * file, and a rewrite would move the source-map columns of generated output.
+ *
+ * The scan reads text, not syntax. It would also report a `${` in a
+ * single-quoted metadata argument such as `@:meta('${x}')`. Haxe does not
+ * type metadata arguments, so such a group costs nothing. Genes has no such
+ * case; if one is ever needed, write it in double quotes.
  *
  * Before the scan, the probe checks its own scanner on small sources: it
  * must find groups in plain and nested strings and ignore `$name`, `$$`,
