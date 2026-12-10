@@ -378,7 +378,8 @@ children before generation. TypeScript remains an independent consumer check
 for `.tsx` and `.ts`, not the first typechecker.
 
 For framework-neutral Hook authoring, `genes.react.React` adds allocation-free
-`State` and `Optimistic` views, typed contexts and refs, checked effects and
+`State`, `Optimistic`, and `ActionState` views, typed contexts and refs,
+`useId` and `useSyncExternalStore`, checked effects and
 cleanup callbacks, inline closed dependency packaging, and Haxe-side
 component/custom-Hook placement checks. Import its module functions by name,
 such as `import genes.react.React.useState`, and mark the exact module-level

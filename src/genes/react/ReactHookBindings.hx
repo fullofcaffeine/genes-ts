@@ -72,4 +72,33 @@ extern class ReactHookBindings {
   @:ts.explicitTypeArguments
   @:jsRequire("react", "useRef")
   static function useRef<Value>(initial: Null<Value>): RefObject<Value>;
+
+  @:genes.reactHook
+  @:jsRequire("react", "useId")
+  static function useId(): String;
+
+  /**
+   * `getServerSnapshot` is optional. The semantic macro leaves the argument
+   * out when the author does, so generated code never passes `null` in its
+   * place (React would call `null` while rendering on a server).
+   */
+  @:genes.reactHook
+  @:jsRequire("react", "useSyncExternalStore")
+  static function useSyncExternalStore<Snapshot>(subscribe: (onStoreChange: () ->
+    Void) -> (() -> Void),
+    getSnapshot: () -> Snapshot, ?getServerSnapshot: () -> Snapshot): Snapshot;
+
+  /**
+   * React accepts an action that returns the next state at once or a
+   * `Promise` of it. The overload keeps both forms exactly typed. As above,
+   * the semantic macro leaves out a missing `permalink`.
+   */
+  @:genes.reactHook
+  @:jsRequire("react", "useActionState")
+  @:overload(function<State, Payload>(action: (State,
+    Payload) -> js.lib.Promise<State>, initialState: State,
+    ?permalink: String): ActionState<State, Payload> {})
+  static function useActionState<State, Payload>(action: (State,
+    Payload) -> State, initialState: State,
+    ?permalink: String): ActionState<State, Payload>;
 }

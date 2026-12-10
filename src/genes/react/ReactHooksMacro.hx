@@ -696,6 +696,46 @@ function useRef(initial: Expr): Expr {
       $initial);
 }
 
+function useId(): Expr {
+  final position = Context.currentPos();
+  return macro @:pos(position) genes.react.ReactHookBindings.useId();
+}
+
+/**
+ * Lowers `useSyncExternalStore` with or without a server snapshot.
+ *
+ * Haxe gives an omitted optional macro argument as the expression `null`. It
+ * is left out of the call: in TypeScript `null` is not a valid optional
+ * function argument, and React would call it while rendering on a server.
+ */
+function useSyncExternalStore(subscribe: Expr, getSnapshot: Expr,
+    getServerSnapshot: Null<Expr>): Expr {
+  final position = Context.currentPos();
+  return if (getServerSnapshot == null || isNullLiteral(getServerSnapshot)) {
+    macro @:pos(position)
+    genes.react.ReactHookBindings.useSyncExternalStore($subscribe,
+      $getSnapshot);
+  } else {
+    macro @:pos(position)
+    genes.react.ReactHookBindings.useSyncExternalStore($subscribe,
+      $getSnapshot, $getServerSnapshot);
+  }
+}
+
+/** Lowers `useActionState`, leaving out an omitted `permalink` as above. */
+function useActionState(action: Expr, initialState: Expr,
+    permalink: Null<Expr>): Expr {
+  final position = Context.currentPos();
+  return if (permalink == null || isNullLiteral(permalink)) {
+    macro @:pos(position)
+    genes.react.ReactHookBindings.useActionState($action, $initialState);
+  } else {
+    macro @:pos(position)
+    genes.react.ReactHookBindings.useActionState($action, $initialState,
+      $permalink);
+  }
+}
+
 function deps(arguments: Array<Expr>): Expr {
   final position = arguments.length == 0 ? Context.currentPos() : arguments[0].pos;
   return fail(DEPS_DIAGNOSTIC,
