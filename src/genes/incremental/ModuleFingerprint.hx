@@ -431,6 +431,25 @@ class ModuleFingerprint {
     addAnonymousText(buffer, abs.type);
   }
 
+  /** Unwraps each named declaration in `types` once (`ref.get()`). */
+  public static function unwrapTypes(types: Array<Type>): Array<UnwrappedDeclaration> {
+    return [
+      for (type in types)
+        switch type {
+          case TInst(ref, _):
+            UDClass(ref.get());
+          case TEnum(ref, _):
+            UDEnum(ref.get());
+          case TType(ref, _):
+            UDTypedef(ref.get());
+          case TAbstract(ref, _):
+            UDAbstract(ref.get());
+          default:
+            UDOther;
+        }
+    ];
+  }
+
   /**
    * Returns the fingerprint part for the declarations of one module that
    * are in no generator list, or an empty text when there is none: one line,
@@ -467,33 +486,41 @@ class ModuleFingerprint {
       listed: BaseType->Bool): String {
     final texts = [];
     for (type in types) {
-      final buffer = new StringBuf();
       switch type {
         case TInst(ref, _):
           final cls = ref.get();
           if (listed(cls))
             continue;
+          final buffer = new StringBuf();
           addClass(buffer, cls);
+          buffer.add('\n');
+          texts.push(buffer.toString());
         case TEnum(ref, _):
           final enm = ref.get();
           if (listed(enm))
             continue;
+          final buffer = new StringBuf();
           addEnum(buffer, enm);
+          buffer.add('\n');
+          texts.push(buffer.toString());
         case TType(ref, _):
           final def = ref.get();
           if (listed(def))
             continue;
+          final buffer = new StringBuf();
           addTypedef(buffer, def);
+          buffer.add('\n');
+          texts.push(buffer.toString());
         case TAbstract(ref, _):
           final abs = ref.get();
           if (listed(abs))
             continue;
+          final buffer = new StringBuf();
           addAbstract(buffer, abs);
+          buffer.add('\n');
+          texts.push(buffer.toString());
         default:
-          continue;
       }
-      buffer.add('\n');
-      texts.push(buffer.toString());
     }
     final text = sortedText(texts);
     return text.length == 0 ? '' : 'unlisted ${Context.signature(text)}\n';

@@ -17,7 +17,9 @@ private typedef RequestFeatureState = {
   final toGenerate: Map<String, Array<Type>>;
   final keptClasses: Map<String, Bool>;
   final keptClassCounts: Map<String, Int>;
-  final keptFields: Map<String, Bool>;
+  final keptClassObjects: Array<ClassType>;
+  var keptFieldsComputed: Bool;
+  var keptFields: Null<Map<String, Bool>>;
   final addedThisRequest: Map<String, Bool>;
   final isWarmRequest: Bool;
   final isModuleRequest: Bool;
@@ -129,32 +131,41 @@ class WarmFeatureGuard {
    */
   public static function beginRequest(api: JSGenApi,
       toGenerate: Map<String, Array<Type>>, isWarmRequest: Bool,
-      isModuleRequest: Bool): JSGenApi {
+      isModuleRequest: Bool,
+      ?unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): JSGenApi {
     ensureKnownFeatures();
     final keptClasses = new Map<String, Bool>();
     final keptClassCounts = new Map<String, Int>();
-    final keptFields = new Map<String, Bool>();
-    for (module => types in toGenerate) {
-      var classCount = 0;
-      for (type in types) {
-        switch type {
-          case TInst(ref, _):
-            final cls = ref.get();
-            if (!cls.isExtern && !cls.isInterface) {
-              classCount++;
-              final fullName = TypeUtil.baseTypeFullName(cls);
-              keptClasses.set(fullName, true);
-              final dotPath = realDotPath(cls);
-              for (field in cls.statics.get())
-                keptFields.set('$dotPath.${field.name}', true);
-              for (field in cls.fields.get())
-                keptFields.set('$dotPath.${field.name}', true);
-            }
+    final keptClassObjects: Array<ClassType> = [];
+    if (unwrapped != null) {
+      for (decl in unwrapped) {
+        switch decl {
+          case UDClass(cls) if (!cls.isExtern && !cls.isInterface):
+            keptClassObjects.push(cls);
+            keptClasses.set(TypeUtil.baseTypeFullName(cls), true);
+            final module = cls.module;
+            keptClassCounts.set(module, (keptClassCounts.get(module) ?? 0) + 1);
           default:
         }
       }
-      if (classCount > 0)
-        keptClassCounts.set(module, classCount);
+    } else {
+      for (module => types in toGenerate) {
+        var classCount = 0;
+        for (type in types) {
+          switch type {
+            case TInst(ref, _):
+              final cls = ref.get();
+              if (!cls.isExtern && !cls.isInterface) {
+                classCount++;
+                keptClassObjects.push(cls);
+                keptClasses.set(TypeUtil.baseTypeFullName(cls), true);
+              }
+            default:
+          }
+        }
+        if (classCount > 0)
+          keptClassCounts.set(module, classCount);
+      }
     }
 
     final state: RequestFeatureState = {
@@ -162,7 +173,9 @@ class WarmFeatureGuard {
       toGenerate: toGenerate,
       keptClasses: keptClasses,
       keptClassCounts: keptClassCounts,
-      keptFields: keptFields,
+      keptClassObjects: keptClassObjects,
+      keptFieldsComputed: false,
+      keptFields: null,
       addedThisRequest: new Map(),
       isWarmRequest: isWarmRequest,
       isModuleRequest: isModuleRequest,
@@ -280,9 +293,32 @@ class WarmFeatureGuard {
     final live = ensureLiveDefinedFeatures(state);
     if (live.exists(feature))
       return true;
-    if (state.keptFields.exists(feature))
+    if (ensureKeptFields(state).exists(feature))
       return true;
     return false;
+  }
+
+  /**
+   * Builds the `<realDotPath>.<field>` set lazily on demand: only warm
+   * requests asking `hasFeature` for a known `__define_feature__` absent from
+   * `liveDefinedFeatures` ever consult it.
+   */
+  static function ensureKeptFields(state: RequestFeatureState): Map<String,
+    Bool> {
+    final existing = state.keptFields;
+    if (state.keptFieldsComputed && existing != null)
+      return existing;
+    final fields = new Map<String, Bool>();
+    for (cls in state.keptClassObjects) {
+      final dotPath = realDotPath(cls);
+      for (field in cls.statics.get())
+        fields.set('$dotPath.${field.name}', true);
+      for (field in cls.fields.get())
+        fields.set('$dotPath.${field.name}', true);
+    }
+    state.keptFields = fields;
+    state.keptFieldsComputed = true;
+    return fields;
   }
 
   static function ensureLiveDefinedFeatures(state: RequestFeatureState): Map<String,
