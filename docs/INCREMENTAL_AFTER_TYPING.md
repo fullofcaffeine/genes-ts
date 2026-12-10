@@ -2,28 +2,31 @@
 
 Status: design note and proof for step 3 of task `genes-d5uv`. An
 independent design review accepted the direction with changes. Sections 10
-and 11 say what is implemented, all off by default: the keep rule, the plain
-record of the React audit, and the kept buckets of `SignatureCache`. Those
-buckets are the only typed values that `src/genes` keeps between requests,
-in one owner, `genes.incremental.KeptBuckets`. `PublicSurface` still reads
-every declaration on every request, but since genes-gz0l it copies no typed
-body there: `PublicMember.expr` reads a body only when a printer asks.
+to 13 say what is implemented, all off by default: the keep rule, the
+plain record of the React audit, and the kept buckets of `SignatureCache` and
+`PublicSurface`. Those buckets are the only typed values that `src/genes`
+keeps between requests, in one owner, `genes.incremental.KeptBuckets`. Since
+genes-gz0l `PublicMember.expr` copies no typed body during capture: it reads
+a body only when a printer asks.
 
 ## 1. Practical result
 
 Three Genes passes run after Haxe typed the program and before generation:
 `genes.ts.SignatureCache`, `genes.PublicSurface` and the React audit
-(`genes.react.ReactDiagnosticsMacro`). On a warm Haxe compilation server each
-of them reads every declaration again on every request, also the declarations
-that Haxe did not type again. One real application with 1,100 modules spent 7
-to 8 s there on each request (task `genes-d5uv`, diagnostic numbers).
+(`genes.react.ReactDiagnosticsMacro`). Without `-D genes.dev_incremental`,
+on a warm Haxe compilation server each of them reads every declaration again
+on every request, also the declarations that Haxe did not type again. One
+real application with 1,100 modules spent 7 to 8 s there on each request
+(task `genes-d5uv`, diagnostic numbers).
 
-The plan is to do that work only for the modules that Haxe typed again, and to
-keep the results of the other modules from the request that made them. Two of
-the passes then keep compiler-owned values (`Type`, typed field bodies, local
-variable ids) across requests. Today the architecture forbids that
-(`docs/ARCHITECTURE.md`, state-owner ledger: both owners are replaced on each
-request).
+The design below (implemented for all three passes under
+`-D genes.dev_incremental` in sections 10, 11, and 13) does that work only
+for the modules that Haxe typed again, and keeps the results of the other
+modules from the request that made them. Two of the passes then keep
+compiler-owned values (`Type`, typed field bodies, local variable ids)
+across requests inside `genes.incremental.KeptBuckets` under the keep rule
+(replacing the earlier blanket rule in `docs/ARCHITECTURE.md` that both
+owners are rebuilt from scratch on every request).
 
 This note answers the question that must be settled first:
 
@@ -418,9 +421,10 @@ resource file makes Haxe type no module again. `yarn test:compiler-server:shadow
 gate.
 
 Not in this slice: `SignatureCache` and `PublicSurface` still read every
-class on every request (section 11 changes that for `SignatureCache`). A
-changed argument list drops the records but does not ask for a compiler
-restart. Records of classes that left the program have no age limit.
+class on every request (section 11 changes that for `SignatureCache` and
+section 13 for `PublicSurface`). A changed argument list drops the records
+but does not ask for a compiler restart. Records of classes that left the
+program have no age limit.
 
 ## 11. Slice 2: the kept buckets of `SignatureCache`
 
@@ -693,12 +697,11 @@ generate in full.
   with the same text would count as equal.
 - The session, not Genes, must restart the compiler after a changed argument
   list or class path. Genes drops the buckets.
-- `PublicSurface` has no buckets yet. It still reads the public members of
-  every class on every request. Since genes-gz0l it reads no typed body
-  then (`PublicMember.expr` reads on first use; only classic declarations
-  ask), which removed most of its cost: on a warm Caffeine edit the pass
-  went from about 2.3 s to about 0.1 s. `keptBodyReads` in the report
-  counts the bodies that the walk still copies from kept classes.
+- Slice 2 left `PublicSurface` without kept buckets (reading public members
+  on every request while skipping lazy `PublicMember.expr` bodies since
+  genes-gz0l); Section 13 adds `KeptBuckets<PublicSurface>` and removes the
+  per-class `ref.get()` scan in `visitDeclarations`. `keptBodyReads` in the
+  report counts the bodies that the walk still copies from kept classes.
 - Case F1, open types (`genes-f8vc.15`): when a module declares fields with
   unbound monomorphs (`static var items = [];`, `static var cache = [];`,
   `function keep(value)`), `WarmMonomorphGuard` records that file when it first
@@ -765,3 +768,56 @@ defect, so a session with `coldCheckEvery: 0` leaves it unchecked. The audit
 runs on every request and costs about the print of two modules;
 `tests/compiler-server/README.md` ("Rolling replay audit and cold build")
 has the gates and the measured cost.
+
+## 13. Slice 3: the kept buckets of `PublicSurface`
+
+`PublicSurface` keeps one `PublicSurface` value per class, interface, and
+typedef inside `genes.incremental.KeptBuckets` under the pass name
+`publicSurface`, using the same six-condition keep rule and commit step as
+`SignatureCache` (section 11).
+
+- **Request-local map, single persistent owner**: `PublicSurface.surfaces` is
+  an ordinary static cleared at every compilation (`install()`, which is
+  idempotent if `Generator.use()` runs more than once in one compilation).
+  Only `keptBuckets: Null<KeptBuckets<PublicSurface>>` is `@:persistent`.
+  Post-DCE fallbacks in `forClass` and `forTypedef` write only to `surfaces`,
+  never to `keptBuckets` (rule 9). `PublicMember.expr` remains a lazy cache
+  that TypeScript incremental consumers never read (classic `.d.ts` is
+  excluded from `-D genes.dev_incremental`).
+- **Three modes**:
+  - `reuse`: kept classes, interfaces, and typedefs replay their stored
+    `PublicSurface` directly into `surfaces` by `ownerKey`, without reading
+    class fields or calling `ref.get()` on kept typedefs.
+  - `measure`: always captures fresh; writes a bucket only on a reject,
+    preserving the first-read bucket.
+  - `compare`: captures fresh and feeds `PublicSurfaceComparison` with the
+    surface that `reuse` would supply; every `forClass` and `forTypedef`
+    lookup compares structural surface facts (excluding lazy `PublicMember.expr`,
+    and using `ModuleFingerprint.metaText(..., true)` so pre-DCE `@:keep`
+    additions are ignored) and reports any mismatch via
+    `[GENES-INCREMENTAL-COMPARE-001]` and `compareFailures`. If a later
+    after-typing wave disables the incremental path
+    (`IncrementalRequest.descriptor() == null`, e.g., `@:rtti`), `comparison`
+    is cleared and `endRequest()` is skipped so no false mismatches or bucket
+    aging occur.
+- **Rule 7 (`@:keep` effects stay in every request) without redundant copies**:
+  `LibraryProfile.retain` and `retainInterfaceContract` still run in every
+  request on fresh request-local `ClassType` copies. On non-module requests,
+  `captureAfterTyping` records only concrete classes with at least one
+  implemented interface (`pendingInterfaceRetain`), so the declaration
+  callback no longer calls `ref.get()` on every `TClassDecl` in the program
+  just to skip the ~95% of classes that implement no interface. `ownershipFor`
+  also reuses already-read `statics` (in both `PublicSurface` and
+  `Module.fieldsOf`) and skips scanning when a `KAbstractImpl` property has no
+  `AccCall` accessor.
+- **Module requests**: `ModuleRequest.skipsClassPass` skips `publicSurface`
+  for kept classes outside the requested module and its parents, so
+  `PublicSurface` skips `buckets().endRequest()` during module requests so
+  those buckets do not age out across module-request chains.
+
+Proof: `yarn test:compiler-server:after-typing` checks `publicSurface` kept
+buckets, skipped captures, same-object tests, uncommitted drops (case F2),
+zero compare failures, `KeepRuleProbe` (`PublicSurfaceComparison` cases), and
+byte-identical cold/warm parity — including uncalled `Named.tag()` on
+`Untouched implements Named` under `-dce full`, which fails warm parity if
+Rule 7 stops re-applying `@:keep` on kept classes.

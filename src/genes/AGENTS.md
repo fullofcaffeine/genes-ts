@@ -111,8 +111,9 @@ maps fixture locations to compiler surfaces.
   needs a compare mode, the gates of `yarn test:compiler-server:after-typing`
   (warm equals cold with reuse on, kept buckets above 0, zero compare
   failures) and a row in the state-owner ledger of `docs/ARCHITECTURE.md`.
-  Example: `genes.ts.SignatureCache` keeps the facts of each declaration as
-  one bucket and builds its maps again in every request.
+  Example: `genes.PublicSurface` and `genes.ts.SignatureCache` keep the facts
+  of each declaration as one bucket and build their maps again in every
+  request.
 - Code that can run during generation must not look up a module or type by
   name. `Context.getModule` and `Context.getType` make Haxe record a
   dependency from an unrelated module, and the compilation server keeps it.

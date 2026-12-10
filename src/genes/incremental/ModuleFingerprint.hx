@@ -871,16 +871,20 @@ class ModuleFingerprint {
    * The arguments are printed by `ExprTools.toString`, which prints no
    * position. The set form keeps the text stable when Haxe adds an entry
    * twice or in another order between requests (for example `@:keep`).
+   * When `beforeDce` is true (or while `addDeclaration` runs), entries in
+   * `BEFORE_DCE_EXCLUDED_META` (currently `:keep`) are also omitted so
+   * pre-DCE comparisons ignore `@:keep` added after the first `onAfterTyping`.
    * Example: ` @:keep @:ts.returnType("string | null")`.
    */
-  public static function metaText(meta: MetaAccess): String {
+  public static function metaText(meta: MetaAccess, beforeDce = false): String {
     final all = meta.get();
     if (all.length == 0)
       return '';
+    final skipBeforeDce = beforeDce || readingBeforeDce;
     final entries = new Map<String, Bool>();
     for (entry in all)
       if (!EXCLUDED_META.exists(entry.name)
-        && !(readingBeforeDce && BEFORE_DCE_EXCLUDED_META.exists(entry.name)))
+        && !(skipBeforeDce && BEFORE_DCE_EXCLUDED_META.exists(entry.name)))
         entries.set(metaEntryText(entry), true);
     final texts = [for (text in entries.keys()) text];
     if (texts.length == 0)
