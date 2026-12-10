@@ -382,6 +382,7 @@ class GenerationChangeSet {
   static var keptModuleSet: Map<String, Bool> = new Map();
 
   static var moduleEpochs: Map<String, Array<String>> = new Map();
+  static var cachedModuleEpochs: Map<String, String> = new Map();
   static var reservedNames: Map<String, Bool> = new Map();
   static var reservedDigest: Null<String> = null;
   static var typingResources: Null<String> = null;
@@ -468,8 +469,13 @@ class GenerationChangeSet {
         moduleEpochs.set(base.module, [entry]);
       else
         list.push(entry);
+      cachedModuleEpochs.remove(base.module);
+      // Only the first list is compared (`compareMetadata`); the walk and
+      // `reserveNames` reuse these fields without a second `statics.get()`.
+      final read = first
+        && record != null ? ModuleFingerprint.classParts(record) : null;
       if (reserve)
-        reserveNames(type, base, record);
+        reserveNames(type, base, record, read);
       switch stamped.arrival {
         case Kept:
           arrivedStamped++;
@@ -484,10 +490,6 @@ class GenerationChangeSet {
       if (record != null)
         classes++;
       kept.push(stamped.arrival == Kept);
-      // Only the first list is compared (`compareMetadata`); the walk then
-      // reuses these fields.
-      final read = first
-        && record != null ? ModuleFingerprint.classParts(record) : null;
       parts.push(read);
       observed.push({type: record, stamp: stamped, parts: read});
     }
@@ -513,12 +515,19 @@ class GenerationChangeSet {
    * declaration was added or removed.
    */
   public static function epochs(module: String): String {
+    final cached = cachedModuleEpochs.get(module);
+    if (cached != null)
+      return cached;
     final list = moduleEpochs.get(module);
     if (list == null)
       return '';
-    final sorted = list.copy();
-    sorted.sort(compareStrings);
-    return sorted.join('\n');
+    final computed = if (list.length == 1) list[0] else {
+      final sorted = list.copy();
+      sorted.sort(compareStrings);
+      sorted.join('\n');
+    };
+    cachedModuleEpochs.set(module, computed);
+    return computed;
   }
 
   /**
@@ -1097,19 +1106,41 @@ class GenerationChangeSet {
     final texts = new Map<String, Array<{text: String, kept: Bool}>>();
     for (index => type in types) {
       final record = records[index];
-      final base: BaseType = record != null ? record : DependencyPlan.moduleTypeBase(type);
       final buffer = new StringBuf();
-      ModuleFingerprint.addDeclaration(buffer, type, record, parts[index]);
+      final module = switch type {
+        case TClassDecl(ref):
+          final cls = record != null ? record : ref.get();
+          ModuleFingerprint.addClassDeclaration(buffer, cls, parts[index]);
+          cls.module;
+        case TEnumDecl(ref):
+          final enm = ref.get();
+          ModuleFingerprint.addEnumDeclaration(buffer, enm);
+          enm.module;
+        case TTypeDecl(ref):
+          final def = ref.get();
+          ModuleFingerprint.addTypedefDeclaration(buffer, def);
+          def.module;
+        case TAbstract(ref):
+          final abs = ref.get();
+          ModuleFingerprint.addAbstractDeclaration(buffer, abs);
+          abs.module;
+      };
       final entry = {text: buffer.toString(), kept: kept[index]};
-      final list = texts.get(base.module);
+      final list = texts.get(module);
       if (list == null)
-        texts.set(base.module, [entry]);
+        texts.set(module, [entry]);
       else
         list.push(entry);
     }
     final changed = [];
     for (module => list in texts) {
-      final digest = Context.signature([for (entry in list) entry.text].join(''));
+      final combined = if (list.length == 1) list[0].text else {
+        final buf = new StringBuf();
+        for (entry in list)
+          buf.add(entry.text);
+        buf.toString();
+      };
+      final digest = Context.signature(combined);
       if (metadataDigests.get(module) == digest)
         continue;
       // Review of genes-ts #249 (must fix 1): "typed again" is decided for
@@ -1384,11 +1415,13 @@ class GenerationChangeSet {
    * another declaration kind.
    */
   static function reserveNames(type: ModuleType, base: BaseType,
-      record: Null<ClassType>): Void {
+      record: Null<ClassType>,
+      ?parts: Null<ModuleFingerprint.ClassParts>): Void {
     final native = nativeName(base.meta);
     final topLevel = base.pack.length > 0 ? base.pack[0] : base.name;
     if (record != null && native == '') {
-      for (field in record.statics.get()) {
+      final statics = parts != null ? parts.statics : record.statics.get();
+      for (field in statics) {
         final fieldNative = nativeName(field.meta);
         reservedNames.set(fieldNative != null ? fieldNative : field.name, true);
       }
@@ -1398,7 +1431,8 @@ class GenerationChangeSet {
       switch record.kind {
         case KModuleFields(module):
           final prefix = module.split('.').join('_') + '_';
-          for (field in record.statics.get()) {
+          final statics = parts != null ? parts.statics : record.statics.get();
+          for (field in statics) {
             final fieldNative = nativeName(field.meta);
             reservedNames.set(fieldNative != null ? fieldNative : prefix
               + field.name, true);
