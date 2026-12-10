@@ -32,7 +32,9 @@ import { runGeneratedTypeScriptMatrix } from "./toolchains.js";
  *
  * How: source assertions require native async/await and no marker, runtime
  * JSON reports must match exactly, and each implementation source map must map
- * an emitted await back to the corresponding Haxe expression.
+ * an emitted await back to the corresponding Haxe expression. A warm compiler
+ * server must answer editor requests inside rewritten fields like a cold
+ * compile (see `assertWarmDisplayAnswers`).
  */
 
 const scriptFile = fileURLToPath(import.meta.url);
@@ -245,6 +247,130 @@ async function assertCompilerServerReuse(): Promise<void> {
   }
 }
 
+const displayFixture =
+  "tests/async-await-evidence/src/asyncawaitevidence/DisplayPositions.hx";
+
+/** Types `DisplayPositions` without writing output. */
+const displayArguments: ReadonlyArray<string> = [
+  "-lib", "genes-ts",
+  "-cp", "tests/async-await-evidence/src",
+  "-main", "asyncawaitevidence.DisplayPositions",
+  "-js", "tests/async-await-evidence/out/display/index.ts",
+  "-D", "genes.ts",
+  "-D", "js-es=6",
+  "--no-output"
+];
+
+/** Returns the answer (`result.result`) of a Haxe JSON-RPC display output. */
+function displayAnswer(label: string, output: string): unknown {
+  const line = output
+    .split(/\r?\n/)
+    .find(entry => entry.startsWith("{\"jsonrpc\""));
+  ok(line !== undefined, `${label}: no JSON-RPC answer:\n${output}`);
+  const response: unknown = JSON.parse(line);
+  ok(isRecord(response) && isRecord(response.result),
+    `${label}: no result:\n${line}`);
+  return response.result.result;
+}
+
+/** Requires a hover answer that names the local `name`. */
+function assertHoverNamesLocal(label: string, answer: unknown, name: string): void {
+  ok(isRecord(answer) && isRecord(answer.item) && isRecord(answer.item.args),
+    `${label}: expected a hover item, got ${JSON.stringify(answer)}`);
+  strictEqual(answer.item.kind, "Local", `${label}: expected a local`);
+  strictEqual(answer.item.args.name, name, `${label}: named another local`);
+}
+
+/** Requires one definition that starts on the zero-based `line`. */
+function assertDefinitionLine(label: string, answer: unknown, line: number): void {
+  ok(Array.isArray(answer) && answer.length === 1,
+    `${label}: expected one location, got ${JSON.stringify(answer)}`);
+  const location: unknown = answer[0];
+  ok(isRecord(location) && isRecord(location.range)
+    && isRecord(location.range.start),
+    `${label}: expected a range, got ${JSON.stringify(location)}`);
+  strictEqual(location.range.start.line, line,
+    `${label}: points at another line`);
+}
+
+/**
+ * Proves that editor requests still answer inside the fields that the async
+ * build macro changes, after a warm compiler server has cached the module.
+ *
+ * Why: Haxe 4.3.7 answers an editor request in an unchanged module from its
+ * cache. It finds the parsed declaration of each cached field through the
+ * position of the field's name (`displayTexpr.ml`). When a build macro returns
+ * a field as a new object, that object has no hidden `name_pos`, so Haxe uses
+ * the position of the whole field as the name position (`macroApi.ml`). The
+ * lookup then fails and hover and go-to-definition answer `null`. A cold
+ * compile does not use the cache, so it still answers.
+ *
+ * What: one warm request types `DisplayPositions`. Then a hover and a
+ * definition request ask about one local in each field shape that
+ * `genes.js.Async.build` changes.
+ *
+ * How: each request goes to a cold process first, as a control, and then to
+ * the warm server. Both hovers must name the local, and both definitions must
+ * start on the line that declares it. The two answers are not compared whole:
+ * Haxe gives the local another id in each process, and a warm answer gives
+ * the span of the local's name where a cold answer gives its declaration,
+ * also in a function that no macro changes.
+ */
+async function assertWarmDisplayAnswers(): Promise<void> {
+  const source = readFileSync(path.join(repoRoot, displayFixture), "utf8");
+  const locals = [
+    { field: "withNestedFunction", name: "nestedFound" },
+    { field: "asyncMethod", name: "asyncFound" },
+    { field: "functionValue", name: "valueFound" },
+    { field: "functionProperty", name: "propertyFound" }
+  ];
+  const compiler = selectedHaxeCompiler(repoRoot);
+  const server = await OwnedHaxeCompilerServer.start(repoRoot, compiler);
+  server.installSignalCleanup();
+  try {
+    const build = await server.compile(displayArguments,
+      "Warm display fixture", 120_000);
+    strictEqual(build.code, 0,
+      `warm display fixture failed:\n${build.stdout}\n${build.stderr}\n${server.logs}`);
+    for (const local of locals) {
+      const declaration = source.indexOf(`final ${local.name} =`);
+      const use = source.lastIndexOf(local.name);
+      ok(declaration >= 0 && use > declaration,
+        `${displayFixture}: lost the local ${local.name}`);
+      const declarationLine = source.slice(0, declaration).split("\n").length - 1;
+      for (const method of ["display/hover", "display/definition"]) {
+        const label = `${method} on ${local.name} in ${local.field}`;
+        const request = JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method,
+          params: { file: displayFixture, offset: use, wasAutoTriggered: false }
+        });
+        const cold = spawnSync(compiler.binary,
+          [...displayArguments, "--display", request],
+          { cwd: repoRoot, encoding: "utf8" });
+        const warm = await server.compile(
+          [...displayArguments, "--display", request],
+          `Warm ${label}`,
+          120_000
+        );
+        for (const [kind, output] of [
+          ["cold", `${cold.stdout}${cold.stderr}`],
+          ["warm", `${warm.stdout}${warm.stderr}`]
+        ]) {
+          const answer = displayAnswer(`${kind} ${label}`, output);
+          if (method === "display/hover")
+            assertHoverNamesLocal(`${kind} ${label}`, answer, local.name);
+          else
+            assertDefinitionLine(`${kind} ${label}`, answer, declarationLine);
+        }
+      }
+    }
+  } finally {
+    await server.stop();
+  }
+}
+
 rmSync(path.join(fixtureRoot, "out"), { recursive: true, force: true });
 const standardSourcePath = path.join(fixtureRoot, "out/standard/index.cjs");
 mkdirSync(path.dirname(standardSourcePath), { recursive: true });
@@ -358,6 +484,7 @@ for (const declarationFile of [
     `${declarationFile}: declaration imported the compiler-only marker`);
 }
 await assertCompilerServerReuse();
+await assertWarmDisplayAnswers();
 
 const expected = {
   staticValue: 42,
@@ -584,4 +711,4 @@ for (const profile of [
   }
 }
 
-console.log("async-await-evidence:ok (classic declarations + TS/TSX 5/6/7 + cold/warm rollback + stock anonymous + null-safety + diagnostics)");
+console.log("async-await-evidence:ok (classic declarations + TS/TSX 5/6/7 + cold/warm rollback + warm editor answers + stock anonymous + null-safety + diagnostics)");
