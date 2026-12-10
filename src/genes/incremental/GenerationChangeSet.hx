@@ -402,6 +402,7 @@ class GenerationChangeSet {
   static var sameObjectPos: Null<Position> = null;
   static var currentWave = 0;
   static var provenSameObjects: Map<String, Bool> = new Map();
+  static var seenWaveKeys: Map<String, Bool> = new Map();
   static var duplicateWaveKeys: Map<String, Bool> = new Map();
   static var objectProofs: Map<String, String> = new Map();
   static var objectFailures: Map<String, Bool> = new Map();
@@ -420,6 +421,13 @@ class GenerationChangeSet {
    * new types; those declarations are new, so they arrive without a stamp.
    */
   public static function observe(types: Array<ModuleType>): Null<Array<ObservedDeclaration>> {
+    // Always clear any prior wave state up front so an early return (`Absent`,
+    // `Off`, or `@:rtti`) after an aborted earlier wave never leaves stale wave
+    // entries active.
+    currentWave = 0;
+    provenSameObjects = new Map();
+    seenWaveKeys = new Map();
+    duplicateWaveKeys = new Map();
     final descriptor = switch IncrementalRequest.mode() {
       case Absent:
         return null;
@@ -458,9 +466,6 @@ class GenerationChangeSet {
     }
     waveCounter++;
     currentWave = waveCounter;
-    provenSameObjects = new Map();
-    duplicateWaveKeys = new Map();
-    final seenWaveKeys: Map<String, Bool> = new Map();
     final currentNonce = interpreterNonce();
     final pos = Context.currentPos();
     final reserve = descriptor.generation != Regenerate;
@@ -813,11 +818,12 @@ class GenerationChangeSet {
 
   /**
    * Returns the monotonic wave id of the active `observe` call for `key`, or
-   * `0` when no `observe` wave is active or `key` appeared more than once in
-   * this wave.
+   * `0` when no `observe` wave is active, `key` was not seen in this wave, or
+   * `key` appeared more than once in this wave.
    */
   public static function waveForKey(key: String): Int {
-    return currentWave <= 0 || duplicateWaveKeys.exists(key) ? 0 : currentWave;
+    return currentWave <= 0 || !seenWaveKeys.exists(key)
+      || duplicateWaveKeys.exists(key) ? 0 : currentWave;
   }
 
   /**
@@ -826,13 +832,14 @@ class GenerationChangeSet {
    * (`PublicSurface` and `SignatureCache`) do not run redundant metadata
    * round-trips and `ref.get()` copies on the same declaration object.
    *
-   * When `writtenWave <= 0`, `currentWave <= 0` (outside `observe`..`finish`),
-   * or `key` appeared more than once in the current wave, bypasses the wave
-   * cache and always runs `sameObject` directly.
+   * When `writtenWave <= 0` or `waveForKey(key) == 0` (outside
+   * `observe`..`finish`, or `key` was unseen or appeared more than once in the
+   * current wave), bypasses the wave cache and always runs `sameObject`
+   * directly.
    */
   public static function sameObjectCached(key: String, writtenWave: Int,
       kept: ModuleType, current: ModuleType): Bool {
-    if (writtenWave <= 0 || currentWave <= 0 || duplicateWaveKeys.exists(key))
+    if (writtenWave <= 0 || waveForKey(key) == 0)
       return sameObject(kept, current);
     final cacheKey = key + '@' + Std.string(writtenWave);
     final known = provenSameObjects.get(cacheKey);
@@ -979,6 +986,7 @@ class GenerationChangeSet {
   public static function finish(seconds: Float): Void {
     currentWave = 0;
     provenSameObjects = new Map();
+    seenWaveKeys = new Map();
     duplicateWaveKeys = new Map();
     walkSeconds += seconds;
     complete = true;

@@ -58,7 +58,13 @@ class OutputTransaction {
   final stageRootPath: String;
   final outputRootExisted: Bool;
   final staged: Map<String, Bool> = new Map();
+
+  /**
+   * Directories already created under this transaction's private staging root.
+   * Cleared whenever the stage root is reset, committed, aborted, or rolled back.
+   */
   final createdStageDirs: Map<String, Bool> = new Map();
+
   var stagePrepared = false;
   var committed = false;
 
@@ -257,8 +263,13 @@ class OutputTransaction {
       for (relative in publicationPaths) {
         final target = targetPath(relative);
         #if genes.unchanged_no_rewrite
+        // Re-check `FileSystem.exists(target)` after the stale-deletion loop:
+        // on a case-insensitive filesystem, a case-only rename (`Api.ts` ->
+        // `API.ts`) backs up the same file under both keys, then deletes the
+        // stale name, removing the only copy on disk. Skipping then would lose
+        // the published file.
         final backup = backups.get(relative);
-        if (backup != null) {
+        if (backup != null && FileSystem.exists(target)) {
           final stagedBytes = File.getBytes(stagePath(relative));
           if (backup.length == stagedBytes.length
             && backup.compare(stagedBytes) == 0)
@@ -398,6 +409,10 @@ class OutputTransaction {
     stagePrepared = true;
   }
 
+  /**
+   * Ensures a directory inside the private stage root exists, skipping repeated
+   * filesystem checks for directories already created in this transaction.
+   */
   function ensureStageDirectory(dir: String): Void {
     if (dir.length == 0 || createdStageDirs.exists(dir))
       return;
@@ -501,17 +516,31 @@ class OutputTransaction {
    * resolved form differs from its lexical form, or `null` when there is
    * none. See `assertNoSymlinkTraversal`.
    *
-   * Each path of the walk is made absolute and normal once
-   * (`absolutePath`), and its comparable form is made from that text
-   * (`comparableNormal`). Before genes-gz0l the loop normalized the same
-   * texts again for each comparison: about 30 normalizations for each
-   * staged file, and about 0.3 s of a warm Caffeine request that stages 760
-   * files. The checks and their order are the same.
+   * Each path of the walk is made absolute and normal once (`absolutePath`),
+   * and its comparable form is made from that text (`comparableNormal`).
+   * Before genes-gz0l the loop normalized the same texts again for each
+   * comparison: about 30 normalizations for each staged file, and about 0.3 s
+   * of a warm Caffeine request that stages 760 files.
    */
   function firstSymlinkTraversal(path: String): Null<String> {
     return firstSymlinkTraversalNormalized(absolutePath(path));
   }
 
+  /**
+   * Same symlink-containment walk as `firstSymlinkTraversal`, taking a path
+   * that is already normalized with `/` separators (`absolutePath`,
+   * `targetPath`, or `stagePath('')`).
+   *
+   * When `verifiedDirs` is supplied (during `commit()`'s pre-mutation
+   * preflight, while nothing mutates the filesystem):
+   * - every leaf path is always checked itself and never inserted into
+   *   `verifiedDirs`;
+   * - interior ancestor directories are recorded into `verifiedDirs` only
+   *   after the walk reaches `outputRoot` (or an already-verified parent)
+   *   without finding a link;
+   * - later paths in the same preflight stop walking once they hit a
+   *   previously verified parent directory.
+   */
   function firstSymlinkTraversalNormalized(normalizedPath: String,
       ?verifiedDirs: Map<String, Bool>): Null<String> {
     var current = normalizedPath;

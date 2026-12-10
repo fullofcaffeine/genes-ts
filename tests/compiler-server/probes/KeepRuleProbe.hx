@@ -33,8 +33,10 @@ import haxe.macro.Context;
  * only the explained shape, so these cases call the comparison directly.
  *
  * It keeps nothing between requests: the keep rule is tested on plain text,
- * `SignatureComparison` on made-up types, and `PublicSurfaceComparison` on
- * standard-library `String`, `Array`, and `haxe.PosInfos` surfaces.
+ * `SignatureComparison` on made-up types, `PublicSurfaceComparison` on
+ * standard-library `String`, `Array`, and `haxe.PosInfos` surfaces, and
+ * `GenerationChangeSet.waveForKey`/`sameObjectCached` outside an active
+ * `observe` wave on `String` and `Array`.
  */
 class KeepRuleProbe {
   static inline final STAMP = 'ab12:3';
