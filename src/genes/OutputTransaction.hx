@@ -50,11 +50,21 @@ class OutputTransaction {
 
   final outputRoot: String;
   final outputPrefix: String;
+  final comparableOutputRoot: String;
+  final comparableOutputPrefix: String;
   final ownerIdentity: String;
   final manifestRelative: String;
   final stageRelative: String;
+  final stageRootPath: String;
   final outputRootExisted: Bool;
   final staged: Map<String, Bool> = new Map();
+
+  /**
+   * Directories already created under this transaction's private staging root.
+   * Cleared whenever the stage root is reset, committed, aborted, or rolled back.
+   */
+  final createdStageDirs: Map<String, Bool> = new Map();
+
   var stagePrepared = false;
   var committed = false;
 
@@ -96,10 +106,14 @@ class OutputTransaction {
     outputRoot = absolutePath(outputDirectory.length == 0 ? '.' : outputDirectory);
     outputRootExisted = FileSystem.exists(outputRoot);
     outputPrefix = outputRoot.endsWith('/') ? outputRoot : outputRoot + '/';
+    comparableOutputRoot = comparableNormal(outputRoot);
+    comparableOutputPrefix = comparableOutputRoot.endsWith('/') ? comparableOutputRoot : comparableOutputRoot
+      + '/';
     ownerIdentity = validateOwnerIdentity(entrypointIdentity);
     final scope = safeScope(ownerIdentity);
     manifestRelative = '.genes-output-$scope.manifest';
     stageRelative = '.genes-output-$scope.stage';
+    stageRootPath = outputPrefix + stageRelative;
   }
 
   /**
@@ -176,6 +190,7 @@ class OutputTransaction {
     // A rejected pre-existing stage link is not compiler-owned cleanup. Skip
     // it instead of following it and turning a safe diagnostic into data loss.
     deleteTree(stagePath(''), false);
+    createdStageDirs.clear();
     stagePrepared = false;
     removeNewEmptyRoot();
   }
@@ -221,11 +236,13 @@ class OutputTransaction {
       // Validate the complete public mutation set before the first backup,
       // deletion, or rename. Stale manifest paths need this check too: they may
       // not have appeared in the current emitter run.
-      for (relative in sortedKeys(affected))
-        assertNoSymlinkTraversal(targetPath(relative));
+      final affectedSorted = sortedKeys(affected);
+      final verifiedDirs: Map<String, Bool> = new Map();
+      for (relative in affectedSorted)
+        assertNoSymlinkTraversalNormalized(targetPath(relative), verifiedDirs);
 
       stageManifest(current);
-      for (relative in sortedKeys(affected)) {
+      for (relative in affectedSorted) {
         final target = targetPath(relative);
         if (!FileSystem.exists(target))
           continue;
@@ -246,10 +263,18 @@ class OutputTransaction {
       for (relative in publicationPaths) {
         final target = targetPath(relative);
         #if genes.unchanged_no_rewrite
-        if (FileSystem.exists(target)
-          && !FileSystem.isDirectory(target)
-          && File.getContent(target) == File.getContent(stagePath(relative)))
-          continue;
+        // Re-check `FileSystem.exists(target)` after the stale-deletion loop:
+        // on a case-insensitive filesystem, a case-only rename (`Api.ts` ->
+        // `API.ts`) backs up the same file under both keys, then deletes the
+        // stale name, removing the only copy on disk. Skipping then would lose
+        // the published file.
+        final backup = backups.get(relative);
+        if (backup != null && FileSystem.exists(target)) {
+          final stagedBytes = File.getBytes(stagePath(relative));
+          if (backup.length == stagedBytes.length
+            && backup.compare(stagedBytes) == 0)
+            continue;
+        }
         #end
 
         mutated.set(relative, true);
@@ -269,6 +294,7 @@ class OutputTransaction {
       }
 
       deleteTree(stagePath(''), true);
+      createdStageDirs.clear();
       stagePrepared = false;
       pruneEmptyParents(stale);
       committed = true;
@@ -285,6 +311,7 @@ class OutputTransaction {
     }
     try {
       deleteTree(stagePath(''), false);
+      createdStageDirs.clear();
       stagePrepared = false;
       removeNewEmptyRoot();
     } catch (error:haxe.Exception) {
@@ -318,7 +345,7 @@ class OutputTransaction {
     final endStageTimer = genes.util.Timer.timer('genes.publish.stage');
     prepareStageRoot();
     final path = stagePath(relative);
-    ensureDirectory(Path.directory(path));
+    ensureStageDirectory(Path.directory(path));
     File.saveContent(path, content);
     endStageTimer();
     staged.set(relative, true);
@@ -375,9 +402,22 @@ class OutputTransaction {
       return;
     final root = stagePath('');
     deleteTree(root, true);
+    createdStageDirs.clear();
     ensureDirectory(root);
-    assertNoSymlinkTraversal(root);
+    assertNoSymlinkTraversalNormalized(root);
+    createdStageDirs.set(root, true);
     stagePrepared = true;
+  }
+
+  /**
+   * Ensures a directory inside the private stage root exists, skipping repeated
+   * filesystem checks for directories already created in this transaction.
+   */
+  function ensureStageDirectory(dir: String): Void {
+    if (dir.length == 0 || createdStageDirs.exists(dir))
+      return;
+    ensureDirectory(dir);
+    createdStageDirs.set(dir, true);
   }
 
   function stageManifest(paths: Array<String>): Void {
@@ -437,7 +477,7 @@ class OutputTransaction {
     final absolute = absolutePath(path);
     if (!absolute.startsWith(outputPrefix))
       throw new haxe.Exception('Genes output path escapes $outputRoot: $absolute');
-    assertNoSymlinkTraversal(absolute);
+    assertNoSymlinkTraversalNormalized(absolute);
     return validateRelative(absolute.substr(outputPrefix.length));
   }
 
@@ -464,47 +504,87 @@ class OutputTransaction {
       throw new haxe.Exception('Genes output path traverses a symbolic link: $link');
   }
 
+  function assertNoSymlinkTraversalNormalized(normalizedPath: String,
+      ?verifiedDirs: Map<String, Bool>): Void {
+    final link = firstSymlinkTraversalNormalized(normalizedPath, verifiedDirs);
+    if (link != null)
+      throw new haxe.Exception('Genes output path traverses a symbolic link: $link');
+  }
+
   /**
    * Returns the first existing path from `path` up to the output root whose
    * resolved form differs from its lexical form, or `null` when there is
    * none. See `assertNoSymlinkTraversal`.
    *
-   * Each path of the walk is made absolute and normal once
-   * (`absolutePath`), and its comparable form is made from that text
-   * (`comparableNormal`). Before genes-gz0l the loop normalized the same
-   * texts again for each comparison: about 30 normalizations for each
-   * staged file, and about 0.3 s of a warm Caffeine request that stages 760
-   * files. The checks and their order are the same.
+   * Each path of the walk is made absolute and normal once (`absolutePath`),
+   * and its comparable form is made from that text (`comparableNormal`).
+   * Before genes-gz0l the loop normalized the same texts again for each
+   * comparison: about 30 normalizations for each staged file, and about 0.3 s
+   * of a warm Caffeine request that stages 760 files.
    */
   function firstSymlinkTraversal(path: String): Null<String> {
-    var current = absolutePath(path);
-    final comparableRoot = comparablePath(outputRoot);
-    final comparablePrefix = comparableRoot.endsWith('/') ? comparableRoot : comparableRoot
-      + '/';
+    return firstSymlinkTraversalNormalized(absolutePath(path));
+  }
+
+  /**
+   * Same symlink-containment walk as `firstSymlinkTraversal`, taking a path
+   * that is already normalized with `/` separators (`absolutePath`,
+   * `targetPath`, or `stagePath('')`).
+   *
+   * When `verifiedDirs` is supplied (during `commit()`'s pre-mutation
+   * preflight, while nothing mutates the filesystem):
+   * - every leaf path is always checked itself and never inserted into
+   *   `verifiedDirs`;
+   * - interior ancestor directories are recorded into `verifiedDirs` only
+   *   after the walk reaches `outputRoot` (or an already-verified parent)
+   *   without finding a link;
+   * - later paths in the same preflight stop walking once they hit a
+   *   previously verified parent directory.
+   */
+  function firstSymlinkTraversalNormalized(normalizedPath: String,
+      ?verifiedDirs: Map<String, Bool>): Null<String> {
+    var current = normalizedPath;
+    final comparableRoot = comparableOutputRoot;
+    final comparablePrefix = comparableOutputPrefix;
     var comparableCurrent = comparableNormal(current);
     if (comparableCurrent != comparableRoot
       && !comparableCurrent.startsWith(comparablePrefix))
       throw new haxe.Exception('Genes output path escapes $outputRoot: $current');
 
+    var pendingVerified: Null<Array<String>> = null;
+    var isLeaf = true;
     while (true) {
       if (FileSystem.exists(current)) {
         final resolved = absolutePath(FileSystem.fullPath(current));
         if (comparableNormal(resolved) != comparableCurrent)
           return current;
       }
-      if (comparableCurrent == comparableRoot)
+      if (!isLeaf && verifiedDirs != null) {
+        if (pendingVerified == null)
+          pendingVerified = [comparableCurrent];
+        else
+          pendingVerified.push(comparableCurrent);
+      }
+      if (comparableCurrent == comparableRoot) {
+        if (verifiedDirs != null && pendingVerified != null)
+          for (dir in pendingVerified)
+            verifiedDirs.set(dir, true);
         return null;
+      }
       final parent = absolutePath(Path.directory(current));
       final comparableParent = comparableNormal(parent);
       if (comparableParent == comparableCurrent)
-        throw new haxe.Exception('Genes output path escapes $outputRoot: $path');
+        throw new haxe.Exception('Genes output path escapes $outputRoot: $normalizedPath');
+      if (verifiedDirs != null && verifiedDirs.exists(comparableParent)) {
+        if (pendingVerified != null)
+          for (dir in pendingVerified)
+            verifiedDirs.set(dir, true);
+        return null;
+      }
       current = parent;
       comparableCurrent = comparableParent;
+      isLeaf = false;
     }
-  }
-
-  static function comparablePath(path: String): String {
-    return comparableNormal(absolutePath(path));
   }
 
   /**
@@ -525,8 +605,9 @@ class OutputTransaction {
   }
 
   function stagePath(relative: String): String {
-    final root = outputPrefix + stageRelative;
-    return relative.length == 0 ? root : root + '/' + relative;
+    return relative.length == 0 ? stageRootPath : stageRootPath
+      + '/'
+      + relative;
   }
 
   static function validateRelative(path: String): String {

@@ -33,8 +33,10 @@ import haxe.macro.Context;
  * only the explained shape, so these cases call the comparison directly.
  *
  * It keeps nothing between requests: the keep rule is tested on plain text,
- * `SignatureComparison` on made-up types, and `PublicSurfaceComparison` on
- * standard-library `String`, `Array`, and `haxe.PosInfos` surfaces.
+ * `SignatureComparison` on made-up types, `PublicSurfaceComparison` on
+ * standard-library `String`, `Array`, and `haxe.PosInfos` surfaces, and
+ * `GenerationChangeSet.waveForKey`/`sameObjectCached` outside an active
+ * `observe` wave on `String` and `Array`.
  */
 class KeepRuleProbe {
   static inline final STAMP = 'ab12:3';
@@ -116,7 +118,55 @@ class KeepRuleProbe {
     cases++;
     checkComparison();
     checkPublicSurfaceComparison();
+    checkSameObjectCached();
     Sys.println('keep-rule-probe:ok ($cases cases)');
+  }
+
+  /**
+   * Checks `GenerationChangeSet.waveForKey` and `sameObjectCached` outside an
+   * active `observe` wave: `waveForKey` returns `0` and `sameObjectCached`
+   * bypasses the wave cache so calling it twice with the same `(key,
+   * writtenWave)` still distinguishes identical vs different declarations.
+   */
+  static function checkSameObjectCached(): Void {
+    final stringDecl = switch Context.getType('String') {
+      case TInst(ref, _): haxe.macro.Type.ModuleType.TClassDecl(ref);
+      default: Context.fatalError('KeepRuleProbe: String is not a class',
+          Context.currentPos());
+    };
+    final arrayDecl = switch Context.getType('Array') {
+      case TInst(ref, _): haxe.macro.Type.ModuleType.TClassDecl(ref);
+      default: Context.fatalError('KeepRuleProbe: Array is not a class',
+          Context.currentPos());
+    };
+    cases++;
+    if (GenerationChangeSet.waveForKey('class:String') != 0)
+      Context.fatalError('KeepRuleProbe: waveForKey must be 0 outside observe',
+        Context.currentPos());
+    cases++;
+    if (!GenerationChangeSet.sameObjectCached('class:String', 1, stringDecl,
+      stringDecl))
+      Context.fatalError('KeepRuleProbe: sameObjectCached returned false for '
+        + 'the same declaration',
+        Context.currentPos());
+    cases++;
+    if (GenerationChangeSet.sameObjectCached('class:String', 1, stringDecl,
+      arrayDecl))
+      Context.fatalError('KeepRuleProbe: sameObjectCached reused a cached true '
+        + 'answer outside an active wave',
+        Context.currentPos());
+    cases++;
+    if (!GenerationChangeSet.sameObjectCached('class:String', 0, stringDecl,
+      stringDecl))
+      Context.fatalError('KeepRuleProbe: sameObjectCached with writtenWave 0 '
+        + 'returned false for the same declaration',
+        Context.currentPos());
+    cases++;
+    if (GenerationChangeSet.sameObjectCached('class:String', 0, stringDecl,
+      arrayDecl))
+      Context.fatalError('KeepRuleProbe: sameObjectCached with writtenWave 0 '
+        + 'returned true for different declarations',
+        Context.currentPos());
   }
 
   /**

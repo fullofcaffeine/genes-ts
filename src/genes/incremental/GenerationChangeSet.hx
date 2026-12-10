@@ -346,6 +346,7 @@ class GenerationChangeSet {
 
   @:persistent static var nonce: Null<String> = null;
   @:persistent static var requestCounter = 0;
+  @:persistent static var waveCounter = 0;
   @:persistent static var lastSessionKey: Null<String> = null;
 
   /**
@@ -398,6 +399,11 @@ class GenerationChangeSet {
   static var complete = false;
   static var reportWarned = false;
   static var sameObjectTokens = 0;
+  static var sameObjectPos: Null<Position> = null;
+  static var currentWave = 0;
+  static var provenSameObjects: Map<String, Bool> = new Map();
+  static var seenWaveKeys: Map<String, Bool> = new Map();
+  static var duplicateWaveKeys: Map<String, Bool> = new Map();
   static var objectProofs: Map<String, String> = new Map();
   static var objectFailures: Map<String, Bool> = new Map();
   static var metadataChangedModules: Array<String> = [];
@@ -415,6 +421,13 @@ class GenerationChangeSet {
    * new types; those declarations are new, so they arrive without a stamp.
    */
   public static function observe(types: Array<ModuleType>): Null<Array<ObservedDeclaration>> {
+    // Always clear any prior wave state up front so an early return (`Absent`,
+    // `Off`, or `@:rtti`) after an aborted earlier wave never leaves stale wave
+    // entries active.
+    currentWave = 0;
+    provenSameObjects = new Map();
+    seenWaveKeys = new Map();
+    duplicateWaveKeys = new Map();
     final descriptor = switch IncrementalRequest.mode() {
       case Absent:
         return null;
@@ -451,6 +464,8 @@ class GenerationChangeSet {
       requestCounter++;
       requestNumber = requestCounter;
     }
+    waveCounter++;
+    currentWave = waveCounter;
     final currentNonce = interpreterNonce();
     final pos = Context.currentPos();
     final reserve = descriptor.generation != Regenerate;
@@ -462,6 +477,10 @@ class GenerationChangeSet {
       final base: BaseType = record != null ? record : DependencyPlan.moduleTypeBase(type);
       final stamped = stamp(base, DependencyPlan.moduleTypeKeyOf(type, base),
         currentNonce, pos);
+      if (seenWaveKeys.exists(stamped.key))
+        duplicateWaveKeys.set(stamped.key, true);
+      else
+        seenWaveKeys.set(stamped.key, true);
       declarations++;
       final entry = '${stamped.key}@${stamped.stamp}';
       final list = moduleEpochs.get(base.module);
@@ -774,8 +793,14 @@ class GenerationChangeSet {
    */
   public static function sameObject(kept: ModuleType,
       current: ModuleType): Bool {
-    final token = '$requestNumber/${sameObjectTokens++}';
-    final pos = Context.currentPos();
+    final token = Std.string(requestNumber)
+      + '/'
+      + Std.string(sameObjectTokens++);
+    var pos = sameObjectPos;
+    if (pos == null) {
+      pos = Context.currentPos();
+      sameObjectPos = pos;
+    }
     final old = DependencyPlan.moduleTypeBase(kept);
     old.meta.add(SAME_OBJECT_META,
       [{expr: EConst(CString(token, DoubleQuotes)), pos: pos}], pos);
@@ -789,6 +814,40 @@ class GenerationChangeSet {
       }
     old.meta.remove(SAME_OBJECT_META);
     return found;
+  }
+
+  /**
+   * Returns the monotonic wave id of the active `observe` call for `key`, or
+   * `0` when no `observe` wave is active, `key` was not seen in this wave, or
+   * `key` appeared more than once in this wave.
+   */
+  public static function waveForKey(key: String): Int {
+    return currentWave <= 0 || !seenWaveKeys.exists(key)
+      || duplicateWaveKeys.exists(key) ? 0 : currentWave;
+  }
+
+  /**
+   * Runs `sameObject(kept, current)` once per `(key, writtenWave)` inside the
+   * current `observe` wave so passes that share the same `onAfterTyping` list
+   * (`PublicSurface` and `SignatureCache`) do not run redundant metadata
+   * round-trips and `ref.get()` copies on the same declaration object.
+   *
+   * When `writtenWave <= 0` or `waveForKey(key) == 0` (outside
+   * `observe`..`finish`, or `key` was unseen or appeared more than once in the
+   * current wave), bypasses the wave cache and always runs `sameObject`
+   * directly.
+   */
+  public static function sameObjectCached(key: String, writtenWave: Int,
+      kept: ModuleType, current: ModuleType): Bool {
+    if (writtenWave <= 0 || waveForKey(key) == 0)
+      return sameObject(kept, current);
+    final cacheKey = key + '@' + Std.string(writtenWave);
+    final known = provenSameObjects.get(cacheKey);
+    if (known != null)
+      return known;
+    final same = sameObject(kept, current);
+    provenSameObjects.set(cacheKey, same);
+    return same;
   }
 
   /**
@@ -925,6 +984,10 @@ class GenerationChangeSet {
 
   /** Ends the walk of one declaration list and writes the complete report. */
   public static function finish(seconds: Float): Void {
+    currentWave = 0;
+    provenSameObjects = new Map();
+    seenWaveKeys = new Map();
+    duplicateWaveKeys = new Map();
     walkSeconds += seconds;
     complete = true;
     writeReport();
