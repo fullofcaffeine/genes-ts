@@ -1,6 +1,7 @@
 package genes.incremental;
 
 #if macro
+import haxe.io.Bytes;
 import haxe.io.Path;
 import haxe.macro.Compiler;
 import haxe.macro.Context;
@@ -179,6 +180,12 @@ class HaxeDependencies {
   /** Folders and files of other processes beside the descriptor that are older than this are deleted (`removeStale`). */
   static inline final STALE_SECONDS = 3600.0;
 
+  /** Maximum dump byte size kept in `@:persistent` caches (32 MB). */
+  static inline final MAX_CACHED_BYTES = 32 * 1024 * 1024;
+
+  /** Chunk size for byte-level prefix/suffix comparisons (64 KB). */
+  static inline final DIFF_CHUNK_BYTES = 65536;
+
   /** The folder of this request's program list, or `null` when no list is read. */
   static var folder: Null<String> = null;
 
@@ -240,6 +247,24 @@ class HaxeDependencies {
   /** `fullPath` of each file that Haxe positions name, kept between requests. */
   @:persistent static var fullPaths: Map<String, String> = new Map();
 
+  /** Scope (`descriptorPath`, working folder, `factsFile`) owning the `@:persistent` caches below. */
+  @:persistent static var cacheScope: Null<String> = null;
+
+  /** Cached header-only byte index of `macro/dependencies.dump`. */
+  @:persistent static var cachedMacroDump: Null<IndexedDump> = null;
+
+  /** Cached full byte index (with deduplicated block lines) of `js/dependencies.dump` for full requests. */
+  @:persistent static var cachedFullDump: Null<IndexedDump> = null;
+
+  /** Cached header-only byte index of `js/dependencies.dump` for module requests. */
+  @:persistent static var cachedModuleDump: Null<IndexedDump> = null;
+
+  /** Cached `Context.signature(rawEpochs)` digests so unchanged modules skip hashing. */
+  @:persistent static var epochSignatures: Map<String, String> = new Map();
+
+  /** Cached per-module `collect()` output from the last full request (`only == null`). */
+  @:persistent static var cachedFullCollect: Null<FullCollectCache> = null;
+
   /** The modules of this request with their files (`noteModules`). */
   static var files: Map<String, String> = new Map();
 
@@ -296,6 +321,18 @@ class HaxeDependencies {
       removeStale(parent);
     }
     factsFile = '$parent/$name.macro-files';
+    final scope = descriptorPath + '\n' + Sys.getCwd() + '\n' + factsFile;
+    if (cacheScope != scope) {
+      cacheScope = scope;
+      noted = new Map();
+      macroFiles = null;
+      fullPaths = new Map();
+      cachedMacroDump = null;
+      cachedFullDump = null;
+      cachedModuleDump = null;
+      epochSignatures = new Map();
+      cachedFullCollect = null;
+    }
     // The first macro state of the process, or `*` once another one ran.
     var state = macroState;
     if (state == null) {
@@ -510,29 +547,480 @@ class HaxeDependencies {
     final known = read;
     if (known != null)
       return known;
+    final endMeasure = RequestMeasure.open('genes.module.dependency-list');
     final started = haxe.Timer.stamp();
     final base = folder;
     final macroBase = macroFolder;
-    final main = base == null ? null : readText(Path.join([base, 'js', 'dependencies.dump']));
-    final macroList = macroBase == null ? null : readText(Path.join([macroBase, 'macro', 'dependencies.dump']));
+    final mainBytes = base == null ? null : readBytes(Path.join([base, 'js', 'dependencies.dump']));
+    final macroBytes = macroBase == null ? null : readBytes(Path.join([macroBase, 'macro', 'dependencies.dump']));
     if (base != null && macroBase != null)
       removeFiles();
     final result: HaxeDependencyEdges = {
       edges: new Map(),
       macroModules: new Map(),
       macroFiles: new Map(),
-      hasMacroList: macroList != null
+      hasMacroList: macroBytes != null
     };
     read = result;
-    if (main != null)
-      collect(result, main, macroList, only, extra);
+    if (mainBytes != null)
+      collect(result, mainBytes, macroBytes, only, extra);
     seconds += haxe.Timer.stamp() - started;
+    endMeasure();
     return result;
   }
 
   /** Returns the text of `file`, or `null` when it cannot be read. */
   static function readText(file: String): Null<String> {
     return try File.getContent(file) catch (_:haxe.Exception) null;
+  }
+
+  /** Returns the raw bytes of `file`, or `null` when it cannot be read. */
+  static function readBytes(file: String): Null<Bytes> {
+    return try File.getBytes(file) catch (_:haxe.Exception) null;
+  }
+
+  /** Returns `Context.signature(raw)` using a persistent digest cache. */
+  static function epochSignature(raw: String): String {
+    final known = epochSignatures.get(raw);
+    if (known != null)
+      return known;
+    final computed = Context.signature(raw);
+    epochSignatures.set(raw, computed);
+    return computed;
+  }
+
+  static inline function cleanPath(path: String, windows: Bool): String {
+    return windows
+      && path.indexOf('\\') >= 0 ? path.split('\\').join('/') : path;
+  }
+
+  /**
+   * Finds the first byte offset where `left` and `right` differ, scanning in
+   * 64 KB chunks so identical spans run inside native `Bytes.compare`.
+   */
+  static function firstDiffByte(left: Bytes, right: Bytes): Int {
+    final limit = left.length < right.length ? left.length : right.length;
+    var pos = 0;
+    while (pos < limit) {
+      final n = limit - pos < DIFF_CHUNK_BYTES ? limit - pos : DIFF_CHUNK_BYTES;
+      if (left.sub(pos, n).compare(right.sub(pos, n)) != 0) {
+        for (i in 0...n)
+          if (left.get(pos + i) != right.get(pos + i))
+            return pos + i;
+      }
+      pos += n;
+    }
+    return limit;
+  }
+
+  /**
+   * Finds how many trailing bytes `left` and `right` share after `prefixBytes`,
+   * scanning backwards in 64 KB chunks.
+   */
+  static function commonSuffixBytes(left: Bytes, right: Bytes,
+      prefixBytes: Int): Int {
+    final leftRem = left.length - prefixBytes;
+    final rightRem = right.length - prefixBytes;
+    final maxSuffix = leftRem < rightRem ? leftRem : rightRem;
+    var matched = 0;
+    while (matched < maxSuffix) {
+      final n = maxSuffix
+        - matched < DIFF_CHUNK_BYTES ? maxSuffix - matched : DIFF_CHUNK_BYTES;
+      final leftOff = left.length - matched - n;
+      final rightOff = right.length - matched - n;
+      if (left.sub(leftOff, n).compare(right.sub(rightOff, n)) != 0) {
+        var i = n - 1;
+        while (i >= 0 && left.get(leftOff + i) == right.get(rightOff + i)) {
+          matched++;
+          i--;
+        }
+        return matched;
+      }
+      matched += n;
+    }
+    return matched;
+  }
+
+  /** Parses deduplicated `\t` dependency lines from a raw block body string. */
+  static function parseBodyLineCounts(body: String,
+      windows: Bool): Array<CountedLine> {
+    final counts = new Map<String, Int>();
+    final order: Array<String> = [];
+    var at = 0;
+    final length = body.length;
+    while (at < length) {
+      final next = body.indexOf('\n', at);
+      final stop = next < 0 ? length : next;
+      var end = stop;
+      if (end > at && StringTools.fastCodeAt(body, end - 1) == '\r'.code)
+        end--;
+      if (end > at) {
+        if (StringTools.fastCodeAt(body, at) == '\t'.code) {
+          final line = cleanPath(body.substring(at + 1, end), windows);
+          final prev = counts.get(line);
+          if (prev == null) {
+            counts.set(line, 1);
+            order.push(line);
+          } else {
+            counts.set(line, prev + 1);
+          }
+        } else {
+          // A non-empty non-`\t` line ends the active block (`scan` sets `lines = null`).
+          break;
+        }
+      }
+      at = stop + 1;
+    }
+    return [for (line in order) {line: line, count: counts.get(line) ?? 1}];
+  }
+
+  /** Parses deduplicated dependency lines for one block slice `[start, end)` in `bytes`. */
+  static function parseBlockLinesFromBytes(bytes: Bytes, start: Int, end: Int,
+      windows: Bool): Array<CountedLine> {
+    if (end <= start)
+      return [];
+    final text = bytes.getString(start, end - start);
+    final firstNl = text.indexOf('\n');
+    if (firstNl < 0 || firstNl + 1 >= text.length)
+      return [];
+    return parseBodyLineCounts(text.substring(firstNl + 1), windows);
+  }
+
+  /**
+   * Parses deduplicated dependency lines for one `ScannedBlock` from raw dump
+   * `bytes`. Exposed for `HaxeDependenciesProbe` parity checks of the
+   * header-only (`withLines == false`) module-request path.
+   */
+  public static function parseBlockLines(bytes: Bytes, block: ScannedBlock,
+      windows: Bool): Array<CountedLine> {
+    return parseBlockLinesFromBytes(bytes, block.start, block.end, windows);
+  }
+
+  /**
+   * Scans byte range `[sliceStart, sliceStart + sliceLen)` into `ScannedBlock`
+   * entries. Each block's `[start, end)` starts at its `<file>:` header and
+   * extends to the next header (or `sliceStart + sliceLen`); any intervening
+   * non-empty non-`\t` line stops line collection inside `parseBodyLineCounts`
+   * and `scanBlocksGeneral`.
+   *
+   * Uses a single native `String.split(':\n')` pass on header-only ASCII Unix
+   * dumps (skipping all `\t` lines inside OCaml) and falls back to exact
+   * line-by-line byte offset scanning when `withLines`, Windows (`\r\n` / `\`),
+   * or non-ASCII UTF-8 bytes are present.
+   */
+  static function scanBlocksSlice(bytes: Bytes, sliceStart: Int,
+      sliceLen: Int, windows: Bool, withLines: Bool): Array<ScannedBlock> {
+    if (sliceLen <= 0)
+      return [];
+    final text = sliceStart == 0
+      && sliceLen == bytes.length ? bytes.toString() : bytes.getString(sliceStart,
+        sliceLen);
+    final ascii = text.length == sliceLen;
+    if (!windows && ascii && !withLines && text.indexOf('\r') < 0)
+      return scanBlocksAsciiUnix(text, sliceStart);
+    return scanBlocksGeneral(text, sliceStart, sliceLen, ascii, windows,
+      withLines);
+  }
+
+  /**
+   * Fast ASCII Unix header-only block scanner built on one native
+   * `text.split(':\n')` call. Handles `\t` lines that happen to end with `:`,
+   * empty lines, non-header lines, and a final header at EOF without `\n`.
+   */
+  static function scanBlocksAsciiUnix(text: String,
+      sliceStart: Int): Array<ScannedBlock> {
+    final blocks: Array<ScannedBlock> = [];
+    final parts = text.split(':\n');
+    final sliceEnd = sliceStart + text.length;
+    if (parts.length == 1) {
+      // No `:\n` in the slice; check for a single trailing header without `\n`.
+      return scanBlocksGeneral(text, sliceStart, text.length, true, false,
+        false);
+    }
+    // Walk `parts`, merging any split caused by a `\t...:\n` dependency line.
+    var activeFile: Null<String> = null;
+    var activeStart = sliceStart;
+    var cursor = sliceStart;
+
+    inline function emitActive(endByte: Int): Void {
+      final file = activeFile;
+      if (file == null)
+        return;
+      blocks.push({
+        file: file,
+        start: activeStart,
+        end: endByte,
+        lineCounts: null
+      });
+    }
+
+    // First segment before the first `:\n`: extract the candidate header on its last line.
+    final p0 = parts[0];
+    final p0Nl = p0.lastIndexOf('\n');
+    final firstHeaderOffset = p0Nl < 0 ? 0 : p0Nl + 1;
+    final firstCandidate = p0Nl < 0 ? p0 : p0.substring(p0Nl + 1);
+    cursor = sliceStart + p0.length + 2;
+    if (firstCandidate.length == 0
+      || StringTools.fastCodeAt(firstCandidate, 0) != '\t'.code) {
+      activeFile = firstCandidate;
+      activeStart = sliceStart + firstHeaderOffset;
+    }
+
+    final last = parts.length - 1;
+    for (i in 1...parts.length) {
+      final chunk = parts[i];
+      final chunkStart = cursor;
+      final chunkEnd = chunkStart + chunk.length;
+      if (i < last) {
+        final nl = chunk.lastIndexOf('\n');
+        final candidateStartInChunk = nl < 0 ? 0 : nl + 1;
+        final candidate = nl < 0 ? chunk : chunk.substring(candidateStartInChunk);
+        if (candidate.length == 0
+          || StringTools.fastCodeAt(candidate, 0) != '\t'.code) {
+          final nextHeaderStart = chunkStart + candidateStartInChunk;
+          emitActive(nextHeaderStart);
+          activeFile = candidate;
+          activeStart = nextHeaderStart;
+        }
+        // Else `candidate` started with `\t` (a dependency line ending in `:`);
+        // leave `activeFile` open.
+        cursor = chunkEnd + 2;
+      } else {
+        // Final chunk after the last `:\n`: check if a trailing header without `\n`
+        // appears on its last line (e.g., `A.hx:\n\tB.hx\nC.hx:`).
+        final lastNl = chunk.lastIndexOf('\n');
+        final tailStartInChunk = lastNl < 0 ? 0 : lastNl + 1;
+        final tailLen = chunk.length - tailStartInChunk;
+        if (tailLen >= 1
+          && StringTools.fastCodeAt(chunk, tailStartInChunk) != '\t'.code
+          && StringTools.fastCodeAt(chunk, chunk.length - 1) == ':'.code) {
+          final nextHeaderStart = chunkStart + tailStartInChunk;
+          emitActive(nextHeaderStart);
+          activeFile = chunk.substring(tailStartInChunk, chunk.length - 1);
+          activeStart = nextHeaderStart;
+          emitActive(sliceEnd);
+        } else {
+          emitActive(sliceEnd);
+        }
+      }
+    }
+    return blocks;
+  }
+
+  /** Exact line-by-line block scanner supporting Windows (`\r\n`, `\`) and UTF-8. */
+  static function scanBlocksGeneral(text: String, sliceStart: Int,
+      sliceLen: Int, ascii: Bool, windows: Bool,
+      withLines: Bool): Array<ScannedBlock> {
+    final blocks: Array<ScannedBlock> = [];
+    final sliceEnd = sliceStart + sliceLen;
+    var activeFile: Null<String> = null;
+    var activeStart = sliceStart;
+    var activeCounts: Null<Map<String, Int>> = null;
+    var activeOrder: Null<Array<String>> = null;
+    var collecting = false;
+
+    inline function emitActive(endByte: Int): Void {
+      final file = activeFile;
+      if (file == null)
+        return;
+      final counts = activeCounts;
+      final order = activeOrder;
+      final lineCounts = if (!withLines) null else if (counts == null
+        || order == null) [] else [
+        for (line in order)
+          {line: line, count: counts.get(line) ?? 1}
+      ];
+      blocks.push({
+        file: file,
+        start: activeStart,
+        end: endByte,
+        lineCounts: lineCounts
+      });
+    }
+
+    var at = 0;
+    var bytePos = sliceStart;
+    final length = text.length;
+    while (at < length) {
+      final next = text.indexOf('\n', at);
+      final stop = next < 0 ? length : next;
+      final lineByteStart = bytePos;
+      final nextAt = stop + 1;
+      if (ascii) {
+        bytePos = sliceStart + (next < 0 ? length : nextAt);
+      } else {
+        final rawLine = next < 0 ? text.substring(at,
+          length) : text.substring(at, nextAt);
+        bytePos += Bytes.ofString(rawLine).length;
+      }
+      var end = stop;
+      if (end > at && StringTools.fastCodeAt(text, end - 1) == '\r'.code)
+        end--;
+      if (end > at) {
+        if (StringTools.fastCodeAt(text, at) == '\t'.code) {
+          if (collecting
+            && withLines
+            && activeCounts != null
+            && activeOrder != null) {
+            final line = cleanPath(text.substring(at + 1, end), windows);
+            final prev = activeCounts.get(line);
+            if (prev == null) {
+              activeCounts.set(line, 1);
+              activeOrder.push(line);
+            } else {
+              activeCounts.set(line, prev + 1);
+            }
+          }
+        } else if (StringTools.fastCodeAt(text, end - 1) == ':'.code) {
+          final file = cleanPath(text.substring(at, end - 1), windows);
+          emitActive(lineByteStart);
+          activeFile = file;
+          activeStart = lineByteStart;
+          if (withLines) {
+            activeCounts = new Map();
+            activeOrder = [];
+          } else {
+            activeCounts = null;
+            activeOrder = null;
+          }
+          collecting = true;
+        } else {
+          collecting = false;
+        }
+      }
+      at = nextAt;
+    }
+    emitActive(sliceEnd);
+    return blocks;
+  }
+
+  /**
+   * Builds or incrementally updates an `IndexedDump` from raw `bytes`.
+   *
+   * - Byte-identical dumps return `prev` directly in O(N) native `Bytes.compare`
+   *   with zero allocations.
+   * - Partially changed dumps locate unchanged prefix and suffix blocks via
+   *   chunked byte diffs and reparse only the changed middle byte span,
+   *   guaranteeing identical entries and block lines to a full scan from scratch.
+   */
+  public static function updateIndexedDump(prev: Null<IndexedDump>,
+      bytes: Bytes, windows: Bool, withLines: Bool): IndexedDump {
+    if (prev != null && prev.windows == windows && prev.withLines == withLines) {
+      if (prev.bytes.length == bytes.length && prev.bytes.compare(bytes) == 0)
+        return prev;
+      final prevBlocks = prev.blocks;
+      final n = prevBlocks.length;
+      if (n > 0 && bytes.length > 0) {
+        final diff = firstDiffByte(prev.bytes, bytes);
+        // Strict `<` guarantees byte `prevBlocks[pCount - 1].end` itself is
+        // unchanged in `bytes`, so `bytes` cannot have appended a `\t` line
+        // or blank-line continuation to `prevBlocks[pCount - 1]`.
+        var lo = 0;
+        var hi = n;
+        while (lo < hi) {
+          final mid = (lo + hi + 1) >> 1;
+          if (prevBlocks[mid - 1].end < diff)
+            lo = mid;
+          else
+            hi = mid - 1;
+        }
+        var pCount = lo;
+        while (pCount > 0) {
+          final bEnd = prevBlocks[pCount - 1].end;
+          if (bEnd > 0 && bytes.get(bEnd - 1) == '\n'.code)
+            break;
+          pCount--;
+        }
+        final midStart = pCount > 0 ? prevBlocks[pCount - 1].end : 0;
+        final suffixBytes = commonSuffixBytes(prev.bytes, bytes, midStart);
+        final minPrevStart = prev.bytes.length - suffixBytes;
+        final delta = bytes.length - prev.bytes.length;
+        // Binary search smallest suffix index >= pCount with start >= minPrevStart.
+        var sLo = pCount;
+        var sHi = n;
+        while (sLo < sHi) {
+          final mid = (sLo + sHi) >> 1;
+          if (prevBlocks[mid].start >= minPrevStart)
+            sHi = mid;
+          else
+            sLo = mid + 1;
+        }
+        var suffixIdx = sLo;
+        // Suffix start must sit on a true line boundary in `bytes` so the
+        // preceding middle slice cannot merge into the suffix header line.
+        while (suffixIdx < n) {
+          final startCur = prevBlocks[suffixIdx].start + delta;
+          if (startCur >= midStart
+            && (startCur == 0 || bytes.get(startCur - 1) == '\n'.code))
+            break;
+          suffixIdx++;
+        }
+        final sCount = n - suffixIdx;
+        if (pCount > 0 || sCount > 0) {
+          final midEndPrev = sCount > 0 ? prevBlocks[suffixIdx].start : prev.bytes.length;
+          final midEndCur = midEndPrev + delta;
+          final reparsed = scanBlocksSlice(bytes, midStart,
+            midEndCur - midStart, windows, withLines);
+          final blocks: Array<ScannedBlock> = [];
+          for (i in 0...pCount)
+            blocks.push(prevBlocks[i]);
+          for (block in reparsed)
+            blocks.push(block);
+          if (delta == 0) {
+            for (i in suffixIdx...n)
+              blocks.push(prevBlocks[i]);
+          } else {
+            for (i in suffixIdx...n) {
+              final b = prevBlocks[i];
+              blocks.push({
+                file: b.file,
+                start: b.start + delta,
+                end: b.end + delta,
+                lineCounts: b.lineCounts
+              });
+            }
+          }
+          final entries = prev.entries.copy();
+          for (i in pCount...suffixIdx) {
+            final removedFile = prevBlocks[i].file;
+            final left = (entries.get(removedFile) ?? 0) - 1;
+            if (left <= 0)
+              entries.remove(removedFile);
+            else
+              entries.set(removedFile, left);
+          }
+          for (block in reparsed)
+            entries.set(block.file, (entries.get(block.file) ?? 0) + 1);
+          return {
+            bytes: bytes,
+            windows: windows,
+            withLines: withLines,
+            blocks: blocks,
+            entries: entries
+          };
+        }
+      }
+    }
+    final blocks = scanBlocksSlice(bytes, 0, bytes.length, windows, withLines);
+    final entries = new Map<String, Int>();
+    for (block in blocks)
+      entries.set(block.file, (entries.get(block.file) ?? 0) + 1);
+    return {
+      bytes: bytes,
+      windows: windows,
+      withLines: withLines,
+      blocks: blocks,
+      entries: entries
+    };
+  }
+
+  /**
+   * Scans `bytes` from scratch into an `IndexedDump`. Exposed for
+   * `HaxeDependenciesProbe` parity checks against `scan`.
+   */
+  public static function scanBytes(bytes: Bytes, windows: Bool,
+      withLines: Bool): IndexedDump {
+    return updateIndexedDump(null, bytes, windows, withLines);
   }
 
   /**
@@ -591,13 +1079,23 @@ class HaxeDependencies {
     return {entries: entries, blocks: blocks};
   }
 
+  static function sameBlockLineCounts(left: Array<ScannedBlock>,
+      right: Array<ScannedBlock>): Bool {
+    if (left.length != right.length)
+      return false;
+    for (i in 0...left.length)
+      if (left[i].lineCounts != right[i].lineCounts)
+        return false;
+    return true;
+  }
+
   /**
-   * Fills `result` from the program's list `main` and the macro context's
-   * list `macroList` (`null` when it cannot be read), for `only` or for
+   * Fills `result` from the program's list `mainBytes` and the macro context's
+   * list `macroBytes` (`null` when it cannot be read), for `only` or for
    * every module (see `edges`).
    */
-  static function collect(result: HaxeDependencyEdges, main: String,
-      macroList: Null<String>, only: Null<String>,
+  static function collect(result: HaxeDependencyEdges, mainBytes: Bytes,
+      macroBytes: Null<Bytes>, only: Null<String>,
       ?extra: Array<String>): Void {
     // The module of each file: exactly one module of the program, outside
     // the standard library, whose path the file ends with. A module of
@@ -623,8 +1121,17 @@ class HaxeDependencies {
     // The files that were modules of Haxe's macro context in this request,
     // or `null` when the macro list cannot be read (then no fact of this
     // request is known).
-    final macroKeys = macroList == null ? null : scan(macroList, new Map(),
-      WINDOWS).entries;
+    final macroWithinCap = macroBytes == null
+      || macroBytes.length <= MAX_CACHED_BYTES;
+    final macroIndexed = macroBytes == null ? null : updateIndexedDump(cachedMacroDump,
+      macroBytes, WINDOWS, false);
+    if (macroIndexed != null && macroWithinCap)
+      cachedMacroDump = macroIndexed;
+    else
+      cachedMacroDump = null;
+    if (!macroWithinCap)
+      cachedFullCollect = null;
+    final macroKeys = macroIndexed == null ? null : macroIndexed.entries;
     final loadedInMacro = new Map<String, Bool>();
     function macroModule(keys: Map<String, Int>, file: String): Bool {
       if (keys.exists(file))
@@ -661,35 +1168,192 @@ class HaxeDependencies {
         for (target in extra)
           addWanted(target);
     }
-    final scanned = scan(main, wanted, WINDOWS);
-    final entries = scanned.entries;
-    final macroSets = new Map<String, Map<String, Bool>>();
-    final macroFileSets = new Map<String, Map<String, Bool>>();
+    final isFull = only == null;
+    final mainWithinCap = mainBytes.length <= MAX_CACHED_BYTES;
+    final prevDump = isFull ? cachedFullDump : cachedModuleDump;
+    final indexed = updateIndexedDump(prevDump, mainBytes, WINDOWS, isFull);
+    if (mainWithinCap) {
+      if (isFull)
+        cachedFullDump = indexed;
+      else
+        cachedModuleDump = indexed;
+    } else if (isFull) {
+      cachedFullDump = null;
+      cachedFullCollect = null;
+    } else {
+      cachedModuleDump = null;
+    }
+    final entries = indexed.entries;
     // The blocks of each file, in the order of the list.
-    final blocksOfFile = new Map<String, Array<Array<String>>>();
-    final order = [];
-    for (block in scanned.blocks) {
+    final blocksOfFile = new Map<String, Array<ScannedBlock>>();
+    final order: Array<String> = [];
+    for (block in indexed.blocks) {
+      if (wanted != null && !wanted.exists(block.file))
+        continue;
       final known = blocksOfFile.get(block.file);
       if (known == null) {
-        blocksOfFile.set(block.file, [block.lines]);
+        blocksOfFile.set(block.file, [block]);
         order.push(block.file);
       } else {
-        known.push(block.lines);
+        known.push(block);
       }
     }
+
+    // Full-request incremental result cache: reuse exact per-module output
+    // when neither the session, the module's blocks/epochs/facts, nor any
+    // referenced file's global table entry changed since the last full request.
+    final currentSessionKey = isFull ? GenerationChangeSet.sessionKey() : null;
+    final prevCollect = isFull ? cachedFullCollect : null;
+    final canReuseFull = isFull
+      && mainWithinCap
+      && macroWithinCap
+      && prevCollect != null
+      && currentSessionKey != null
+      && prevCollect.sessionKey == currentSessionKey
+      && prevCollect.hasMacroList == result.hasMacroList
+      && prevCollect.sameMacroState == sameMacroState
+      && prevCollect.macroKeys == macroKeys;
+    final hasTypes = new Map<String, Bool>();
+    final invalidatedModules = new Map<String, Bool>();
+    if (isFull) {
+      for (file => module in byFile) {
+        hasTypes.set(module, (typeNames.get(module) ?? []).length > 0);
+        if (macroKeys != null)
+          macroModule(macroKeys, file);
+      }
+      if (canReuseFull && prevCollect != null) {
+        final changedGlobalFiles = new Map<String, Bool>();
+        function markGlobalChanged(file: String): Void {
+          changedGlobalFiles.set(file, true);
+        }
+        // Check `byFile`, `holdersMadeBy`, `macroFunctions`, `hasTypes`, `loadedInMacro`.
+        for (file => module in byFile) {
+          final prevModule = prevCollect.byFile.get(file);
+          if (prevModule != module
+            || (prevCollect.holdersMadeBy.get(module) ?? 0) != (holdersMadeBy.get(module) ?? 0)
+              || (prevCollect.macroFunctions.get(module) == true) != (macroFunctions.get(module) == true)
+                || (prevCollect.hasTypes.get(module) == true) != (hasTypes.get(module) == true)
+                  || (prevCollect.loadedInMacro.get(module) == true) != (loadedInMacro.get(module) == true))
+            markGlobalChanged(file);
+        }
+        for (file in prevCollect.byFile.keys())
+          if (!byFile.exists(file))
+            markGlobalChanged(file);
+        // Check `entries` counts (which can change for any file in the dump).
+        for (file => count in entries)
+          if ((prevCollect.entries.get(file) ?? 0) != count)
+            markGlobalChanged(file);
+        for (file in prevCollect.entries.keys())
+          if (!entries.exists(file))
+            markGlobalChanged(file);
+        for (file in changedGlobalFiles.keys()) {
+          final dependents = prevCollect.dependentsOfFile.get(file);
+          if (dependents != null)
+            for (depMod in dependents)
+              invalidatedModules.set(depMod, true);
+        }
+      }
+    }
+
+    final recordFullCache = isFull
+      && mainWithinCap
+      && macroWithinCap
+      && currentSessionKey != null;
+    final nextFullModules = recordFullCache ? new Map<String,
+      CachedFullModule>() : null;
+    final nextDependents = recordFullCache ? new Map<String,
+      Array<String>>() : null;
+    final nextEpochSigs = isFull ? new Map<String, String>() : null;
+
+    inline function recordDependent(depFile: String, module: String): Void {
+      if (nextDependents == null)
+        return;
+      final list = nextDependents.get(depFile);
+      if (list == null)
+        nextDependents.set(depFile, [module]);
+      else
+        list.push(module);
+    }
+
     for (file in order) {
       final module = byFile.get(file);
       final blocks = blocksOfFile.get(file);
       if (module == null || blocks == null)
         continue;
+      final rawEpochs = GenerationChangeSet.epochs(module);
+      final entryCount = entries.get(file) ?? 0;
+      final holderCount = holdersMadeBy.get(module) ?? 0;
+      final factRef = facts == null ? null : facts.get(module);
+
+      if (canReuseFull
+        && prevCollect != null
+        && !retyped.exists(module)
+        && !invalidatedModules.exists(module)) {
+        final cached = prevCollect.modules.get(module);
+        if (cached != null
+          && cached.file == file
+          && cached.rawEpochs == rawEpochs
+          && cached.entryCount == entryCount
+          && cached.holderCount == holderCount
+          && cached.factRef == factRef
+          && sameBlockLineCounts(cached.blocks, blocks)) {
+          if (cached.edges != null)
+            result.edges.set(module, cached.edges.copy());
+          if (cached.macroModules != null)
+            result.macroModules.set(module, cached.macroModules.copy());
+          if (cached.macroFiles != null)
+            result.macroFiles.set(module, cached.macroFiles.copy());
+          if (nextEpochSigs != null) {
+            final sig = epochSignatures.get(rawEpochs);
+            if (sig != null)
+              nextEpochSigs.set(rawEpochs, sig);
+          }
+          if (nextFullModules != null) {
+            nextFullModules.set(module, cached);
+            final seenDeps = new Map<String, Bool>();
+            for (block in blocks) {
+              final lc = block.lineCounts;
+              if (lc != null)
+                for (item in lc)
+                  if (!seenDeps.exists(item.line)) {
+                    seenDeps.set(item.line, true);
+                    recordDependent(item.line, module);
+                  }
+            }
+          }
+          continue;
+        }
+      }
+
+      // Decode block lines on demand for module requests (`withLines == false`);
+      // full requests already carry deduplicated `lineCounts` on each block.
+      final blockLineLists: Array<Array<CountedLine>> = [
+        for (block in blocks) {
+          final existing = block.lineCounts;
+          existing != null ? existing : parseBlockLinesFromBytes(mainBytes,
+            block.start, block.end, WINDOWS);
+        }
+      ];
+
+      final macroSet = new Map<String, Bool>();
+      final macroFileSet = new Map<String, Bool>();
+      var hasMacroSet = false;
+      var hasMacroFileSet = false;
+      final seenDeps = nextDependents != null ? new Map<String, Bool>() : null;
+
       // `macroModules` feeds `opaque-macro` refusals rather than
       // `module-may-leave` reachability, so dropping lines from a file that
       // appears more than once would hide a project macro call and accept a
       // stale preview (review of #274: `probe8b-multi-entry-opaque-macro`).
       // Merge every block of `file` and keep every listed dependency with a
       // macro function regardless of caller or callee entry count.
-      for (lines in blocks) {
-        for (line in lines) {
+      for (lineList in blockLineLists) {
+        for (item in lineList) {
+          final line = item.line;
+          if (seenDeps != null && !seenDeps.exists(line)) {
+            seenDeps.set(line, true);
+            recordDependent(line, module);
+          }
           final isImportHx = line == 'import.hx'
             || StringTools.endsWith(line, '/import.hx');
           final isMacroFile = macroKeys != null
@@ -700,27 +1364,33 @@ class HaxeDependencies {
               || (!byFile.exists(line) && !DceStdUses.isStdPath(line)
                 && StringTools.endsWith(line, '.hx')));
           if (isMacroFile) {
-            final existingFiles = macroFileSets.get(module);
-            final seenFiles = if (existingFiles != null) existingFiles else {
-              final created = new Map<String, Bool>();
-              macroFileSets.set(module, created);
-              created;
-            };
-            seenFiles.set(line, true);
+            macroFileSet.set(line, true);
+            hasMacroFileSet = true;
           }
           final dependency = byFile.get(line);
           if (dependency == null || dependency == module
             || macroFunctions.get(dependency) != true)
             continue;
-          final existing = macroSets.get(module);
-          final seen = if (existing != null) existing else {
-            final created = new Map<String, Bool>();
-            macroSets.set(module, created);
-            created;
-          };
-          seen.set(dependency, true);
+          macroSet.set(dependency, true);
+          hasMacroSet = true;
         }
       }
+
+      var moduleMacroMods: Null<Array<String>> = null;
+      if (hasMacroSet) {
+        final macros = [for (dependency in macroSet.keys()) dependency];
+        macros.sort(compareStrings);
+        result.macroModules.set(module, macros);
+        moduleMacroMods = macros;
+      }
+      var moduleMacroFiles: Null<Array<String>> = null;
+      if (hasMacroFileSet) {
+        final list = [for (path in macroFileSet.keys()) path];
+        list.sort(compareStrings);
+        result.macroFiles.set(module, list);
+        moduleMacroFiles = list;
+      }
+
       // A file that is an entry more than once also names other modules: a
       // type that a macro defined with that file (`Context.defineType` takes
       // the file of the module being typed, or of the module that its
@@ -728,115 +1398,95 @@ class HaxeDependencies {
       // `registerModuleDependency` made (`$DEP`). For `edges`, `facts`, and
       // `newMacroStateModules`, the blocks count only when every other entry
       // is a `genes.ts.Imports` holder that `module`'s typing made
-      // (genes-f8vc.14.41): `Imports.hx` records that module on each holder
-      // (`Imports.HOLDER_DEFINER_META`), and Haxe gives the holder that
-      // module's file, so the entries are `module` and its holders exactly
-      // when their number is one more than the holders that name `module`. A
-      // holder's block lists only `module`'s file, so the blocks together are
-      // `module`'s own. Any other type with that file (a project macro's type
-      // with an explicit `moduleDependency`, a `$DEP` module) adds an entry,
-      // and then no block counts for `edges`, `facts`, or
-      // `newMacroStateModules`, whatever the order of the list (`sort_types`).
-      // Positions play no part: a holder that Haxe made while it typed another
-      // module has that module's file
-      // (`probe8-displaced-holder-and-module-dependency`). Each module makes
-      // its own holders: the holder's name includes the module
-      // (genes-f8vc.14.43). A module that inlines another module's function
-      // that calls `Imports` loads that module's holder; its own file has
-      // one entry, and its block counts as before.
-      final entryCount = entries.get(file) ?? 0;
-      if (entryCount != blocks.length
-        || entryCount != 1 + (holdersMadeBy.get(module) ?? 0))
-        continue;
-      // `counts` holds the most times that one block lists a line: "listed
-      // twice" means twice for one module (a macro module and the module
-      // itself), never once in each of two blocks.
-      final counts = new Map<String, Int>();
-      for (lines in blocks) {
-        final own = new Map<String, Int>();
-        for (line in lines)
-          if (byFile.exists(line))
-            own.set(line, (own.get(line) ?? 0) + 1);
-        for (line => count in own)
-          if (count > (counts.get(line) ?? 0))
-            counts.set(line, count);
-      }
-      // The macro fact of `module` (see the class comment): this request's
-      // when Haxe typed it now, the macro list was read and every request of
-      // the process ran in this macro state; else the kept fact for its
-      // epochs; else unknown (`null`).
-      final epochs = Context.signature(GenerationChangeSet.epochs(module));
-      var suspects: Null<Map<String, Bool>> = null;
-      if (retyped.exists(module)) {
-        if (macroKeys != null && sameMacroState) {
-          final found = [
-            for (line in counts.keys())
-              if (macroModule(macroKeys, line)) line
-          ];
-          found.sort(compareStrings);
-          suspects = [for (line in found) line => true];
-          if (facts != null) {
-            facts.set(module, {epochs: epochs, files: found});
-            factsChanged = true;
-          }
+      // (genes-f8vc.14.41).
+      var moduleEdges: Null<Array<String>> = null;
+      if (entryCount == blocks.length && entryCount == 1 + holderCount) {
+        // `counts` holds the most times that one block lists a line: "listed
+        // twice" means twice for one module (a macro module and the module
+        // itself), never once in each of two blocks.
+        final counts = new Map<String, Int>();
+        if (blockLineLists.length == 1) {
+          for (item in blockLineLists[0])
+            if (byFile.exists(item.line))
+              counts.set(item.line, item.count);
         } else {
-          if (macroKeys != null && !sameMacroState)
-            newMacroStateModules++;
-          if (facts != null && facts.exists(module)) {
-            facts.remove(module);
-            factsChanged = true;
+          for (lineList in blockLineLists) {
+            for (item in lineList)
+              if (byFile.exists(item.line)
+                && item.count > (counts.get(item.line) ?? 0))
+                counts.set(item.line, item.count);
           }
         }
-      } else if (facts != null) {
-        final kept = facts.get(module);
-        if (kept != null && kept.epochs == epochs)
-          suspects = [for (line in kept.files) line => true];
-      }
-      final found = [];
-      for (line => count in counts) {
-        final dependency = byFile.get(line);
-        if (dependency == null || dependency == module)
-          continue;
-        // The line's file is the file of `dependency` and of each holder
-        // that `dependency`'s typing made, and of nothing else, when its
-        // entries are one more than those holders (the same count as for
-        // the blocks above, genes-f8vc.14.43). Then the line names
-        // `dependency` or one of its holders, and either one means that
-        // Haxe loaded `dependency`: a holder exists only after Haxe typed
-        // its definer, and Haxe loads the definer with the holder
-        // (`add_dependency` in `define_type`). Example: `mr.reach.Second`
-        // reads only the inline constant `a.reach.First.WORD`, and `First`
-        // calls `Imports` (`probe9i-importer-reached-through-inline-constant`).
-        final listed = entries.get(line) ?? 0;
-        if (listed != 1 && listed != 1 + (holdersMadeBy.get(dependency) ?? 0))
-          continue;
-        if (macroFunctions.get(dependency) == true) {
-          if (count >= 2)
-            found.push(dependency);
-        } else if (suspects != null && !suspects.exists(line)
-          && (typeNames.get(dependency) ?? []).length > 0) {
-          // A module without a class or enum in the program is never
-          // counted on a line listed once: the interpreter test cannot see
-          // its macro-only classes, and an inline call or an inline constant
-          // always has a class behind it.
-          found.push(dependency);
+        // The macro fact of `module` (see the class comment): this request's
+        // when Haxe typed it now, the macro list was read and every request of
+        // the process ran in this macro state; else the kept fact for its
+        // epochs; else unknown (`null`).
+        final epochs = epochSignature(rawEpochs);
+        if (nextEpochSigs != null)
+          nextEpochSigs.set(rawEpochs, epochs);
+        var suspects: Null<Map<String, Bool>> = null;
+        if (retyped.exists(module)) {
+          if (macroKeys != null && sameMacroState) {
+            final found = [
+              for (line in counts.keys())
+                if (macroModule(macroKeys, line)) line
+            ];
+            found.sort(compareStrings);
+            suspects = [for (line in found) line => true];
+            if (facts != null) {
+              facts.set(module, {epochs: epochs, files: found});
+              factsChanged = true;
+            }
+          } else {
+            if (macroKeys != null && !sameMacroState)
+              newMacroStateModules++;
+            if (facts != null && facts.exists(module)) {
+              facts.remove(module);
+              factsChanged = true;
+            }
+          }
+        } else if (facts != null) {
+          final kept = facts.get(module);
+          if (kept != null && kept.epochs == epochs)
+            suspects = [for (line in kept.files) line => true];
         }
+        final found: Array<String> = [];
+        for (line => count in counts) {
+          final dependency = byFile.get(line);
+          if (dependency == null || dependency == module)
+            continue;
+          final listed = entries.get(line) ?? 0;
+          if (listed != 1 && listed != 1 + (holdersMadeBy.get(dependency) ?? 0))
+            continue;
+          if (macroFunctions.get(dependency) == true) {
+            if (count >= 2)
+              found.push(dependency);
+          } else if (suspects != null && !suspects.exists(line)
+            && (typeNames.get(dependency) ?? []).length > 0) {
+            found.push(dependency);
+          }
+        }
+        found.sort(compareStrings);
+        result.edges.set(module, found);
+        moduleEdges = found;
       }
-      found.sort(compareStrings);
-      result.edges.set(module, found);
-    }
-    for (module => seen in macroSets) {
-      final macros = [for (dependency in seen.keys()) dependency];
-      macros.sort(compareStrings);
-      result.macroModules.set(module, macros);
-    }
-    for (module => seen in macroFileSets) {
-      final list = [for (path in seen.keys()) path];
-      list.sort(compareStrings);
-      result.macroFiles.set(module, list);
+
+      if (nextFullModules != null) {
+        nextFullModules.set(module, {
+          file: file,
+          blocks: blocks,
+          rawEpochs: rawEpochs,
+          factRef: facts == null ? null : facts.get(module),
+          entryCount: entryCount,
+          holderCount: holderCount,
+          edges: moduleEdges == null ? null : moduleEdges.copy(),
+          macroModules: moduleMacroMods == null ? null : moduleMacroMods.copy(),
+          macroFiles: moduleMacroFiles == null ? null : moduleMacroFiles.copy()
+        });
+      }
     }
     // Forget the facts of modules that are no longer in the program.
-    if (only == null && facts != null)
+    if (isFull && facts != null)
       for (module in [for (key in facts.keys()) key])
         if (!files.exists(module)) {
           facts.remove(module);
@@ -844,6 +1494,31 @@ class HaxeDependencies {
         }
     if (factsChanged)
       storeFacts();
+    if (isFull) {
+      if (nextEpochSigs != null)
+        epochSignatures = nextEpochSigs;
+      if (recordFullCache
+        && nextFullModules != null
+        && nextDependents != null
+        && currentSessionKey != null) {
+        cachedFullCollect = {
+          sessionKey: currentSessionKey,
+          hasMacroList: result.hasMacroList,
+          sameMacroState: sameMacroState,
+          macroKeys: macroKeys,
+          byFile: byFile,
+          entries: entries,
+          holdersMadeBy: holdersMadeBy,
+          macroFunctions: macroFunctions,
+          hasTypes: hasTypes,
+          loadedInMacro: loadedInMacro,
+          modules: nextFullModules,
+          dependentsOfFile: nextDependents
+        };
+      } else {
+        cachedFullCollect = null;
+      }
+    }
   }
 
   /**
@@ -1001,6 +1676,58 @@ class HaxeDependencies {
   static function compareStrings(left: String, right: String): Int {
     return left < right ? -1 : left > right ? 1 : 0;
   }
+}
+
+/** One deduplicated dependency line and its occurrence count inside a block. */
+typedef CountedLine = {
+  final line: String;
+  final count: Int;
+}
+
+/** One header block indexed by exact byte offsets `[start, end)` in a dump. */
+typedef ScannedBlock = {
+  final file: String;
+  final start: Int;
+  final end: Int;
+  final lineCounts: Null<Array<CountedLine>>;
+}
+
+/** Plain-data byte index of one dependency dump kept across requests. */
+typedef IndexedDump = {
+  final bytes: Bytes;
+  final windows: Bool;
+  final withLines: Bool;
+  final blocks: Array<ScannedBlock>;
+  final entries: Map<String, Int>;
+}
+
+/** Cached `collect()` result for one module from the last full request. */
+private typedef CachedFullModule = {
+  final file: String;
+  final blocks: Array<ScannedBlock>;
+  final rawEpochs: String;
+  final factRef: Null<{epochs: String, files: Array<String>}>;
+  final entryCount: Int;
+  final holderCount: Int;
+  final edges: Null<Array<String>>;
+  final macroModules: Null<Array<String>>;
+  final macroFiles: Null<Array<String>>;
+}
+
+/** Full-request cache snapshot kept across warm requests (`only == null`). */
+private typedef FullCollectCache = {
+  final sessionKey: String;
+  final hasMacroList: Bool;
+  final sameMacroState: Bool;
+  final macroKeys: Null<Map<String, Int>>;
+  final byFile: Map<String, String>;
+  final entries: Map<String, Int>;
+  final holdersMadeBy: Map<String, Int>;
+  final macroFunctions: Map<String, Bool>;
+  final hasTypes: Map<String, Bool>;
+  final loadedInMacro: Map<String, Bool>;
+  final modules: Map<String, CachedFullModule>;
+  final dependentsOfFile: Map<String, Array<String>>;
 }
 
 /** The result of `HaxeDependencies.edges`. */
