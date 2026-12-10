@@ -2562,8 +2562,12 @@ class ModuleRequest {
   static function scanSources(folder: String): Void {
     final entries = try FileSystem.readDirectory(folder)
     catch (_:haxe.Exception) [];
+    final normFolder = Path.normalize(folder);
+    final folderPrefix = (normFolder == '' || normFolder == '.') ? '' : (StringTools.endsWith(normFolder,
+      '/') ? normFolder : normFolder
+      + '/');
     for (entry in entries) {
-      final path = folder == '.' ? entry : Path.join([folder, entry]);
+      final path = folderPrefix + entry;
       if (StringTools.endsWith(entry, '.hx')) {
         if (!preDigests.exists(path))
           preDigests.set(path, readSource(path));
