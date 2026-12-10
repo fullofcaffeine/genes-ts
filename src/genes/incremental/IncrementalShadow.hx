@@ -1551,10 +1551,25 @@ class IncrementalShadow {
    * differ. Example: the class `mr.Leaf.Leaf` is in the list, so its line
    * stays `class mr.Leaf.Leaf 0 s:label` in both requests.
    */
-  public static function listPreview(types: Array<Type>): Void {
+  public static function listPreview(types: Array<Type>,
+      ?unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>): Void {
     final shadow = current;
     if (shadow == null || !shadow.active || !shadow.preview)
       return;
+    if (unwrapped != null) {
+      for (decl in unwrapped) {
+        final base: Null<BaseType> = switch decl {
+          case UDClass(cls): cls;
+          case UDEnum(enm): enm;
+          case UDTypedef(def): def;
+          case UDAbstract(abs): abs;
+          case UDOther: null;
+        };
+        if (base != null)
+          shadow.listedDeclarations.set(listedKey(base), true);
+      }
+      return;
+    }
     for (type in types) {
       final base = declarationOf(type);
       if (base != null)
@@ -1597,7 +1612,8 @@ class IncrementalShadow {
    * step, and applies the clean rules before planning starts.
    */
   public static function inventory(types: Array<Type>,
-      exposed: Map<String, Array<String>>, root: String): Void {
+      exposed: Map<String, Array<String>>, root: String,
+      ?unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>): Void {
     final shadow = current;
     if (shadow == null || !shadow.active)
       return;
@@ -1611,30 +1627,22 @@ class IncrementalShadow {
       Array<ModuleFingerprint.UnwrappedDeclaration>>();
     final groupedExterns = new Map<String, Null<Array<ClassType>>>();
     final order = [];
-    for (type in types) {
+    final resolvedDecls = unwrapped != null ? unwrapped : ModuleFingerprint.unwrapTypes(types);
+    for (decl in resolvedDecls) {
       var base: Null<BaseType> = null;
-      var decl: ModuleFingerprint.UnwrappedDeclaration = UDOther;
       var externCls: Null<ClassType> = null;
-      switch type {
-        case TInst(ref, _):
-          final cls = ref.get();
+      switch decl {
+        case UDClass(cls):
           base = cls;
-          decl = UDClass(cls);
           if (cls.isExtern)
             externCls = cls;
-        case TEnum(ref, _):
-          final enm = ref.get();
+        case UDEnum(enm):
           base = enm;
-          decl = UDEnum(enm);
-        case TType(ref, _):
-          final def = ref.get();
+        case UDTypedef(def):
           base = def;
-          decl = UDTypedef(def);
-        case TAbstract(ref, _):
-          final abs = ref.get();
+        case UDAbstract(abs):
           base = abs;
-          decl = UDAbstract(abs);
-        default:
+        case UDOther:
       }
       if (base == null)
         continue;
