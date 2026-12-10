@@ -1147,7 +1147,8 @@ class Generator {
     // With `"moduleRecords": true`, keep the facts that a later module
     // request checks (G3); otherwise this returns at once.
     final endRecordsTimer = timer('genes.records.store');
-    ModuleRequest.programCommitted(api.types, api.main, outputFile);
+    ModuleRequest.programCommitted(api.types, api.main, outputFile,
+      unwrappedApi);
     endRecordsTimer();
   }
 
@@ -1264,10 +1265,11 @@ class Generator {
     final outputDir = Path.directory(outputFile);
     Genes.outExtension = extension.length > 0 ? '.$extension' : extension;
     final concrete = [];
-    for (type in api.types)
-      switch type {
-        case TEnum((_.get() : BaseType) => t, _) |
-          TInst((_.get() : BaseType) => t, _):
+    for (decl in unwrappedApi)
+      switch decl {
+        case UDEnum(t):
+          concrete.push(TypeUtil.baseTypeFullName(t));
+        case UDClass(t):
           concrete.push(TypeUtil.baseTypeFullName(t));
         default:
       }
@@ -1530,7 +1532,7 @@ class Generator {
     // made while the shadow still holds what this request recorded.
     final endRecordsTimer = timer('genes.records.advance');
     final entry = IncrementalShadow.previewEntry(target, api.types,
-      facts.members, facts.rootFlags);
+      facts.members, facts.rootFlags, unwrappedApi);
     IncrementalShadow.committed();
     ModuleRequest.previewCommitted(facts, entry);
     endRecordsTimer();
@@ -1926,33 +1928,53 @@ class Generator {
       final typeScriptProfile = Context.defined('genes.ts');
       Context.onGenerate(types -> {
         generation++;
-        WarmFeatureGuard.onGenerateTypes(types);
-        genes.ts.SignatureCache.onGenerateTypes();
+        final unwrapped = genes.incremental.ModuleFingerprint.unwrapTypes(types);
         // A module request (G3) runs only on the TypeScript profile, which
         // never reads the stamp; skip the loop over every declaration.
-        if (ModuleRequest.skipsGenerationStamps())
-          return;
-        final pos = Context.currentPos();
-        final endStamps = RequestMeasure.open('genes.on-generate.stamps');
-        for (type in types) {
-          RequestMeasure.generateDeclaration();
-          switch type {
-            case TInst(_.get() => cls, _)
-              if (typeScriptProfile && hasRuntimeTypeInfo(cls)):
-              // See `hasRuntimeTypeInfo`: the stamp would reach `__rtti`.
-            case TEnum((_.get() : BaseType) => base, _) |
-              TInst((_.get() : BaseType) => base, _) |
-              TType((_.get() : BaseType) => base, _):
-              base.meta.add(':genes.generate', [
-                {
-                  expr: ExprDef.EConst(CInt(Std.string(generation))),
-                  pos: pos
-                }
-              ], pos);
-            default:
+        if (!ModuleRequest.skipsGenerationStamps()) {
+          final pos = Context.currentPos();
+          final stampArgs = [
+            {
+              expr: ExprDef.EConst(CInt(Std.string(generation))),
+              pos: pos
+            }
+          ];
+          final endStamps = RequestMeasure.open('genes.on-generate.stamps');
+          if (typeScriptProfile) {
+            // On the TypeScript profile, only `WarmFeatureGuard.moduleStampKey`
+            // reads `:genes.generate`, and only the first stamp on non-extern,
+            // non-interface classes (skipping `@:rtti` classes so the stamp
+            // never reaches `__rtti`).
+            for (decl in unwrapped) {
+              RequestMeasure.generateDeclaration();
+              switch decl {
+                case UDClass(cls)
+                  if (!cls.isExtern
+                    && !cls.isInterface
+                    && !cls.meta.has(':genes.generate')
+                    && !hasRuntimeTypeInfo(cls)):
+                  cls.meta.add(':genes.generate', stampArgs, pos);
+                default:
+              }
+            }
+          } else {
+            for (decl in unwrapped) {
+              RequestMeasure.generateDeclaration();
+              switch decl {
+                case UDClass(cls):
+                  cls.meta.add(':genes.generate', stampArgs, pos);
+                case UDEnum(enm):
+                  enm.meta.add(':genes.generate', stampArgs, pos);
+                case UDTypedef(def):
+                  def.meta.add(':genes.generate', stampArgs, pos);
+                default:
+              }
+            }
           }
+          endStamps();
         }
-        endStamps();
+        WarmFeatureGuard.onGenerateTypes(types, unwrapped);
+        genes.ts.SignatureCache.onGenerateTypes();
       });
       Context.onAfterGenerate(removeCompilerSentinel);
       Compiler.setCustomJSGenerator(Generator.generate);

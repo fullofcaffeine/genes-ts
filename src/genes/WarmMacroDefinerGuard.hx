@@ -166,16 +166,17 @@ class WarmMacroDefinerGuard {
     final syntheticMap = new Map<String, SyntheticModuleInfo>();
     final importHolders: Array<{module: String, definer: String}> = [];
 
-    for (mt in types) {
+    final unwrapped = genes.incremental.ModuleFingerprint.unwrapModuleTypes(types);
+    for (decl in unwrapped) {
       var cls: Null<ClassType> = null;
-      final base: BaseType = switch mt {
-        case TClassDecl(ref):
-          final resolved = ref.get();
+      final base: BaseType = switch decl {
+        case UDClass(resolved):
           cls = resolved;
           resolved;
-        case TEnumDecl(ref): ref.get();
-        case TTypeDecl(ref): ref.get();
-        case TAbstract(ref): ref.get();
+        case UDEnum(enm): enm;
+        case UDTypedef(def): def;
+        case UDAbstract(abs): abs;
+        case UDOther: continue;
       };
       presentModules.set(base.module, true);
       final rawPos = rawPosFile(base.pos);

@@ -218,6 +218,16 @@ class ModuleFingerprint {
   static final sharedPrinter = new Printer();
 
   /**
+   * Non-persistent per-wave cache for `unwrapModuleTypes`: shares one
+   * `ref.get()` pass across Genes's consecutive `onAfterTyping` callbacks
+   * (`GenerationChangeSet`, `ModuleDirectivePlan`, `WarmMacroDefinerGuard`,
+   * `WarmMonomorphGuard`) for the exact same `Array<ModuleType>` reference.
+   */
+  static var cachedModuleTypes: Null<Array<ModuleType>> = null;
+
+  static var cachedModuleUnwrapped: Null<Array<UnwrappedDeclaration>> = null;
+
+  /**
    * Returns the fingerprint text of one module's declarations: the text of
    * each declaration that can be a member, in list order, then the text of
    * each declaration that can never be one, in `sortedText` order, then the
@@ -231,22 +241,7 @@ class ModuleFingerprint {
    */
   public static function of(types: Array<Type>, directives: Array<String>,
       exposed: Array<String>): String {
-    final declarations: Array<UnwrappedDeclaration> = [
-      for (type in types)
-        switch type {
-          case TInst(ref, _):
-            UDClass(ref.get());
-          case TEnum(ref, _):
-            UDEnum(ref.get());
-          case TType(ref, _):
-            UDTypedef(ref.get());
-          case TAbstract(ref, _):
-            UDAbstract(ref.get());
-          default:
-            UDOther;
-        }
-    ];
-    return ofDeclarations(declarations, directives, exposed);
+    return ofDeclarations(unwrapTypes(types), directives, exposed);
   }
 
   /**
@@ -451,6 +446,43 @@ class ModuleFingerprint {
   }
 
   /**
+   * Unwraps each `ModuleType` in `types` once (`ref.get()`), reusing the
+   * result across consecutive `onAfterTyping` callbacks that receive the
+   * exact same `Array<ModuleType>` wave instance.
+   */
+  public static function unwrapModuleTypes(types: Array<ModuleType>): Array<UnwrappedDeclaration> {
+    final cached = cachedModuleUnwrapped;
+    if (cached != null && cachedModuleTypes == types)
+      return cached;
+    return unwrapModuleTypesFresh(types);
+  }
+
+  /**
+   * Always unwraps `types` fresh from Haxe (`ref.get()`) and refreshes the
+   * per-wave cache so callbacks registered immediately after the caller in the
+   * same `Generator.use()` wave share the post-user-macro snapshot even if a
+   * second `Generator.use()` callback ran before an interleaved user macro.
+   */
+  public static function unwrapModuleTypesFresh(types: Array<ModuleType>): Array<UnwrappedDeclaration> {
+    final unwrapped: Array<UnwrappedDeclaration> = [
+      for (type in types)
+        switch type {
+          case TClassDecl(ref):
+            UDClass(ref.get());
+          case TEnumDecl(ref):
+            UDEnum(ref.get());
+          case TTypeDecl(ref):
+            UDTypedef(ref.get());
+          case TAbstract(ref):
+            UDAbstract(ref.get());
+        }
+    ];
+    cachedModuleTypes = types;
+    cachedModuleUnwrapped = unwrapped;
+    return unwrapped;
+  }
+
+  /**
    * Returns the fingerprint part for the declarations of one module that
    * are in no generator list, or an empty text when there is none: one line,
    * `unlisted <digest>`, where the digest is `Context.signature` of the
@@ -484,42 +516,48 @@ class ModuleFingerprint {
    */
   public static function unlisted(types: Array<Type>,
       listed: BaseType->Bool): String {
+    return unlistedDeclarations(unwrapTypes(types), listed);
+  }
+
+  /**
+   * Same fingerprint part as `unlisted`, using already-unwrapped declarations
+   * so callers that already called `ref.get()` once do not copy compiler
+   * records a second time.
+   */
+  public static function unlistedDeclarations(declarations: Array<UnwrappedDeclaration>,
+      listed: BaseType->Bool): String {
     final texts = [];
-    for (type in types) {
-      switch type {
-        case TInst(ref, _):
-          final cls = ref.get();
+    for (decl in declarations) {
+      switch decl {
+        case UDClass(cls):
           if (listed(cls))
             continue;
           final buffer = new StringBuf();
           addClass(buffer, cls);
           buffer.add('\n');
           texts.push(buffer.toString());
-        case TEnum(ref, _):
-          final enm = ref.get();
+        case UDEnum(enm):
           if (listed(enm))
             continue;
           final buffer = new StringBuf();
           addEnum(buffer, enm);
           buffer.add('\n');
           texts.push(buffer.toString());
-        case TType(ref, _):
-          final def = ref.get();
+        case UDTypedef(def):
           if (listed(def))
             continue;
           final buffer = new StringBuf();
           addTypedef(buffer, def);
           buffer.add('\n');
           texts.push(buffer.toString());
-        case TAbstract(ref, _):
-          final abs = ref.get();
+        case UDAbstract(abs):
           if (listed(abs))
             continue;
           final buffer = new StringBuf();
           addAbstract(buffer, abs);
           buffer.add('\n');
           texts.push(buffer.toString());
-        default:
+        case UDOther:
       }
     }
     final text = sortedText(texts);

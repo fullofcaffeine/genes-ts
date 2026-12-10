@@ -4198,7 +4198,8 @@ class ModuleRequest {
   }
 
   public static function programCommitted(types: Array<Type>,
-      main: Null<TypedExpr>, outputFile: String): Void {
+      main: Null<TypedExpr>, outputFile: String,
+      ?unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>): Void {
     final prevEntries = previousEntries;
     final prevGlobalAnswers = previousGlobalAnswers;
     final prevCacheEpoch = previousCacheEpoch;
@@ -4235,15 +4236,42 @@ class ModuleRequest {
     final previousInitMacros = storedInitMacros;
     final previousFiles = storedFiles;
     final grouped = new Map<String, Array<Type>>();
-    for (type in types) {
-      final module = moduleOf(type);
-      if (module == null)
-        continue;
-      final list = grouped.get(module);
-      if (list == null)
-        grouped.set(module, [type]);
-      else
-        list.push(type);
+    final groupedDecls: Null<Map<String,
+      Array<ModuleFingerprint.UnwrappedDeclaration>>> = unwrapped != null ? new Map() : null;
+    if (unwrapped != null && groupedDecls != null) {
+      for (index => decl in unwrapped) {
+        final module: Null<String> = switch decl {
+          case UDClass(cls): cls.module;
+          case UDEnum(enm): enm.module;
+          case UDTypedef(def): def.module;
+          case UDAbstract(abs): abs.module;
+          case UDOther: null;
+        };
+        if (module == null)
+          continue;
+        final type = types[index];
+        final list = grouped.get(module);
+        if (list == null) {
+          grouped.set(module, [type]);
+          groupedDecls.set(module, [decl]);
+        } else {
+          list.push(type);
+          final dList = groupedDecls.get(module);
+          if (dList != null)
+            dList.push(decl);
+        }
+      }
+    } else {
+      for (type in types) {
+        final module = moduleOf(type);
+        if (module == null)
+          continue;
+        final list = grouped.get(module);
+        if (list == null)
+          grouped.set(module, [type]);
+        else
+          list.push(type);
+      }
     }
     final seen = new Map<String, String>();
     for (module in GenerationChangeSet.observedModules())
@@ -4264,7 +4292,8 @@ class ModuleRequest {
         continue;
       final list = grouped.get(module);
       final own = list == null ? [] : list;
-      final kept = keptLines(own);
+      final ownDecls = groupedDecls == null ? null : groupedDecls.get(module);
+      final kept = ownDecls != null ? keptLinesDeclarations(ownDecls) : keptLines(own);
       final earlier = sameKey ? recordOf(module) : null;
       final sameEarlier = earlier != null && earlier.epochs == epochs;
       final reuse = sameEarlier && sameStrings(earlier.kept, kept);
@@ -7626,11 +7655,14 @@ class ModuleRequest {
    * `enum <type>`, `typedef <type>` and `abstract <type>`.
    */
   public static function keptLines(types: Array<Type>): Array<String> {
+    return keptLinesDeclarations(ModuleFingerprint.unwrapTypes(types));
+  }
+
+  static function keptLinesDeclarations(declarations: Array<ModuleFingerprint.UnwrappedDeclaration>): Array<String> {
     final lines = [];
-    for (type in types)
-      switch type {
-        case TInst(reference, _):
-          final cls = reference.get();
+    for (decl in declarations)
+      switch decl {
+        case UDClass(cls):
           final name = TypeUtil.baseTypeFullName(cls);
           lines.push('class $name');
           if (cls.constructor != null)
@@ -7641,13 +7673,13 @@ class ModuleRequest {
             lines.push('class $name s:${field.name}');
           for (field in cls.fields.get())
             lines.push('class $name i:${field.name}');
-        case TEnum(reference, _):
-          lines.push('enum ${TypeUtil.baseTypeFullName(reference.get())}');
-        case TType(reference, _):
-          lines.push('typedef ${TypeUtil.baseTypeFullName(reference.get())}');
-        case TAbstract(reference, _):
-          lines.push('abstract ${TypeUtil.baseTypeFullName(reference.get())}');
-        default:
+        case UDEnum(enm):
+          lines.push('enum ${TypeUtil.baseTypeFullName(enm)}');
+        case UDTypedef(def):
+          lines.push('typedef ${TypeUtil.baseTypeFullName(def)}');
+        case UDAbstract(abs):
+          lines.push('abstract ${TypeUtil.baseTypeFullName(abs)}');
+        case UDOther:
       }
     lines.sort(compareStrings);
     return lines;

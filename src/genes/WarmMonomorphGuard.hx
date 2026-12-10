@@ -180,10 +180,10 @@ class WarmMonomorphGuard {
     for (module in GenerationChangeSet.keptModules())
       keptModules.set(module, true);
 
-    for (type in types) {
-      switch type {
-        case TClassDecl(ref):
-          final cls = ref.get();
+    final unwrapped = genes.incremental.ModuleFingerprint.unwrapModuleTypes(types);
+    for (decl in unwrapped) {
+      switch decl {
+        case UDClass(cls):
           final file = posFile(cls.pos);
           if (file == null || isTransparentFile(file))
             continue;
@@ -193,18 +193,19 @@ class WarmMonomorphGuard {
           final openFields = collectOpenMonomorphFields(cls);
           if (openFields.length > 0)
             recordDiscoveredOwner(file, cls, openFields);
-        case TEnumDecl(ref):
-          final file = posFile(ref.get().pos);
+        case UDEnum(enm):
+          final file = posFile(enm.pos);
           if (file != null && !isTransparentFile(file))
             requestFiles.set(file, true);
-        case TTypeDecl(ref):
-          final file = posFile(ref.get().pos);
+        case UDTypedef(def):
+          final file = posFile(def.pos);
           if (file != null && !isTransparentFile(file))
             requestFiles.set(file, true);
-        case TAbstract(ref):
-          final file = posFile(ref.get().pos);
+        case UDAbstract(abs):
+          final file = posFile(abs.pos);
           if (file != null && !isTransparentFile(file))
             requestFiles.set(file, true);
+        case UDOther:
       }
     }
   }

@@ -404,6 +404,8 @@ class GenerationChangeSet {
   static var provenSameObjects: Map<String, Bool> = new Map();
   static var seenWaveKeys: Map<String, Bool> = new Map();
   static var duplicateWaveKeys: Map<String, Bool> = new Map();
+  static var declarationStamps: Map<String, String> = new Map();
+  static var duplicateDeclarationKeys: Map<String, Bool> = new Map();
   static var objectProofs: Map<String, String> = new Map();
   static var objectFailures: Map<String, Bool> = new Map();
   static var metadataChangedModules: Array<String> = [];
@@ -438,14 +440,12 @@ class GenerationChangeSet {
         descriptor;
     }
     final started = haxe.Timer.stamp();
-    final records: Array<Null<ClassType>> = [];
+    final waveUnwrapped = ModuleFingerprint.unwrapModuleTypesFresh(types);
     final classMetas: Array<Null<Array<haxe.macro.Expr.MetadataEntry>>> = [];
     var rtti = false;
-    for (type in types) {
-      switch type {
-        case TClassDecl(reference):
-          final record = reference.get();
-          records.push(record);
+    for (decl in waveUnwrapped) {
+      switch decl {
+        case UDClass(record):
           final entries = record.meta.get();
           classMetas.push(entries);
           for (entry in entries)
@@ -454,7 +454,6 @@ class GenerationChangeSet {
               break;
             }
         default:
-          records.push(null);
           classMetas.push(null);
       }
     }
@@ -463,7 +462,17 @@ class GenerationChangeSet {
         + 'prints its metadata into __rtti, so a stamp would reach output');
       stampSeconds += haxe.Timer.stamp() - started;
       writeReport();
-      return [for (record in records) {type: record, stamp: null, parts: null}];
+      return [
+        for (decl in waveUnwrapped)
+          {
+            type: switch decl {
+              case UDClass(record): record;
+              default: null;
+            },
+            stamp: null,
+            parts: null
+          }
+      ];
     }
     var keySeconds = 0.0;
     final first = requestNumber == 0;
@@ -479,35 +488,23 @@ class GenerationChangeSet {
     final observed: Array<ObservedDeclaration> = [];
     final kept: Array<Bool> = [];
     final parts: Array<Null<ModuleFingerprint.ClassParts>> = [];
-    final unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration> = [];
     final precomputedMetas: Array<Null<String>> = [];
     for (index => type in types) {
-      final record = records[index];
-      var base: BaseType;
-      var decl: ModuleFingerprint.UnwrappedDeclaration;
-      if (record != null) {
-        base = record;
-        decl = UDClass(record);
-      } else {
-        switch type {
-          case TClassDecl(ref):
-            final cls = ref.get();
-            base = cls;
-            decl = UDClass(cls);
-          case TEnumDecl(ref):
-            final enm = ref.get();
-            base = enm;
-            decl = UDEnum(enm);
-          case TTypeDecl(ref):
-            final def = ref.get();
-            base = def;
-            decl = UDTypedef(def);
-          case TAbstract(ref):
-            final abs = ref.get();
-            base = abs;
-            decl = UDAbstract(abs);
-        }
-      }
+      final decl = waveUnwrapped[index];
+      var record: Null<ClassType> = null;
+      final base: BaseType = switch decl {
+        case UDClass(cls):
+          record = cls;
+          cls;
+        case UDEnum(enm):
+          enm;
+        case UDTypedef(def):
+          def;
+        case UDAbstract(abs):
+          abs;
+        case UDOther:
+          continue;
+      };
       final cachedMeta = classMetas[index];
       final metaEntries = cachedMeta != null ? cachedMeta : base.meta.get();
       final stamped = stampFromEntries(base, metaEntries,
@@ -516,6 +513,14 @@ class GenerationChangeSet {
         duplicateWaveKeys.set(stamped.key, true);
       else
         seenWaveKeys.set(stamped.key, true);
+      if (stamped.arrival == ForeignStamp
+        || duplicateDeclarationKeys.exists(stamped.key)
+        || declarationStamps.exists(stamped.key)) {
+        duplicateDeclarationKeys.set(stamped.key, true);
+        declarationStamps.remove(stamped.key);
+      } else {
+        declarationStamps.set(stamped.key, stamped.stamp);
+      }
       declarations++;
       final entry = '${stamped.key}@${stamped.stamp}';
       final list = moduleEpochs.get(base.module);
@@ -545,14 +550,12 @@ class GenerationChangeSet {
         classes++;
       kept.push(stamped.arrival == Kept);
       parts.push(read);
-      if (first) {
-        unwrapped.push(decl);
+      if (first)
         precomputedMetas.push(ModuleFingerprint.beforeDceMetaText(metaEntries));
-      }
       observed.push({type: record, stamp: stamped, parts: read});
     }
     if (first) {
-      beginRequest(descriptor, unwrapped, parts, precomputedMetas, kept);
+      beginRequest(descriptor, waveUnwrapped, parts, precomputedMetas, kept);
       keySeconds = sessionKeySeconds;
     }
     reservedDigest = null;
@@ -853,6 +856,16 @@ class GenerationChangeSet {
       }
     old.meta.remove(SAME_OBJECT_META);
     return found;
+  }
+
+  /**
+   * Returns the validated `:genes.typedEpoch` stamp (`nonce:N`) recorded for
+   * `key` in this request, or `null` when this request did not stamp
+   * declarations, `key` carried a foreign stamp, or `key` appeared more than
+   * once.
+   */
+  public static function declarationStamp(key: String): Null<String> {
+    return declarationStamps.get(key);
   }
 
   /**

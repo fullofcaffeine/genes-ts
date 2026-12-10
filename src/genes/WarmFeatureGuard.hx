@@ -93,6 +93,19 @@ class WarmFeatureGuard {
   @:persistent static var moduleCache: Map<String,
     CachedModuleFeatures> = new Map();
 
+  /**
+   * Per-declaration cached member type-parameter presence masks (plain strings
+   * and ints only, keyed by declaration key and validated against the
+   * declaration's `:genes.typedEpoch` or first `:genes.generate` stamp) so
+   * `clearTypeParamUsed` skips `fields.get()` / `statics.get()` /
+   * `constructor.get()` / `overloads.get()` / `anonRef.get()` on cached
+   * declarations whose members have no type parameters.
+   */
+  @:persistent static var typeParamMaskCache: Map<String, {
+    final stamp: String;
+    final mask: Int;
+  }> = new Map();
+
   /** All features ever seen in `__define_feature__` plus `STD_DEFINED_FEATURES`. */
   @:persistent static var knownDefinedFeatures: Null<Map<String, Bool>> = null;
 
@@ -118,11 +131,12 @@ class WarmFeatureGuard {
    * Clears stale `:used` marks left on `KTypeParameter` classes by an earlier
    * warm request on the compilation server.
    */
-  public static function onGenerateTypes(types: Array<Type>): Void {
+  public static function onGenerateTypes(types: Array<Type>,
+      ?unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): Void {
     if (onGenerateSeen)
       return;
     onGenerateSeen = true;
-    clearTypeParamUsed(types);
+    clearTypeParamUsed(types, unwrapped);
   }
 
   /**
@@ -483,17 +497,23 @@ class WarmFeatureGuard {
   }
 
   static function firstGenerationStamp(meta: MetaAccess): Null<String> {
+    var bestValue: Null<String> = null;
+    var bestInt = 0;
     for (entry in meta.extract(':genes.generate')) {
       final params = entry.params;
       if (params != null && params.length == 1) {
         switch params[0].expr {
           case EConst(CInt(value)):
-            return value;
+            final parsed = Std.parseInt(value);
+            if (parsed != null && (bestValue == null || parsed < bestInt)) {
+              bestInt = parsed;
+              bestValue = value;
+            }
           default:
         }
       }
     }
-    return null;
+    return bestValue;
   }
 
   static function uniqueSorted(values: Array<String>): Array<String> {
@@ -511,7 +531,17 @@ class WarmFeatureGuard {
     return unique;
   }
 
-  static function clearTypeParamUsed(types: Array<Type>): Void {
+  static function typeParamStamp(declKey: String,
+      meta: MetaAccess): Null<String> {
+    final epoch = genes.incremental.GenerationChangeSet.declarationStamp(declKey);
+    if (epoch != null)
+      return 'e:' + epoch;
+    final gen = firstGenerationStamp(meta);
+    return gen != null ? 'g:' + gen : null;
+  }
+
+  static function clearTypeParamUsed(types: Array<Type>,
+      ?unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): Void {
     function clearParams(params: Array<TypeParameter>): Void {
       for (param in params) {
         switch param.t {
@@ -525,22 +555,125 @@ class WarmFeatureGuard {
     }
     function clearClass(cls: ClassType): Void {
       clearParams(cls.params);
+      final declKey = 'class:' + TypeUtil.baseTypeFullName(cls);
+      final stamp = typeParamStamp(declKey, cls.meta);
+      final cached = stamp != null ? typeParamMaskCache.get(declKey) : null;
+      if (cached != null && cached.stamp == stamp) {
+        final mask = cached.mask;
+        if (mask == 0)
+          return;
+        final checkOverloads = (mask & 8) != 0;
+        if ((mask & 1) != 0) {
+          final ctor = cls.constructor;
+          if (ctor != null) {
+            final c = ctor.get();
+            clearParams(c.params);
+            if (checkOverloads)
+              for (ov in c.overloads.get())
+                clearParams(ov.params);
+          }
+        }
+        if ((mask & 2) != 0) {
+          for (field in cls.statics.get()) {
+            clearParams(field.params);
+            if (checkOverloads)
+              for (ov in field.overloads.get())
+                clearParams(ov.params);
+          }
+        }
+        if ((mask & 4) != 0) {
+          for (field in cls.fields.get()) {
+            clearParams(field.params);
+            if (checkOverloads)
+              for (ov in field.overloads.get())
+                clearParams(ov.params);
+          }
+        }
+        return;
+      }
+      var mask = 0;
       final ctor = cls.constructor;
       if (ctor != null) {
         final c = ctor.get();
-        clearParams(c.params);
+        if (c.params.length > 0) {
+          mask |= 1;
+          clearParams(c.params);
+        }
         for (ov in c.overloads.get())
-          clearParams(ov.params);
+          if (ov.params.length > 0) {
+            mask |= 1 | 8;
+            clearParams(ov.params);
+          }
       }
       for (field in cls.statics.get()) {
-        clearParams(field.params);
+        if (field.params.length > 0) {
+          mask |= 2;
+          clearParams(field.params);
+        }
         for (ov in field.overloads.get())
-          clearParams(ov.params);
+          if (ov.params.length > 0) {
+            mask |= 2 | 8;
+            clearParams(ov.params);
+          }
       }
       for (field in cls.fields.get()) {
-        clearParams(field.params);
+        if (field.params.length > 0) {
+          mask |= 4;
+          clearParams(field.params);
+        }
         for (ov in field.overloads.get())
-          clearParams(ov.params);
+          if (ov.params.length > 0) {
+            mask |= 4 | 8;
+            clearParams(ov.params);
+          }
+      }
+      if (stamp != null)
+        typeParamMaskCache.set(declKey, {stamp: stamp, mask: mask});
+    }
+    function clearEnum(enm: EnumType): Void {
+      clearParams(enm.params);
+      final declKey = 'enum:' + TypeUtil.baseTypeFullName(enm);
+      final stamp = typeParamStamp(declKey, enm.meta);
+      final cached = stamp != null ? typeParamMaskCache.get(declKey) : null;
+      if (cached != null && cached.stamp == stamp) {
+        if (cached.mask == 0)
+          return;
+        for (construct in enm.constructs)
+          clearParams(construct.params);
+        return;
+      }
+      var mask = 0;
+      for (construct in enm.constructs)
+        if (construct.params.length > 0) {
+          mask = 1;
+          clearParams(construct.params);
+        }
+      if (stamp != null)
+        typeParamMaskCache.set(declKey, {stamp: stamp, mask: mask});
+    }
+    function clearTypedef(def: DefType): Void {
+      clearParams(def.params);
+      switch def.type {
+        case TAnonymous(anonRef):
+          final declKey = 'typedef:' + TypeUtil.baseTypeFullName(def);
+          final stamp = typeParamStamp(declKey, def.meta);
+          final cached = stamp != null ? typeParamMaskCache.get(declKey) : null;
+          if (cached != null && cached.stamp == stamp) {
+            if (cached.mask == 0)
+              return;
+            for (field in anonRef.get().fields)
+              clearParams(field.params);
+            return;
+          }
+          var mask = 0;
+          for (field in anonRef.get().fields)
+            if (field.params.length > 0) {
+              mask = 1;
+              clearParams(field.params);
+            }
+          if (stamp != null)
+            typeParamMaskCache.set(declKey, {stamp: stamp, mask: mask});
+        default:
       }
     }
     // Deduplicate `TInst` vs `TAbstract.impl` by `ref.toString()`. Safe here
@@ -548,6 +681,37 @@ class WarmFeatureGuard {
     // `Filters.rename_types`, so every class still has its unique declared path
     // (two `@:native` twins do not collide yet).
     final seenClasses = new Map<String, Bool>();
+    if (unwrapped != null) {
+      for (index => decl in unwrapped) {
+        switch decl {
+          case UDClass(cls):
+            final key = switch types[index] {
+              case TInst(ref, _): ref.toString();
+              default: TypeUtil.baseTypeFullName(cls);
+            };
+            if (!seenClasses.exists(key)) {
+              seenClasses.set(key, true);
+              clearClass(cls);
+            }
+          case UDEnum(enm):
+            clearEnum(enm);
+          case UDTypedef(def):
+            clearTypedef(def);
+          case UDAbstract(abs):
+            clearParams(abs.params);
+            final impl = abs.impl;
+            if (impl != null) {
+              final implKey = impl.toString();
+              if (!seenClasses.exists(implKey)) {
+                seenClasses.set(implKey, true);
+                clearClass(impl.get());
+              }
+            }
+          case UDOther:
+        }
+      }
+      return;
+    }
     for (type in types) {
       switch type {
         case TInst(ref, _):
@@ -557,19 +721,9 @@ class WarmFeatureGuard {
             clearClass(ref.get());
           }
         case TEnum(ref, _):
-          final enm = ref.get();
-          clearParams(enm.params);
-          for (construct in enm.constructs)
-            clearParams(construct.params);
+          clearEnum(ref.get());
         case TType(ref, _):
-          final def = ref.get();
-          clearParams(def.params);
-          switch def.type {
-            case TAnonymous(anonRef):
-              for (field in anonRef.get().fields)
-                clearParams(field.params);
-            default:
-          }
+          clearTypedef(ref.get());
         case TAbstract(ref, _):
           final abs = ref.get();
           clearParams(abs.params);
