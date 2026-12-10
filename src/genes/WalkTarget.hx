@@ -153,7 +153,9 @@ function abstractInputsText(abs: AbstractType): String {
 
 function formatInputsText(kind: StepTargetKind, isExtern: Bool,
     module: Null<String>, name: String, meta: MetaAccess): String {
-  return '$kind${isExtern ? ' extern' : ''} '
+  return '$kind'
+    + (isExtern ? ' extern' : '')
+    + ' '
     + '$module.$name'
     + ModuleFingerprint.metaText(meta);
 }

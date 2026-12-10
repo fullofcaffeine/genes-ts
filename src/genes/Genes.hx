@@ -131,7 +131,7 @@ class Genes {
     final marker = module.typeMarker;
     if (marker == null)
       return macro js.Syntax.code($v{
-        'var $localName = ($receiver as ${module.importType}).$exportName'
+        'var $localName = ($receiver as ' + module.importType + ').$exportName'
       });
     return
       macro js.Syntax.code($v{'var $localName = ($receiver as {0}).$exportName'},
@@ -205,7 +205,7 @@ class Genes {
             case null:
               modules.push({
                 name: module,
-                importType: 'typeof import(${tsStringLiteral(path)})',
+                importType: 'typeof import(' + tsStringLiteral(path) + ')',
                 importExpr: importExpr,
                 typeMarker: typeMarker,
                 types: [

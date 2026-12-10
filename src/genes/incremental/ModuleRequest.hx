@@ -1741,8 +1741,9 @@ class ModuleRequest {
         stale.push(file);
       cacheFactsChanged = true;
       Context.warning('[GENES-MODULE-REQUEST-004] Genes has no usable record '
-        + 'of what this Haxe process typed with these defines '
-        + '(${cacheFactsFile ?? ''} is missing, damaged, or was written by '
+        + 'of what this Haxe process typed with these defines ('
+        + (cacheFactsFile ?? '')
+        + ' is missing, damaged, or was written by '
         + 'another Haxe process). Without it, a file saved without a new '
         + 'modification time could keep its old text in the output, so Genes '
         + 'makes Haxe parse every source file again in this request; the '
@@ -2210,8 +2211,9 @@ class ModuleRequest {
       try
         FileSystem.deleteFile(file)
       catch (_:haxe.Exception) {}
-      Context.warning('[GENES-MODULE-REQUEST-004] Genes cannot write its '
-        + 'record of what Haxe typed ($file: ${error.message}). After Haxe '
+      Context.warning('[GENES-MODULE-REQUEST-004] Genes cannot write its record of what Haxe typed ($file: '
+        + error.message
+        + '). After Haxe '
         + 'types the macro classes of Genes again, Genes makes Haxe parse '
         + 'every source file again once.',
         Context.currentPos());
@@ -2473,9 +2475,9 @@ class ModuleRequest {
     if (path == null)
       return null;
     if (path.length == 1)
-      return 'haxe.macro.Compiler.${path[0]}';
+      return 'haxe.macro.Compiler.' + path[0];
     if (path.length == 2 && path[0] == 'server')
-      return 'haxe.macro.CompilationServer.${path[1]}';
+      return 'haxe.macro.CompilationServer.' + path[1];
     return path.join('.');
   }
 
@@ -2509,8 +2511,9 @@ class ModuleRequest {
       + 'before Genes reads its file, and '
       + (cacheFactsLost ? 'Genes has no record of what Haxe last read '
         +
-        '(GENES-MODULE-REQUEST-004). ' : 'these files changed since Haxe last '
-        + 'read them: ${listOf(files)}. ')
+        '(GENES-MODULE-REQUEST-004). ' : 'these files changed since Haxe last read them: '
+        + listOf(files)
+        + '. ')
       + 'Haxe may have typed their old text, so '
       + 'Genes published nothing. $RESEND_ONCE Give '
       + '`--macro genes.Generator.use()` before such init macros to avoid '
@@ -2538,12 +2541,15 @@ class ModuleRequest {
     final files = [for (module in modules) moduleFiles.get(module) ?? module];
     final why = cacheFactsLost ? 'although Genes has no record of the text '
       + 'that Haxe read for these files then (GENES-MODULE-REQUEST-004): '
+      + listOf(files)
       +
-      '${listOf(files)}. Genes made Haxe parse every source file again, but ' : 'although these files changed since Haxe last read them: '
-      + '${listOf(files)}. Haxe\'s whole-second file-time check missed the '
+      '. Genes made Haxe parse every source file again, but ' : 'although these files changed since Haxe last read them: '
+      + listOf(files)
+      + '. Haxe\'s whole-second file-time check missed the '
       + 'save, and ';
     return '[GENES-MODULE-REQUEST-003] Haxe used its typing of '
-      + '${listOf(modules)} from an earlier request, $why'
+      + listOf(modules)
+      + ' from an earlier request, $why'
       + 'Haxe loaded the modules before Genes could make it read the files '
       + 'again (for example as dependencies of the standard types, which Haxe '
       + 'loads before any init macro). Genes published nothing. $RESEND_ONCE';
@@ -3360,7 +3366,7 @@ class ModuleRequest {
       dependencies: DceStdUses.dependenciesOf(module, types, text),
       listeners: [
         for (item in DceStdUses.listenersOf(types))
-          '${item.feature}\t${item.line}'
+          '' + item.feature + '\t' + item.line
       ],
       opaqueMacro: opaqueMacroModule(types, file),
       externBases: DceStdUses.externBasesOf(types),
@@ -3810,8 +3816,8 @@ class ModuleRequest {
       // The request publishes nothing (`decide` refuses), and the next
       // request makes Haxe parse these files again before it types them.
       retypeFailure = '[GENES-MODULE-REQUEST-002] Genes cannot mark '
-        + '${modules.join(', ')} for a new typing in the next full request '
-        + '(${error.message})';
+        + modules.join(', ') + ' for a new typing in the next full request ('
+        + error.message + ')';
       for (module in modules) {
         final file = moduleFiles.get(module);
         if (file != null && typedAlone.indexOf(file) < 0) {
@@ -3851,10 +3857,11 @@ class ModuleRequest {
       fireRetypeToken(descriptorPath, pending.token);
     } catch (error:haxe.Exception) {
       // The file stays in `typedAlone`: the next request makes Haxe parse it.
-      Context.warning('[GENES-MODULE-REQUEST-002] Genes cannot fire the mark '
-        + 'for a new typing of ${target() ?? 'the requested module'} '
-        +
-        '(${error.message}); the next request makes Haxe parse its file again.',
+      Context.warning('[GENES-MODULE-REQUEST-002] Genes cannot fire the mark for a new typing of '
+        + (target() ?? 'the requested module')
+        + ' ('
+        + error.message
+        + '); the next request makes Haxe parse its file again.',
         Context.currentPos());
       return;
     }
@@ -3913,7 +3920,7 @@ class ModuleRequest {
   }>): Void {
     File.saveContent(descriptorPath + RETYPE_STATE, [
       for (mark in marks)
-        '${mark.waits ? 'wait' : 'fired'} ${mark.token}\n'
+        '' + (mark.waits ? 'wait' : 'fired') + ' ' + mark.token + '\n'
     ].join(''));
   }
 
@@ -3980,8 +3987,9 @@ class ModuleRequest {
           fireRetypeToken(descriptorPath, mark.token);
         } catch (error:haxe.Exception) {
           Context.warning('[GENES-MODULE-REQUEST-002] Genes cannot fire the mark '
-            + 'for a new typing of the modules that previews typed alone '
-            + '(${error.message}); a full request makes Haxe parse their files '
+            + 'for a new typing of the modules that previews typed alone ('
+            + error.message
+            + '); a full request makes Haxe parse their files '
             + 'again instead.',
             Context.currentPos());
         }
@@ -4016,17 +4024,17 @@ class ModuleRequest {
           final cls = reference.get();
           final name = TypeUtil.baseTypeFullName(cls);
           for (field in cls.statics.get())
-            if (wanted.exists('class $name s:${field.name}'))
+            if (wanted.exists('class $name s:' + field.name))
               root(field.meta);
           for (field in cls.fields.get())
-            if (wanted.exists('class $name i:${field.name}'))
+            if (wanted.exists('class $name i:' + field.name))
               root(field.meta);
           final constructor = cls.constructor;
           if (constructor != null && wanted.exists('class $name new'))
             root(constructor.get().meta);
         case TEnum(reference, _):
           final enm = reference.get();
-          if (wanted.exists('enum ${TypeUtil.baseTypeFullName(enm)}'))
+          if (wanted.exists('enum ' + TypeUtil.baseTypeFullName(enm)))
             root(enm.meta);
         default:
       }
@@ -4365,9 +4373,9 @@ class ModuleRequest {
     final advanced = advancedModules.count();
     final check = advancedCheck();
     if (StringTools.startsWith(check, 'differs'))
-      Context.warning('[GENES-MODULE-REQUEST-005] The records that module '
-        +
-        'requests advanced for ${sortedKeys(advancedModules).slice(0, 5).join(', ')} '
+      Context.warning('[GENES-MODULE-REQUEST-005] The records that module requests advanced for '
+        + sortedKeys(advancedModules).slice(0, 5).join(', ')
+        + ' '
         + 'differ from the records of this full request for the same sources '
         + '($check). This is a defect in Genes; the full request replaced '
         + 'them, and its output does not depend on them.',
@@ -4429,11 +4437,11 @@ class ModuleRequest {
       final before = snapshot.modules.get(module) ?? '';
       final now = moduleText(module);
       if (before != now)
-        return 'differs: $module: ${firstDifference(before, now)}';
+        return 'differs: $module: ' + firstDifference(before, now);
     }
     final indexes = indexesText();
     if (snapshot.indexes != indexes)
-      return 'differs: indexes: ${firstDifference(snapshot.indexes, indexes)}';
+      return 'differs: indexes: ' + firstDifference(snapshot.indexes, indexes);
     return 'equal';
   }
 
@@ -4506,7 +4514,7 @@ class ModuleRequest {
       || shape == null
       || entry == null) {
       drop();
-      recordsResult = 'dropped: ${why ?? 'unknown'}';
+      recordsResult = 'dropped: ' + (why ?? 'unknown');
       return;
     }
     final oldRecord = records.get(module);
@@ -5127,7 +5135,7 @@ class ModuleRequest {
       return steps;
     for (visit in entry.visits)
       for (step in visit.steps)
-        steps.set('${step.module}|${step.key}', true);
+        steps.set('' + step.module + '|' + step.key, true);
     return steps;
   }
 
@@ -5181,7 +5189,7 @@ class ModuleRequest {
           for (access in accesses)
             if (access.module != module
               && accessReaches(access.path, cls.reach))
-              hits.set('${cls.name} *', true);
+              hits.set('' + cls.name + ' *', true);
     return hits;
   }
 
@@ -5215,7 +5223,7 @@ class ModuleRequest {
           while (parent != null) {
             final base = parent.t.get();
             if (base.module != module)
-              ownParents.set('${TypeUtil.baseTypeFullName(base)} *', true);
+              ownParents.set('' + TypeUtil.baseTypeFullName(base) + ' *', true);
             parent = base.superClass;
           }
           final metas = [cls.meta];
@@ -5445,7 +5453,7 @@ class ModuleRequest {
           printerCount++;
         for (visit in stored.visits)
           for (step in visit.steps) {
-            final text = '${step.module}|${step.key}';
+            final text = '' + step.module + '|' + step.key;
             final list = reachers.get(text);
             if (list == null)
               reachers.set(text, [name]);
@@ -5624,8 +5632,8 @@ class ModuleRequest {
     final parts = line.substr(marker.length).split(' ');
     if (parts.length < 2)
       return true;
-    return externalUses.exists('${parts[0]} ${parts[1]}')
-      || externalUses.exists('${parts[0]} *');
+    return externalUses.exists('' + parts[0] + ' ' + parts[1])
+      || externalUses.exists('' + parts[0] + ' *');
   }
 
   /**
@@ -5803,8 +5811,9 @@ class ModuleRequest {
         || (stored != live
           && (acceptedSameBytes == null || acceptedSameBytes != live)))
         return stop('other-modules-changed',
-          '$name is not the module of ' +
-          'the stored records (${stored == null ? 'it was not in that program' : 'Haxe typed it since'})');
+          '$name is not the module of the stored records (' +
+          (stored == null ? 'it was not in that program' : 'Haxe typed it since') +
+          ')');
     }
     // An after-typing macro can change the declarations of a module that
     // Haxe did not type again: their metadata, or their extern flag
@@ -5858,12 +5867,12 @@ class ModuleRequest {
     final storedShape = visibleShape(record.shape, accessors.length > 0);
     final currentShape = visibleShape(shape, accessors.length > 0);
     final accessNote = accessors.length == 0 ? '' : ' (private fields count: '
-      + '${accessors[0].name} ${accessors[0].reason}, so a new private field '
-      + 'can change how other modules type)';
+      + accessors[0].name + ' ' + accessors[0].reason +
+        ', so a new private field can change how other modules type)';
     if (currentShape != storedShape)
       return stop('public-shape-changed',
-        'the public shape of $module ' +
-        'changed: ${firstDifference(storedShape, currentShape)}$accessNote');
+        'the public shape of $module changed: ' + firstDifference(storedShape,
+          currentShape) + '$accessNote');
     final dropped = droppedHolders(module);
     if (dropped.length > 0)
       return stop('module-may-leave',
@@ -5889,8 +5898,8 @@ class ModuleRequest {
     final applies = structuralRuleApplies(module);
     if (!sameSignature && !applies)
       return stop('signature-changed',
-        'a declaration or field of $module ' +
-        'changed: ${firstDifference(signatureOf(record.shape), signatureOf(shape))}');
+        'a declaration or field of $module changed: ' +
+        firstDifference(signatureOf(record.shape), signatureOf(shape)));
     if (shape.indexOf('@:ifFeature') >= 0)
       return stop('if-feature',
         '$module has an @:ifFeature field, which ' +
@@ -6179,8 +6188,8 @@ class ModuleRequest {
     } else {
       if (!sameStrings(kept, record.kept))
         return refuse('kept-changed',
-          'the kept declarations or fields of ' +
-          '$module differ: ${firstDifference(record.kept.join('\n'), kept.join('\n'))}');
+          'the kept declarations or fields of $module differ: ' +
+          firstDifference(record.kept.join('\n'), kept.join('\n')));
       if (members != entry.members)
         return refuse('member-list-changed',
           'the final member list of $module differs');
@@ -6189,8 +6198,9 @@ class ModuleRequest {
       return refuse('root-flags-changed', 'the root flags of $module differ');
     if (!structural && !sameStrings(references.foreign, record.foreignRefs))
       return refuse('foreign-references-changed',
-        'what $module uses from ' +
-        'other modules changed: ${firstDifference(record.foreignRefs.join('\n'), references.foreign.join('\n'))}');
+        'what $module uses from other modules changed: ' +
+        firstDifference(record.foreignRefs.join('\n'),
+          references.foreign.join('\n')));
     // The source maps of other modules name positions in this module: an
     // import line maps to the imported declaration or module function. An
     // edit that moves one of them changes those maps in a full build.
@@ -6281,7 +6291,7 @@ class ModuleRequest {
   static function opaqueBuildMacro(types: Array<Type>): Null<String> {
     for (item in buildMacroCalls(types))
       if (!transparentFile(macroFile(item.call)))
-        return '@${item.meta}(${item.call})';
+        return '@' + item.meta + '(' + item.call + ')';
     return null;
   }
 
@@ -6374,17 +6384,22 @@ class ModuleRequest {
       final parts = line.split(' ');
       if (parts.length != 3 || !StringTools.startsWith(parts[2], 'i:'))
         continue;
-      final callers = storedExtensionCalls.get('${parts[1]} ${parts[2].substr(2)}');
+      final callers = storedExtensionCalls.get(''
+        + parts[1]
+        + ' '
+        + parts[2].substr(2));
       if (callers == null)
         continue;
       final others = callers.filter(name -> name != module);
       if (others.length > 0)
-        return {
-          code: 'shadowed-extension',
-          reason: 'the new field ${parts[2].substr(2)} of ${parts[1]} has the name ' +
-          'of a static function that ${others[0]} calls on it, which a ' +
-          '`using` line can make; Haxe takes the field first'
-        };
+        return {code: 'shadowed-extension',
+          reason: 'the new field ' + parts[2].substr(2)
+            + ' of '
+            + parts[1]
+            + ' has the name of a static function that '
+            + others[0]
+            + ' calls on it, which a '
+            + '`using` line can make; Haxe takes the field first'};
     }
     return null;
     }
@@ -6527,9 +6542,11 @@ class ModuleRequest {
    */
   static function readableModule(name: String): String {
     final holder = requestHolders.get(name);
-    return
-      holder == null ? name : 'the holder of the import of ${holder.label} that '
-      + '${holder.definer} made ($name)';
+    return holder == null ? name : 'the holder of the import of '
+      + holder.label
+      + ' that '
+      + holder.definer
+      + ' made ($name)';
   }
 
   /**
@@ -6553,7 +6570,7 @@ class ModuleRequest {
       case [request]: 'the namespace of "$request"';
       case [request, 'default']: 'the default export of "$request"';
       case [request, name]: '$name from "$request"';
-      default: 'the import of ${cls.name}';
+      default: 'the import of ' + cls.name;
     }
     return {definer: definer, label: label};
   }
@@ -6644,7 +6661,7 @@ class ModuleRequest {
     final oldSteps = new Map<String, Bool>();
     for (visit in entry.visits)
       for (step in visit.steps)
-        oldSteps.set('${step.module}|${step.key}', true);
+        oldSteps.set('' + step.module + '|' + step.key, true);
     final newSteps = new Map<String, Bool>();
     for (step in steps)
       newSteps.set(step, true);
@@ -6854,7 +6871,7 @@ class ModuleRequest {
         if (keptLine(line.substr('keep '.length)))
           continue;
         return stop('dce-use-added',
-          '$module now keeps ${line.substr('keep '.length)}, which the ' +
+          '$module now keeps ' + line.substr('keep '.length) + ', which the ' +
           'full request removed');
       }
       if (StringTools.startsWith(line, 'feature ')) {
@@ -6871,7 +6888,7 @@ class ModuleRequest {
           'request did not have');
       }
       return stop('dce-use-added',
-        '$module now uses ${line}, which no other kept module uses');
+        '$module now uses ' + line + ', which no other kept module uses');
     }
     for (line in oldUses) {
       if (newSet.exists(line) || othersHave(line))
@@ -6901,8 +6918,10 @@ class ModuleRequest {
           'other code reads');
       }
       return stop('dce-use-removed',
-        '$module no longer uses ${line.substr(line.indexOf(' ') + 1)}, ' +
-        'and no other kept module is known to use it');
+        '$module no longer uses '
+        + line.substr(line.indexOf(' ') + 1)
+        + ', '
+        + 'and no other kept module is known to use it');
     }
     // The features named after the module's own fields: a full build checks
     // `pack.Type.field` for each of them.
@@ -6931,7 +6950,7 @@ class ModuleRequest {
         continue;
       final path = paths.get(parts[1]);
       final field = parts[2] == 'new' ? 'new' : parts[2].substr(2);
-      final name = '${path == null ? parts[1] : path}.$field';
+      final name = '' + (path == null ? parts[1] : path) + '.$field';
       if (!inert(name))
         return stop('feature-changed',
           'the feature $name of a new or removed field of $module is read ' +
@@ -7076,7 +7095,8 @@ class ModuleRequest {
     for (line in stored) {
       final answer = GenerationCache.parseAnswer(line);
       if (!moved(answer, line, storedMoved))
-        storedAnswers.set('${answer.kind}\x01${answer.name}', answer.answer);
+        storedAnswers.set('' + answer.kind + '\x01' + answer.name,
+          answer.answer);
     }
     for (kind in ['anonTs', 'anonSource']) {
       final before = storedMoved.get(kind);
@@ -7117,7 +7137,7 @@ class ModuleRequest {
       if (answer.kind == genes.ts.SignatureCache.BODY_PARAMS
         || answer.kind == genes.ts.SignatureCache.BODY_TYPE)
         continue;
-      final before = storedAnswers.get('${answer.kind}\x01${answer.name}');
+      final before = storedAnswers.get('' + answer.kind + '\x01' + answer.name);
       switch answer.kind {
         case 'cycle'
           if (before == null && noCycle != null && answer.answer == '0'):
@@ -7202,7 +7222,7 @@ class ModuleRequest {
         if (!isFactKind(answer.kind))
           continue;
         final known = stored == null ? (stored = storedFactAnswers()) : stored;
-        final before = known.get('${answer.kind}\x01${answer.name}');
+        final before = known.get('' + answer.kind + '\x01' + answer.name);
         if (before != answer.answer)
           wrong.push(GenerationCache.answerText(line)
             + ' (read by the plan of '
@@ -7236,7 +7256,7 @@ class ModuleRequest {
       final answer = GenerationCache.parseAnswer(line);
       if (!isFactKind(answer.kind))
         return;
-      final key = '${answer.kind}\x01${answer.name}';
+      final key = '' + answer.kind + '\x01' + answer.name;
       final before = known.get(key);
       known.set(key, before == null || before == answer.answer ? answer.answer : CONFLICTING_ANSWERS);
     }
@@ -7265,8 +7285,9 @@ class ModuleRequest {
       wrong: Array<String>): String {
     final named = wrong.slice(0, MAX_NAMED_ANSWERS);
     final rest = wrong.length - named.length;
-    return
-      (wrong.length == 1 ? 'an answer that $module asked may differ' : '${wrong.length} answers that $module asked may differ')
+    return (wrong.length == 1 ? 'an answer that $module asked may differ' : ''
+      + wrong.length
+      + ' answers that $module asked may differ')
       + ' in a full build: '
       + named.join('; ')
       + (rest > 0 ? '; and $rest more' : '');
@@ -7379,7 +7400,7 @@ class ModuleRequest {
    */
   public static function recordsText(): String {
     final buffer = new StringBuf();
-    buffer.add('records ${storedKey == null ? 'none' : 'stored'}\n');
+    buffer.add('records ' + (storedKey == null ? 'none' : 'stored') + '\n');
     buffer.add('main $storedMain\n');
     // Fixed order: the init macros of the full request (genes-f8vc.14.8),
     // then its roots beside `--main` (genes-f8vc.14.12).
@@ -7389,7 +7410,9 @@ class ModuleRequest {
     buffer.add(GenerationCache.cacheText());
     for (file in sortedKeys([for (name in storedFiles.keys()) name => true])) {
       final content = storedFiles.get(file);
-      buffer.add('file $file ${content == null ? '-' : content.digest}\n');
+      buffer.add('file $file '
+        + (content == null ? '-' : content.digest)
+        + '\n');
     }
     final names = new Map<String, Bool>();
     for (name in records.keys())
@@ -7403,7 +7426,7 @@ class ModuleRequest {
     for (name in GenerationCache.storedModules())
       names.set(name, true);
     for (name in sortedKeys(names))
-      buffer.add('module $name\n${moduleText(name)}');
+      buffer.add('module $name\n' + moduleText(name));
     buffer.add(indexesText());
     return buffer.toString();
   }
@@ -7429,13 +7452,17 @@ class ModuleRequest {
     ];
     final agree = epochs != null
       && copies.foreach(copy -> copy == null || copy == epochs);
-    buffer.add('  epochs ${agree ? 'agree' : 'differ'} ${epochs == null ? '-' : GenerationCache.stampFree(epochs)}\n');
+    buffer.add('  epochs '
+      + (agree ? 'agree' : 'differ')
+      + ' '
+      + (epochs == null ? '-' : GenerationCache.stampFree(epochs))
+      + '\n');
     if (record != null) {
       for (line in record.kept)
         buffer.add('  kept $line\n');
       for (line in record.foreignRefs)
         buffer.add('  foreign $line\n');
-      buffer.add('  skeleton ${record.skeleton}\n');
+      buffer.add('  skeleton ' + record.skeleton + '\n');
       final shape = record.shape;
       if (shape == null)
         buffer.add('  shape -\n');
@@ -7457,23 +7484,33 @@ class ModuleRequest {
       for (path in classes.accesses)
         buffer.add('  access $path\n');
       for (cls in classes.classes)
-        buffer.add('  class ${cls.name} ${cls.reach == null ? '*' : cls.reach.join(' ')}\n');
+        buffer.add('  class '
+          + cls.name
+          + ' '
+          + (cls.reach == null ? '*' : cls.reach.join(' '))
+          + '\n');
     }
     if (profile != null) {
       final uses = profile.uses;
-      buffer.add('  uses ${uses == null ? '-' : ''}\n');
+      buffer.add('  uses ' + (uses == null ? '-' : '') + '\n');
       if (uses != null)
         for (line in sortedCopy(uses))
           buffer.add('    $line\n');
-      buffer.add('  dependencies ${sortedCopy(profile.dependencies).join(' ')}\n');
+      buffer.add('  dependencies '
+        + sortedCopy(profile.dependencies).join(' ')
+        + '\n');
       for (line in sortedCopy(profile.listeners))
         buffer.add('  listener $line\n');
-      buffer.add('  opaque-macro ${profile.opaqueMacro ? 1 : 0}\n');
-      buffer.add('  extern-bases ${sortedCopy(profile.externBases).join(' ')}\n');
+      buffer.add('  opaque-macro ' + (profile.opaqueMacro ? 1 : 0) + '\n');
+      buffer.add('  extern-bases '
+        + sortedCopy(profile.externBases).join(' ')
+        + '\n');
       for (line in sortedCopy(profile.extensionCalls))
         buffer.add('  extension-call $line\n');
-      buffer.add('  private-reach ${profile.privateReach ?? '-'}\n');
-      buffer.add('  private-structure ${profile.privateStructure ? 1 : 0}\n');
+      buffer.add('  private-reach ' + (profile.privateReach ?? '-') + '\n');
+      buffer.add('  private-structure '
+        + (profile.privateStructure ? 1 : 0)
+        + '\n');
     }
     final targetFacts = storedTargetFacts.get(module);
     if (targetFacts != null)
@@ -7496,31 +7533,55 @@ class ModuleRequest {
     for (line in sortedKeys(externalUses))
       buffer.add('external-use $line\n');
     for (name in sortedKeys([for (key in storedUses.keys()) key => true]))
-      buffer.add('index uses $name ${(storedUses.get(name) ?? []).join(' ')}\n');
+      buffer.add('index uses $name '
+        + (storedUses.get(name) ?? []).join(' ')
+        + '\n');
     for (name in sortedKeys([for (key in storedDependencies.keys()) key => true]))
-      buffer.add('index dependencies $name ${sortedCopy(storedDependencies.get(name) ?? []).join(' ')}\n');
+      buffer.add('index dependencies $name '
+        + sortedCopy(storedDependencies.get(name) ?? []).join(' ')
+        + '\n');
     for (name in sortedKeys([for (key in storedListeners.keys()) key => true]))
-      buffer.add('index listeners $name ${sortedCopy(storedListeners.get(name) ?? []).join(' | ')}\n');
-    buffer.add('index opaque-macros ${sortedKeys(storedOpaqueMacros).join(' ')}\n');
-    buffer.add('index extern-bases ${sortedKeys(storedExternBases).join(' ')}\n');
+      buffer.add('index listeners $name '
+        + sortedCopy(storedListeners.get(name) ?? []).join(' | ')
+        + '\n');
+    buffer.add('index opaque-macros '
+      + sortedKeys(storedOpaqueMacros).join(' ')
+      + '\n');
+    buffer.add('index extern-bases '
+      + sortedKeys(storedExternBases).join(' ')
+      + '\n');
     for (name in sortedKeys([for (key in storedExtensionCalls.keys()) key => true]))
-      buffer.add('index extension-calls $name ${sortedCopy(storedExtensionCalls.get(name) ?? []).join(' ')}\n');
+      buffer.add('index extension-calls $name '
+        + sortedCopy(storedExtensionCalls.get(name) ?? []).join(' ')
+        + '\n');
     for (name in sortedKeys([for (key in storedPrivateAccess.keys()) key => true]))
-      buffer.add('index private-access $name ${storedPrivateAccess.get(name)}\n');
-    buffer.add('index private-structures ${sortedKeys(storedPrivateStructures).join(' ')}\n');
+      buffer.add('index private-access $name '
+        + storedPrivateAccess.get(name)
+        + '\n');
+    buffer.add('index private-structures '
+      + sortedKeys(storedPrivateStructures).join(' ')
+      + '\n');
     for (name in sortedKeys([for (key in storedUseCounts.keys()) key => true]))
-      buffer.add('index use-count $name ${storedUseCounts.get(name)}\n');
+      buffer.add('index use-count $name ' + storedUseCounts.get(name) + '\n');
     for (name in sortedKeys([for (key in storedFeatureAnswers.keys()) key => true]))
-      buffer.add('index feature $name ${storedFeatureAnswers.get(name)}\n');
+      buffer.add('index feature $name '
+        + storedFeatureAnswers.get(name)
+        + '\n');
     for (name in sortedKeys([for (key in storedReachers.keys()) key => true]))
-      buffer.add('index reachers $name ${sortedCopy(storedReachers.get(name) ?? []).join(' ')}\n');
-    buffer.add('index haxe-printer ${storedHaxePrinter ? 1 : 0}\n');
+      buffer.add('index reachers $name '
+        + sortedCopy(storedReachers.get(name) ?? []).join(' ')
+        + '\n');
+    buffer.add('index haxe-printer ' + (storedHaxePrinter ? 1 : 0) + '\n');
     final holders = [for (name in storedHolders.keys()) name];
     holders.sort(compareStrings);
     for (name in holders) {
       final holder = storedHolders.get(name);
       if (holder != null)
-        buffer.add('index holder $name ${holder.definer} ${holder.label}\n');
+        buffer.add('index holder $name '
+          + holder.definer
+          + ' '
+          + holder.label
+          + '\n');
     }
     return buffer.toString();
   }
@@ -7536,8 +7597,9 @@ class ModuleRequest {
     try {
       File.saveContent(file, text);
     } catch (error:haxe.Exception) {
-      Context.warning('[GENES-INCREMENTAL-REPORT-003] Genes cannot write the '
-        + 'module request report $file (${error.message}). The build '
+      Context.warning('[GENES-INCREMENTAL-REPORT-003] Genes cannot write the module request report $file ('
+        + error.message
+        + '). The build '
         + 'continues without it.',
         Context.currentPos());
     }
@@ -7587,17 +7649,17 @@ class ModuleRequest {
             lines.push('class $name init');
           for (field in cls.statics.get())
             if (!removable(field, false))
-              lines.push('class $name s:${nativeName(field.meta, field.name)}');
+              lines.push('class $name s:' + nativeName(field.meta, field.name));
           for (field in cls.fields.get())
             if (!removable(field,
               cls.overrides.exists(item -> item.get().name == field.name)))
-              lines.push('class $name i:${nativeName(field.meta, field.name)}');
+              lines.push('class $name i:' + nativeName(field.meta, field.name));
         case TEnum(reference, _):
-          lines.push('enum ${TypeUtil.baseTypeFullName(reference.get())}');
+          lines.push('enum ' + TypeUtil.baseTypeFullName(reference.get()));
         case TType(reference, _):
-          lines.push('typedef ${TypeUtil.baseTypeFullName(reference.get())}');
+          lines.push('typedef ' + TypeUtil.baseTypeFullName(reference.get()));
         case TAbstract(reference, _):
-          lines.push('abstract ${TypeUtil.baseTypeFullName(reference.get())}');
+          lines.push('abstract ' + TypeUtil.baseTypeFullName(reference.get()));
         default:
       }
     lines.sort(compareStrings);
@@ -7623,15 +7685,15 @@ class ModuleRequest {
           if (cls.init != null)
             lines.push('class $name init');
           for (field in cls.statics.get())
-            lines.push('class $name s:${field.name}');
+            lines.push('class $name s:' + field.name);
           for (field in cls.fields.get())
-            lines.push('class $name i:${field.name}');
+            lines.push('class $name i:' + field.name);
         case TEnum(reference, _):
-          lines.push('enum ${TypeUtil.baseTypeFullName(reference.get())}');
+          lines.push('enum ' + TypeUtil.baseTypeFullName(reference.get()));
         case TType(reference, _):
-          lines.push('typedef ${TypeUtil.baseTypeFullName(reference.get())}');
+          lines.push('typedef ' + TypeUtil.baseTypeFullName(reference.get()));
         case TAbstract(reference, _):
-          lines.push('abstract ${TypeUtil.baseTypeFullName(reference.get())}');
+          lines.push('abstract ' + TypeUtil.baseTypeFullName(reference.get()));
         default:
       }
     lines.sort(compareStrings);
@@ -7676,21 +7738,22 @@ class ModuleRequest {
     function useField(owner: Ref<ClassType>, isStatic: Bool,
         field: String): Void {
       final found = classOf(owner);
-      use(found.module, 'field ${found.name} ${isStatic ? 's' : 'i'}:$field');
-      use(found.module, 'type ${found.name}');
+      use(found.module,
+        'field ' + found.name + ' ' + (isStatic ? 's' : 'i') + ':$field');
+      use(found.module, 'type ' + found.name);
     }
     function useType(declaration: ModuleType): Void {
       final base = DependencyPlan.moduleTypeBase(declaration);
-      use(base.module, 'type ${TypeUtil.baseTypeFullName(base)}');
+      use(base.module, 'type ' + TypeUtil.baseTypeFullName(base));
     }
     function useValueType(value: Type): Void {
       switch Context.follow(value) {
         case TInst(owner, _):
           final found = classOf(owner);
-          use(found.module, 'type ${found.name}');
+          use(found.module, 'type ' + found.name);
         case TEnum(owner, _):
           final enm = owner.get();
-          use(enm.module, 'type ${TypeUtil.baseTypeFullName(enm)}');
+          use(enm.module, 'type ' + TypeUtil.baseTypeFullName(enm));
         default:
       }
     }
@@ -7716,15 +7779,15 @@ class ModuleRequest {
                   case FInstance(owner, _, field):
                     useField(owner, false, field.get().name);
                   case FClosure(owner, field):
-                    if (owner == null) foreign.set('anon ${field.get().name}',
+                    if (owner == null) foreign.set('anon ' + field.get().name,
                       true); else useField(owner.c, false, field.get().name);
                   case FAnon(field):
-                    foreign.set('anon ${field.get().name}', true);
+                    foreign.set('anon ' + field.get().name, true);
                   case FDynamic(field):
                     foreign.set('anon $field', true);
                   case FEnum(owner, _):
                     final enm = owner.get();
-                    use(enm.module, 'type ${TypeUtil.baseTypeFullName(enm)}');
+                    use(enm.module, 'type ' + TypeUtil.baseTypeFullName(enm));
                 }
               case TNew(owner, _, _):
                 useField(owner, false, 'new');
@@ -7777,9 +7840,9 @@ class ModuleRequest {
             }
           }
           for (field in cls.statics.get())
-            walkField('s:${field.name}', field);
+            walkField('s:' + field.name, field);
           for (field in cls.fields.get())
-            walkField('i:${field.name}', field);
+            walkField('i:' + field.name, field);
           final constructor = cls.constructor;
           if (constructor != null)
             walkField('new', constructor.get());
@@ -7916,12 +7979,17 @@ class ModuleRequest {
           final cls = reference.get();
           if (cls.kind.match(KTypeParameter(_)))
             continue;
-          buffer.add('class ${TypeUtil.baseTypeFullName(cls)} ${paramsText(cls.params)}');
+          buffer.add('class '
+            + TypeUtil.baseTypeFullName(cls)
+            + ' '
+            + paramsText(cls.params));
           final parent = cls.superClass;
           if (parent != null)
-            buffer.add(' extends ${TypeTools.toString(TInst(parent.t, parent.params))}');
+            buffer.add(' extends '
+              + TypeTools.toString(TInst(parent.t, parent.params)));
           for (item in cls.interfaces)
-            buffer.add(' implements ${TypeTools.toString(TInst(item.t, item.params))}');
+            buffer.add(' implements '
+              + TypeTools.toString(TInst(item.t, item.params)));
           buffer.add(cls.isExtern ? ' extern' : '');
           buffer.add(cls.isInterface ? ' interface' : '');
           buffer.add(cls.isFinal ? ' final' : '');
@@ -7944,35 +8012,39 @@ class ModuleRequest {
             addShapeField(buffer, owner, 'new', 'i:new', constructor.get(),
               visible);
           for (field in cls.fields.get())
-            addShapeField(buffer, owner, 'field', 'i:${field.name}', field,
+            addShapeField(buffer, owner, 'field', 'i:' + field.name, field,
               visible);
           for (field in cls.statics.get())
-            addShapeField(buffer, owner, 'static', 's:${field.name}', field,
+            addShapeField(buffer, owner, 'static', 's:' + field.name, field,
               visible);
         case TEnum(reference, _):
           final enm = reference.get();
-          buffer.add('enum ${TypeUtil.baseTypeFullName(enm)} ${paramsText(enm.params)}');
+          buffer.add('enum '
+            + TypeUtil.baseTypeFullName(enm)
+            + ' '
+            + paramsText(enm.params));
           buffer.add(shapeMetaText(enm.meta));
           for (name in enm.names) {
             final construct = enm.constructs.get(name);
             if (construct != null)
-              buffer.add('\n  constructor $name ${TypeTools.toString(construct.type)}'
+              buffer.add('\n  constructor $name '
+                + TypeTools.toString(construct.type)
                 + shapeMetaText(construct.meta));
           }
         case TType(reference, _):
           final def = reference.get();
-          buffer.add('typedef ${TypeUtil.baseTypeFullName(def)} ${paramsText(def.params)} '
-            + TypeTools.toString(def.type)
+          buffer.add('typedef ' + TypeUtil.baseTypeFullName(def) + ' '
+            + paramsText(def.params) + ' ' + TypeTools.toString(def.type)
             + shapeMetaText(def.meta));
         case TAbstract(reference, _):
           final abs = reference.get();
-          buffer.add('abstract ${TypeUtil.baseTypeFullName(abs)} ${paramsText(abs.params)} '
-            + TypeTools.toString(abs.type)
+          buffer.add('abstract ' + TypeUtil.baseTypeFullName(abs) + ' '
+            + paramsText(abs.params) + ' ' + TypeTools.toString(abs.type)
             + shapeMetaText(abs.meta));
           for (item in abs.from)
-            buffer.add(' from ${TypeTools.toString(item.t)}');
+            buffer.add(' from ' + TypeTools.toString(item.t));
           for (item in abs.to)
-            buffer.add(' to ${TypeTools.toString(item.t)}');
+            buffer.add(' to ' + TypeTools.toString(item.t));
         default:
       }
       buffer.add('\n');
@@ -8024,28 +8096,35 @@ class ModuleRequest {
       || copied
       || visible
       || field.meta.has(':allow');
-    final start = shown ? '\n  $label ${field.name}' : '\n  $PRIVATE_MARK$owner $key';
-    buffer.add('$start ${Std.string(field.kind)} '
+    final start = shown ? '\n  $label '
+      + field.name : '\n  $PRIVATE_MARK$owner $key';
+    buffer.add('$start '
+      + Std.string(field.kind)
+      + ' '
       + TypeTools.toString(field.type));
     buffer.add(field.isPublic ? ' public' : '');
     buffer.add(field.isFinal ? ' final' : '');
     buffer.add(field.isExtern ? ' extern' : '');
-    buffer.add(field.params.length > 0 ? ' params=${paramsText(field.params)}' : '');
+    buffer.add(field.params.length > 0 ? ' params='
+      + paramsText(field.params) : '');
     buffer.add(field.meta.has(':generic') ? GENERIC_MARK : '');
     buffer.add(shapeMetaText(field.meta));
     if (field.kind.match(FMethod(MethMacro)))
       buffer.add(MACRO_MARK);
     for (signature in field.overloads.get())
-      buffer.add(' overload ${TypeTools.toString(signature.type)}'
+      buffer.add(' overload '
+        + TypeTools.toString(signature.type)
         + shapeMetaText(signature.meta));
     // The copied body and its position go on a line of their own
     // (`BODY_MARK`), so that `signatureOf` can leave them out.
     if (copied) {
       genes.incremental.RequestMeasure.bodyRead(field);
       final body = field.expr();
-      buffer.add('\n$BODY_MARK${field.name} at ${placeText(field.pos)}');
+      buffer.add('\n$BODY_MARK' + field.name + ' at ' + placeText(field.pos));
       if (body != null)
-        buffer.add(' ${placeText(body.pos)} '
+        buffer.add(' '
+          + placeText(body.pos)
+          + ' '
           + StringTools.replace(TypedExprTools.toString(body, true), '\n',
             '\\n'));
     }
@@ -8151,7 +8230,7 @@ class ModuleRequest {
     final lines = [];
     function add(label: String, pos: haxe.macro.Expr.Position): Void {
       final start = haxe.macro.PositionTools.toLocation(pos).range.start;
-      lines.push('$label ${start.line}:${start.character}');
+      lines.push('$label ' + start.line + ':' + start.character);
     }
     for (type in types) {
       final base = TypeUtil.typeToBaseType(type);
@@ -8168,7 +8247,8 @@ class ModuleRequest {
           // are, each by its own position.
           final cls = reference.get();
           for (field in cls.statics.get())
-            add('${TypeUtil.baseTypeFullName(cls)}.${field.name}', field.pos);
+            add('' + TypeUtil.baseTypeFullName(cls) + '.' + field.name,
+              field.pos);
         default:
           add(TypeUtil.baseTypeFullName(base), base.pos);
       }
@@ -8187,7 +8267,7 @@ class ModuleRequest {
           addFields(label, force(), depth + 1);
         case TAnonymous(_.get() => anonymous):
           for (field in anonymous.fields) {
-            final path = '$label.${field.name}';
+            final path = '$label.' + field.name;
             if (ownFiles.exists(Context.getPosInfos(field.pos).file))
               add('field $path', field.pos);
             addFields(path, field.type, depth + 1);
@@ -8257,7 +8337,7 @@ class ModuleRequest {
           for (field in anonymous.fields) {
             final info = Context.getPosInfos(field.pos);
             if (!ownFiles.exists(info.file))
-              found.set('${info.file}:${info.min}:${info.max}', true);
+              found.set('' + info.file + ':' + info.min + ':' + info.max, true);
             walk(field.type, depth + 1);
           }
         case TInst(_, params) | TEnum(_, params) | TAbstract(_, params) |
@@ -8298,11 +8378,15 @@ class ModuleRequest {
   static function placeText(pos: haxe.macro.Expr.Position): String {
     if (Context.defined('debug') || Context.defined('js_source_map')) {
       final place = Context.getPosInfos(pos);
-      return '${place.file}:${place.min}-${place.max}';
+      return '' + place.file + ':' + place.min + '-' + place.max;
     }
     final location = haxe.macro.PositionTools.toLocation(pos);
-    return
-      '${location.file}:${location.range.start.line}-${location.range.end.line}';
+    return ''
+      + location.file
+      + ':'
+      + location.range.start.line
+      + '-'
+      + location.range.end.line;
   }
 
   /**
@@ -8318,9 +8402,12 @@ class ModuleRequest {
         continue;
       final params = entry.params;
       entries.set(params == null
-        || params.length == 0 ? '@${entry.name}' : '@${entry.name}(' +
+        || params.length == 0 ? '@' + entry.name : '@'
+          + entry.name
+          + '('
+          +
           [for (param in params) haxe.macro.ExprTools.toString(param)].join(', ') +
-          ')',
+            ')',
         true);
     }
     final texts = [for (text in entries.keys()) text];
@@ -8374,7 +8461,13 @@ class ModuleRequest {
       index++;
     final before = index < left.length ? left[index] : '<end>';
     final after = index < right.length ? right[index] : '<end>';
-    return 'line ${index + 1}: "${clip(before)}" became "${clip(after)}"';
+    return 'line '
+      + (index + 1)
+      + ': "'
+      + clip(before)
+      + '" became "'
+      + clip(after)
+      + '"';
   }
 
   static function clip(line: String): String {

@@ -1153,11 +1153,14 @@ class IncrementalShadow {
       throw new LeftRecordedPath('no incremental generator for a stored step');
     final now = shadow.stampOf(step.module, step.key);
     if (stamp.length == 0 || now != stamp)
-      throw new LeftRecordedPath('the stored step to ${step.key} names a '
+      throw new LeftRecordedPath('the stored step to '
+        + step.key
+        + ' names a '
         + 'declaration whose stamp changed or is missing');
     final type = TypedModuleInventory.declarationByKey(step.module, step.key);
     if (type == null)
-      throw new LeftRecordedPath('the inventory has no declaration ${step.key}');
+      throw new LeftRecordedPath('the inventory has no declaration '
+        + step.key);
     return type;
   }
 
@@ -1373,7 +1376,7 @@ class IncrementalShadow {
       return;
     final all = allModules.copy();
     all.sort(compareStrings);
-    final lines = ['reachable ${names.join(' ')}'];
+    final lines = ['reachable ' + names.join(' ')];
     for (name in all)
       lines.push('$name: ' + membersOf(name).split('\n').join(' | '));
     if (shadow.storedPass) {
@@ -1737,8 +1740,9 @@ class IncrementalShadow {
     }
     if (clean != null && shadow.rerun && shadow.mode == ReuseClean) {
       // The live pass after a pass with stored edges replays nothing.
-      shadow.planFallback = 'the walk with stored edges left the recorded '
-        + 'path (${shadow.walkLeft})';
+      shadow.planFallback = 'the walk with stored edges left the recorded path ('
+        + shadow.walkLeft
+        + ')';
     } else if (clean != null) {
       final plan = new Map<String, Bool>();
       final fallback = planFallbackReason(shadow, names, emitted, clean, now,
@@ -1753,9 +1757,10 @@ class IncrementalShadow {
         && shadow.walksDiffer == null
         && sortedKeys(storedPlan).join(' ') != sortedKeys(shadow.replayable)
           .join(' '))
-        shadow.walksDiffer = 'after the stored walk the checks before '
-          + 'emission accept ${sortedKeys(storedPlan).join(' ')}; after the '
-          + 'live walk ${sortedKeys(shadow.replayable).join(' ')}';
+        shadow.walksDiffer = 'after the stored walk the checks before emission accept '
+          + sortedKeys(storedPlan).join(' ')
+          + '; after the live walk '
+          + sortedKeys(shadow.replayable).join(' ');
     }
     shadow.planCheckSeconds = haxe.Timer.stamp() - started;
     return shadow.mode == ReuseClean ? shadow.replayable.copy() : none;
@@ -1795,7 +1800,9 @@ class IncrementalShadow {
     }
     final global = changedAnswer('', GenerationCache.globalAnswers(), now);
     if (global != null)
-      return 'the answer "${GenerationCache.answerText(global)}" asked '
+      return 'the answer "'
+        + GenerationCache.answerText(global)
+        + '" asked '
         + 'outside any module differs now';
     for (name in names) {
       if (!clean.exists(name) || !emitted.exists(name))
@@ -1807,7 +1814,9 @@ class IncrementalShadow {
         return 'the root flags of $name differ from the record';
       final changed = changedAnswer(name, stored.answers, now);
       if (changed != null)
-        return 'the answer "${GenerationCache.answerText(changed)}" that '
+        return 'the answer "'
+          + GenerationCache.answerText(changed)
+          + '" that '
           + '$name recorded differs now';
       plan.set(name, true);
     }
@@ -1911,8 +1920,9 @@ class IncrementalShadow {
     if (changed != null) {
       GenerationCache.drop();
       CompilerDiagnostic.fail('[GENES-INCREMENTAL-REPLAY-001] The stored '
-        + 'output of $module cannot be replayed: the answer '
-        + '"${GenerationCache.answerText(changed)}" '
+        + 'output of $module cannot be replayed: the answer "'
+        + GenerationCache.answerText(changed)
+        + '" '
         + 'differs at its place in the emission order. Nothing was '
         + 'published, and the generation cache was dropped; the next request '
         + 'generates in full. Please report this Genes defect.',
@@ -2087,10 +2097,11 @@ class IncrementalShadow {
     if (found.length > 0) {
       final first = found[0];
       Context.warning('[GENES-INCREMENTAL-AUDIT-001] The rolling replay audit '
-        + 'printed $module again, and the new print differs from the stored '
-        + 'output that this request replayed (${first.kind}'
-        + (first.path.length > 0 ? ' in ${first.path}' : '')
-        + (first.line > 0 ? ' at line ${first.line}' : '')
+        +
+        'printed $module again, and the new print differs from the stored output that this request replayed ('
+        + first.kind
+        + (first.path.length > 0 ? ' in ' + first.path : '')
+        + (first.line > 0 ? ' at line ' + first.line : '')
         + '). This request published the stored output. Genes dropped the '
         + 'generation cache, so the next request generates in full. Please '
         + 'report this Genes defect with the generation report.',
@@ -2294,7 +2305,7 @@ class IncrementalShadow {
   static function stepText(steps: Array<genes.WalkStep>): String {
     return [
       for (step in steps)
-        '${step.key} ${step.module} ${step.name}'
+        '' + step.key + ' ' + step.module + ' ' + step.name
     ].join('\n');
   }
 
@@ -2382,7 +2393,9 @@ class IncrementalShadow {
       GenerationCache.drop();
     if (active && success && lookups.length > 0) {
       result = 'full';
-      reason = 'the generator looked up ${lookups.length} module(s) by name; '
+      reason = 'the generator looked up '
+        + lookups.length
+        + ' module(s) by name; '
         + 'this request does not write the generation cache';
       // A replay of this request was checked module by module, but a lookup
       // by name means that a witness is missing: the old cache stays, and
@@ -2548,7 +2561,7 @@ class IncrementalShadow {
         .length : 0,
       dirtyReasons: [
         for (why in sortedKeys(dirtyReasons))
-          '$why: ${dirtyReasons.get(why)}'
+          '$why: ' + dirtyReasons.get(why)
       ],
       mismatches: mismatches,
       fallbackLookups: lookups.length,
@@ -2595,8 +2608,9 @@ class IncrementalShadow {
     try {
       File.saveContent(reportFile, Json.stringify(report, null, '  ') + '\n');
     } catch (error:haxe.Exception) {
-      Context.warning('[GENES-INCREMENTAL-REPORT-002] Genes cannot write the '
-        + 'generation report $reportFile (${error.message}). The build '
+      Context.warning('[GENES-INCREMENTAL-REPORT-002] Genes cannot write the generation report $reportFile ('
+        + error.message
+        + '). The build '
         + 'continues without it.',
         Context.currentPos());
     }
@@ -2798,7 +2812,8 @@ class IncrementalShadow {
       return '';
     return [
       for (warning in list)
-        '${warning.file}:${warning.min}-${warning.max} ${warning.message}'
+        '' + warning.file + ':' + warning.min + '-' + warning.max + ' ' +
+        warning.message
     ].join('\n');
   }
 
@@ -2808,7 +2823,7 @@ class IncrementalShadow {
       return '';
     return [
       for (entry in list)
-        '${entry.name} ${entry.file}:${entry.min}-${entry.max}'
+        '' + entry.name + ' ' + entry.file + ':' + entry.min + '-' + entry.max
     ].join('\n');
   }
 
@@ -2819,8 +2834,12 @@ class IncrementalShadow {
    */
   public static function rootFlags(root: Bool, exposed: Bool, exports: Int,
       implementation: Bool): String {
-    return 'root=${root ? 1 : 0} exposed=${exposed ? 1 : 0} exports=$exports '
-      + 'implementation=${implementation ? 1 : 0}';
+    return 'root='
+      + (root ? 1 : 0)
+      + ' exposed='
+      + (exposed ? 1 : 0)
+      + ' exports=$exports implementation='
+      + (implementation ? 1 : 0);
   }
 
   /**
@@ -3046,8 +3065,12 @@ class IncrementalShadow {
    */
   static function listedKey(declaration: BaseType): String {
     final place = Context.getPosInfos(declaration.pos);
-    return
-      '${TypeUtil.baseTypeFullName(declaration)}@${place.min}-${place.max}';
+    return ''
+      + TypeUtil.baseTypeFullName(declaration)
+      + '@'
+      + place.min
+      + '-'
+      + place.max;
   }
 
   /** Returns the declaration of a named type, or `null` for any other type. */

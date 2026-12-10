@@ -542,8 +542,9 @@ class GenerationCache {
         + failures.slice(0, 5).join(', '));
     for (witness in storedGlobalWitnesses)
       if (!sameStampedEpochs(facts.epochs(witness.module), witness.epochs))
-        return Fallback('a module read by name outside any module changed '
-          + 'or has no declaration stamp: ${witness.module}');
+        return
+          Fallback('a module read by name outside any module changed or has no declaration stamp: '
+          + witness.module);
     final parting = partingFolders(storedOutputFolder, facts.outputFolder);
     final clean = new Map<String, Bool>();
     final dirty = new Map<String, String>();
@@ -585,8 +586,9 @@ class GenerationCache {
         dirty.set(module, reason);
     }
     if (changedFingerprints.length > 0)
-      return Fallback('the fingerprint of a module that was not typed again '
-        + 'changed: ${changedFingerprints.join(', ')}');
+      return
+        Fallback('the fingerprint of a module that was not typed again changed: '
+        + changedFingerprints.join(', '));
     return Rules(clean, dirty);
   }
 
@@ -692,7 +694,7 @@ class GenerationCache {
   /** Returns a stored answer line in a form for a report or a diagnostic. */
   public static function answerText(line: String): String {
     final answer = parseAnswer(line);
-    return '${answer.kind} ${answer.name} = ${answer.answer}';
+    return '' + answer.kind + ' ' + answer.name + ' = ' + answer.answer;
   }
 
   /**
@@ -879,46 +881,83 @@ class GenerationCache {
     if (stored == null)
       return '';
     final buffer = new StringBuf();
-    buffer.add('  epochs ${stampFree(stored.epochs)}\n');
-    buffer.add('  fingerprint ${haxe.crypto.Sha1.encode(stored.fingerprint)}\n');
-    buffer.add('  printer ${flag(stored.usedHaxePrinter)}\n');
+    buffer.add('  epochs ' + stampFree(stored.epochs) + '\n');
+    buffer.add('  fingerprint '
+      + haxe.crypto.Sha1.encode(stored.fingerprint)
+      + '\n');
+    buffer.add('  printer ' + flag(stored.usedHaxePrinter) + '\n');
     for (file in stored.files)
-      buffer.add('  file ${file.path} ${haxe.crypto.Sha1.encode(file.text)}\n');
+      buffer.add('  file '
+        + file.path
+        + ' '
+        + haxe.crypto.Sha1.encode(file.text)
+        + '\n');
     for (warning in stored.warnings)
-      buffer.add('  warning ${warning.file}:${warning.min}-${warning.max} ${warning.message}\n');
+      buffer.add('  warning '
+        + warning.file
+        + ':'
+        + warning.min
+        + '-'
+        + warning.max
+        + ' '
+        + warning.message
+        + '\n');
     final proofs = stored.proofs;
-    buffer.add('  proofs ${proofs == null ? '-' : stampFree(proofs)}\n');
-    buffer.add('  members ${stored.members.split('\n').join(' | ')}\n');
-    buffer.add('  root-flags ${stored.rootFlags}\n');
+    buffer.add('  proofs ' + (proofs == null ? '-' : stampFree(proofs)) + '\n');
+    buffer.add('  members ' + stored.members.split('\n').join(' | ') + '\n');
+    buffer.add('  root-flags ' + stored.rootFlags + '\n');
     for (line in answerLinesText(stored.answers))
       buffer.add('  answer $line\n');
     for (feature in stored.additions)
       buffer.add('  addition $feature\n');
     for (item in stored.publicEntries)
-      buffer.add('  public-entry ${item.name} ${item.file}:${item.min}-${item.max}\n');
+      buffer.add('  public-entry '
+        + item.name
+        + ' '
+        + item.file
+        + ':'
+        + item.min
+        + '-'
+        + item.max
+        + '\n');
     for (source in stored.mapSources)
       buffer.add('  map-source $source\n');
     for (visit in stored.visits) {
-      buffer.add('  visit ${visit.members.split('\n').join(' | ')}\n');
+      buffer.add('  visit ' + visit.members.split('\n').join(' | ') + '\n');
       for (index => step in visit.steps)
-        buffer.add('    step ${step.key} ${step.module} ${step.name} '
-          + '${visit.targets == null ? '' : visit.targets[index]}\n');
+        buffer.add('    step '
+          + step.key
+          + ' '
+          + step.module
+          + ' '
+          + step.name
+          + ' '
+          + (visit.targets == null ? '' : visit.targets[index])
+          + '\n');
     }
     final requests = stored.runtimeRequests;
-    buffer.add('  runtime-requests ${requests == null ? '-' : requests.join(' ')}\n');
+    buffer.add('  runtime-requests '
+      + (requests == null ? '-' : requests.join(' '))
+      + '\n');
     final initial = stored.initial;
     if (initial == null) {
       buffer.add('  initial -\n');
     } else {
-      buffer.add('  initial-members ${initial.members.split('\n').join(' | ')}\n');
-      buffer.add('  initial-names ${initial.memberNames.join(' ')}\n');
-      buffer.add('  initial-concrete ${initial.concreteChecks.join(' ')}\n');
-      buffer.add('  initial-flags nonType=${flag(initial.hasNonType)} '
-        + 'emits=${flag(initial.emits)} '
-        + 'pubFn=${flag(initial.hasPublicModuleFunction)}\n');
+      buffer.add('  initial-members '
+        + initial.members.split('\n').join(' | ')
+        + '\n');
+      buffer.add('  initial-names ' + initial.memberNames.join(' ') + '\n');
+      buffer.add('  initial-concrete '
+        + initial.concreteChecks.join(' ')
+        + '\n');
+      buffer.add('  initial-flags nonType=' + flag(initial.hasNonType)
+        + ' emits=' + flag(initial.emits) + ' pubFn='
+        + flag(initial.hasPublicModuleFunction) + '\n');
     }
     final refresh = stored.reactRefreshComponents;
-    buffer.add('  react-refresh ${refresh == null ? '-' : refresh.join(',')}\n');
+    buffer.add('  react-refresh '
+      + (refresh == null ? '-' : refresh.join(','))
+      + '\n');
     return buffer.toString();
   }
 
@@ -935,17 +974,22 @@ class GenerationCache {
     if (storedKey == null)
       return 'cache none\n';
     final buffer = new StringBuf();
-    buffer.add('cache reuse=${flag(storedUnderReuse)}\n');
+    buffer.add('cache reuse=' + flag(storedUnderReuse) + '\n');
     for (line in answerLinesText(storedGlobalAnswers))
       buffer.add('global-answer $line\n');
-    buffer.add('global-witnesses ${[for (witness in storedGlobalWitnesses) witness.module].join(' ')}\n');
+    buffer.add('global-witnesses '
+      + [for (witness in storedGlobalWitnesses) witness.module].join(' ') +
+        '\n');
     final names = [for (name in inventory.keys()) name];
     names.sort(compareStrings);
     for (name in names) {
       final other = inventory.get(name);
       if (other != null)
-        buffer.add('inventory $name ${stampFree(other.epochs)} '
-          + '${haxe.crypto.Sha1.encode(other.fingerprint)}\n');
+        buffer.add('inventory $name '
+          + stampFree(other.epochs)
+          + ' '
+          + haxe.crypto.Sha1.encode(other.fingerprint)
+          + '\n');
     }
     return buffer.toString();
   }
@@ -986,7 +1030,7 @@ class GenerationCache {
       if (answer.kind == genes.ts.SignatureCache.BODY_PARAMS
         || answer.kind == genes.ts.SignatureCache.BODY_TYPE)
         continue;
-      texts.push('${answer.kind} ${answer.name} = ${answer.answer}');
+      texts.push('' + answer.kind + ' ' + answer.name + ' = ' + answer.answer);
     }
     texts.sort(compareStrings);
     return texts;
@@ -1011,7 +1055,9 @@ class GenerationCache {
       facts: CacheRequestFacts): Null<String> {
     for (witness in stored.witnesses)
       if (!sameStampedEpochs(facts.epochs(witness.module), witness.epochs))
-        return 'read ${witness.module} by name, and it changed or has no '
+        return 'read '
+          + witness.module
+          + ' by name, and it changed or has no '
           + 'declaration stamp';
     return null;
   }

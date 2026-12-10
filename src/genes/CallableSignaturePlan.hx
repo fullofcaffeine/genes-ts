@@ -61,11 +61,11 @@ class CallableSignaturePlan {
       final count = counts.exists(base) ? counts.get(base) : 0;
       counts.set(base, count + 1);
       var suffix = count;
-      var emitted = suffix == 0 ? base : '${base}_$suffix';
+      var emitted = suffix == 0 ? base : '' + base + '_$suffix';
       while ((enclosing != null || reserved != null)
         && usedNames.exists(emitted)) {
         suffix++;
-        emitted = '${base}_$suffix';
+        emitted = '' + base + '_$suffix';
       }
       usedNames.set(emitted, true);
       names.set(declaration, emitted);
@@ -272,7 +272,15 @@ class CallableSignaturePlan {
    */
   static function stableIdentity(parameter: ClassType): String {
     final position = Context.getPosInfos(parameter.pos);
-    return
-      '${parameter.module}|${parameter.name}|${position.file}|${position.min}|${position.max}';
+    return ''
+      + parameter.module
+      + '|'
+      + parameter.name
+      + '|'
+      + position.file
+      + '|'
+      + position.min
+      + '|'
+      + position.max;
   }
 }

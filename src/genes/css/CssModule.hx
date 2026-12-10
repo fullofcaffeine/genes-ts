@@ -50,11 +50,19 @@ macro function imported<T>(request: ExprOf<String>,
   final binding = companionBinding(expected, callPos);
   final localModule = Context.getLocalModule();
   if (binding.owner != localModule) {
-    Context.error('GENES-CSS-MODULE-BINDING-010: ${binding.typeName} belongs to `${binding.owner}`, not the current Haxe module `$localModule`.',
+    Context.error('GENES-CSS-MODULE-BINDING-010: '
+      + binding.typeName
+      + ' belongs to `'
+      + binding.owner
+      + '`, not the current Haxe module `$localModule`.',
       callPos);
   }
   if (binding.request != requestValue) {
-    Context.error('GENES-CSS-MODULE-BINDING-010: ${binding.typeName} was generated for `${binding.request}`, not `$requestValue`.',
+    Context.error('GENES-CSS-MODULE-BINDING-010: '
+      + binding.typeName
+      + ' was generated for `'
+      + binding.request
+      + '`, not `$requestValue`.',
       callPos);
   }
   return genes.ts.Imports.defaultImportExpression(request, as);
@@ -106,7 +114,9 @@ function companionBinding(type: Type, pos: Position): CssModuleBinding {
       final type = definition.get();
       final metadata = type.meta.extract(":genes.cssModuleCompanion");
       if (metadata.length != 1) {
-        Context.error('GENES-CSS-MODULE-TYPE-009: `${type.pack.concat([type.name]).join(".")}` is not a generated CSS Module companion.',
+        Context.error('GENES-CSS-MODULE-TYPE-009: `'
+          + type.pack.concat([type.name]).join(".")
+          + '` is not a generated CSS Module companion.',
           pos);
       }
       final entry = metadata[0];

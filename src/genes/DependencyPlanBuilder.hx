@@ -595,7 +595,7 @@ class DependencyPlanBuilder {
     if (includeExpressionLocals)
       for (reference in module.tsBoundaryPlan.referencedTypes())
         collector.collect(reference.type,
-          'type.ts-boundary.${reference.rule}', reference.pos);
+          'type.ts-boundary.' + reference.rule, reference.pos);
 
     if (includeExpressionLocals && hasReactStateBinding)
       for (reference in module.reactStateInitializationPlan.referencedTypes())

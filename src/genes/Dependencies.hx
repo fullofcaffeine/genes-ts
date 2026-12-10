@@ -300,7 +300,11 @@ class Dependencies {
       if (result == null)
         result = dependency.importAttributeType;
       else if (result != dependency.importAttributeType)
-        throw 'Cannot combine import attributes "${result}" and "${dependency.importAttributeType}" in one declaration.';
+        throw 'Cannot combine import attributes "'
+          + result
+          + '" and "'
+          + dependency.importAttributeType
+          + '" in one declaration.';
     }
     return result;
   }

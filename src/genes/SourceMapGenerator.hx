@@ -413,12 +413,13 @@ class SourceMapGenerator {
         final base = plan.candidates[0].path;
         var duplicateNumber = 2;
         do {
-          chosen = '_duplicate_${duplicateNumber}/${base}';
+          chosen = '_duplicate_' + duplicateNumber + '/' + base;
           duplicateNumber++;
         } while (usedPaths.exists(chosen));
         usedPaths.set(chosen, true);
       }
-      identities[plan.sourceIndex] = 'haxe://classpath/${encodeSourcePath(chosen)}';
+      identities[plan.sourceIndex] = 'haxe://classpath/'
+        + encodeSourcePath(chosen);
     }
     return identities;
   }

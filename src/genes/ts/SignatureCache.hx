@@ -1018,7 +1018,7 @@ class SignatureCache {
       }
       final expression = current.body(f, false);
       if (expression != null)
-        captureBodyExpression(owner, '$owner::I:${f.name}', f, null,
+        captureBodyExpression(owner, '$owner::I:' + f.name, f, null,
           expression, false);
     }
     for (f in current.statics()) {
@@ -1030,7 +1030,7 @@ class SignatureCache {
       }
       final expression = current.body(f, true);
       if (expression != null)
-        captureBodyExpression(owner, '$owner::S:${f.name}', f, null,
+        captureBodyExpression(owner, '$owner::S:' + f.name, f, null,
           expression, false);
     }
     // The class initializer (`static function __init__`) is a body too: the
@@ -1632,7 +1632,7 @@ class SignatureCache {
       case AnonFieldTsType(key, text) if (keyFile(key) != writer.file):
         '$ANON_TS $key +$text';
       case AnonFieldSourceType(key, type) if (keyFile(key) != writer.file):
-        '$ANON_SOURCE $key +${haxe.macro.TypeTools.toString(type)}';
+        '$ANON_SOURCE $key +' + haxe.macro.TypeTools.toString(type);
       default:
         null;
     }

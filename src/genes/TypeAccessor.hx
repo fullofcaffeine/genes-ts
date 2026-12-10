@@ -72,7 +72,8 @@ abstract TypeAccessor(TypeAccessorImpl) from TypeAccessorImpl {
   public static function authorityKey(type: TypeAccessor): String {
     return switch type {
       case ImportedDeclaration(key, _, _, _, _):
-        'declaration:${Std.string(key.kind)}:${key.module}:${key.name}';
+        'declaration:' + Std.string(key.kind) + ':' + key.module + ':' +
+        key.name;
       case ImportedAlias(intent, _, memberPath, _, _, _):
         final request = intent.exportBinding.request;
         final attribute = request.importAttributeType == null ? 'none' : request.importAttributeType;
@@ -81,10 +82,17 @@ abstract TypeAccessor(TypeAccessorImpl) from TypeAccessorImpl {
           case NamedExport(name): 'named:$name';
           case NamespaceExport: 'namespace';
         };
-        'alias:${request.external}:${request.path}:$attribute:$selector:' +
-        '${intent.requestedLocal}:${memberPath.join(".")}';
+        'alias:'
+        + request.external
+        + ':'
+        + request.path
+        + ':$attribute:$selector:'
+        + intent.requestedLocal
+        + ':'
+        + memberPath.join(".");
       case ImportedStaticField(key, _, _):
-        'static-field:${key.ownerModule}:${key.ownerName}:${key.fieldName}';
+        'static-field:' + key.ownerModule + ':' + key.ownerName + ':' +
+        key.fieldName;
       case HostGlobal(name): 'host-global:$name';
       case DirectValue(path): 'direct:$path';
       case CoreAbstract(name): 'core-abstract:$name';

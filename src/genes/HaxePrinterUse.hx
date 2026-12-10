@@ -134,9 +134,15 @@ class HaxePrinterUse {
     // The text is built by hand so that the key order is the same in every
     // Haxe version; `Json.stringify` follows the interpreter's field order.
     File.saveContent(file,
-      '{"format":${Json.stringify(REPORT_FORMAT)},"modules":${Lambda.count(watched)},' +
-      '"haxePrinterModules":${names.length},' +
-      '"haxePrinterModuleNames":${Json.stringify(names)}}\n');
+      '{"format":'
+      + Json.stringify(REPORT_FORMAT)
+      + ',"modules":'
+      + Lambda.count(watched)
+      + ',"haxePrinterModules":'
+      + names.length
+      + ',"haxePrinterModuleNames":'
+      + Json.stringify(names)
+      + '}\n');
   }
 }
 #end

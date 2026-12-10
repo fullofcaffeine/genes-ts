@@ -72,7 +72,8 @@ class ModuleValuePlan {
     for (entry in module.moduleFunctionRequestPlan.completeEntries())
       bindings.push({
         name: entry.requestedName,
-        kind: 'direct module function ${entry.owner.name}.${entry.field.name}',
+        kind: 'direct module function ' + entry.owner.name + '.' +
+        entry.field.name,
         pos: entry.requestedPos
       });
 
@@ -89,7 +90,8 @@ class ModuleValuePlan {
             result.push(entry);
             bindings.push({
               name: entry.requestedName,
-              kind: 'direct module value ${entry.owner.name}.${entry.field.name}',
+              kind: 'direct module value ' + entry.owner.name + '.' +
+              entry.field.name,
               pos: entry.requestedPos
             });
           }
@@ -125,8 +127,10 @@ class ModuleValuePlan {
     if (metadata.length != 1 || first.params.length != 1) {
       return
         CompilerDiagnostic.fail('GENES-MODULE-VALUE-ARITY-001: @:genes.moduleValue on '
-        + '${owner.name}.${field.name} must appear once with exactly one '
-        + 'string-literal binding name',
+        + owner.name
+        + '.'
+        + field.name
+        + ' must appear once with exactly one string-literal binding name',
         first.pos);
     }
     final parameter = first.params[0];
@@ -135,76 +139,87 @@ class ModuleValuePlan {
       default:
         return
           CompilerDiagnostic.fail('GENES-MODULE-VALUE-LITERAL-002: @:genes.moduleValue on '
-          + '${owner.name}.${field.name} requires a direct string literal',
+          + owner.name
+          + '.'
+          + field.name
+          + ' requires a direct string literal',
           parameter.pos);
     };
     if (requestedName.length == 0) {
       return
         CompilerDiagnostic.fail('GENES-MODULE-VALUE-EMPTY-003: @:genes.moduleValue on '
-        + '${owner.name}.${field.name} requires a non-empty binding name',
+        + owner.name + '.' + field.name + ' requires a non-empty binding name',
         parameter.pos);
     }
     if (!IdentifierPolicy.isValidModuleBinding(requestedName)) {
-      return
-        CompilerDiagnostic.fail('GENES-MODULE-VALUE-IDENTIFIER-004: "${requestedName}" requested '
-        + 'by ${owner.name}.${field.name} is not a valid non-reserved ASCII '
+      return CompilerDiagnostic.fail('GENES-MODULE-VALUE-IDENTIFIER-004: "'
+        + requestedName + '" requested by ' + owner.name + '.' + field.name
+        + ' is not a valid non-reserved ASCII '
         + 'ES-module binding; use [A-Za-z_$][A-Za-z0-9_$]*',
         parameter.pos);
     }
     if (field.meta.has(DirectModuleBinding.FUNCTION_METADATA)) {
       return
         CompilerDiagnostic.fail('GENES-DIRECT-MODULE-BINDING-CONFLICT-001: '
-        + '${owner.name}.${field.name} cannot be both '
+        + owner.name + '.' + field.name + ' cannot be both '
         + '@:genes.moduleValue and @:genes.moduleFunction',
         first.pos);
     }
     if (!DirectModuleBinding.isModuleFieldsOwner(owner)) {
-      return
-        CompilerDiagnostic.fail('GENES-MODULE-VALUE-OWNER-006: "${requestedName}" requires '
+      return CompilerDiagnostic.fail('GENES-MODULE-VALUE-OWNER-006: "'
+        + requestedName
+        + '" requires '
         + 'a genuine Haxe module-level value; a class static field keeps its '
         + 'class identity',
         owner.pos);
     }
     if (!field.isPublic || !field.isStatic || !field.kind.equals(Property)) {
-      return
-        CompilerDiagnostic.fail('GENES-MODULE-VALUE-SHAPE-007: "${requestedName}" requires '
-        + 'a public static module-level value; ${owner.name}.${field.name} is '
-        + fieldShape(field),
+      return CompilerDiagnostic.fail('GENES-MODULE-VALUE-SHAPE-007: "'
+        + requestedName + '" requires a public static module-level value; '
+        + owner.name + '.' + field.name + ' is ' + fieldShape(field),
         field.pos);
     }
     if (field.expr == null) {
-      return
-        CompilerDiagnostic.fail('GENES-MODULE-VALUE-INITIALIZER-008: ${owner.name}.${field.name} '
-        + 'has no retained initializer to emit as "${requestedName}"',
+      return CompilerDiagnostic.fail('GENES-MODULE-VALUE-INITIALIZER-008: '
+        + owner.name + '.' + field.name
+        + ' has no retained initializer to emit as "' + requestedName + '"',
         field.pos);
     }
     if (!isFinal(owner, field)) {
-      return
-        CompilerDiagnostic.fail('GENES-MODULE-VALUE-MUTABLE-009: ${owner.name}.${field.name} '
+      return CompilerDiagnostic.fail('GENES-MODULE-VALUE-MUTABLE-009: '
+        + owner.name
+        + '.'
+        + field.name
+        + ' '
         + 'is mutable; use a module-level `final` for a direct ESM const',
         field.pos);
     }
     final nativeName = TypeUtil.nativeName(field.meta);
     if (nativeName != null && nativeName != requestedName) {
-      return
-        CompilerDiagnostic.fail('GENES-MODULE-VALUE-NATIVE-NAME-011: ${owner.name}.${field.name} '
-        + 'has @:native("${nativeName}") but @:genes.moduleValue requests '
-        + '"${requestedName}"; use one exact name',
+      return CompilerDiagnostic.fail('GENES-MODULE-VALUE-NATIVE-NAME-011: '
+        + owner.name + '.' + field.name + ' has @:native("' + nativeName
+        + '") but @:genes.moduleValue requests "' + requestedName
+        + '"; use one exact name',
         field.pos);
     }
     if (requestedName != field.name) {
       return
         CompilerDiagnostic.fail('GENES-MODULE-VALUE-PUBLIC-NAME-010: public module value '
-        + '${owner.name}.${field.name} exports as "${field.name}", but '
-        + '@:genes.moduleValue requests "${requestedName}"',
+        + owner.name
+        + '.'
+        + field.name
+        + ' exports as "'
+        + field.name
+        + '", but @:genes.moduleValue requests "'
+        + requestedName
+        + '"',
         parameter.pos);
     }
     for (binding in bindings) {
       if (binding.name == requestedName) {
-        return
-          CompilerDiagnostic.fail('GENES-MODULE-VALUE-COLLISION-012: "${requestedName}" requested '
-          + 'by ${owner.name}.${field.name} collides with an existing '
-          + '${binding.kind}',
+        return CompilerDiagnostic.fail('GENES-MODULE-VALUE-COLLISION-012: "'
+          + requestedName + '" requested by ' + owner.name + '.' + field.name
+          + ' collides with an existing ' + binding.kind,
           parameter.pos);
       }
     }
@@ -213,24 +228,35 @@ class ModuleValuePlan {
       || (!candidate.meta.has(DirectModuleBinding.FUNCTION_METADATA)
         && !candidate.meta.has(DirectModuleBinding.VALUE_METADATA)));
     if (ordinary.length > 0) {
-      return
-        CompilerDiagnostic.fail('GENES-MODULE-VALUE-MIXED-OWNER-013: ${owner.name}.${field.name} '
-        + 'cannot become a direct const while the same module keeps ordinary '
-        + 'field "${ordinary[0].name}"',
+      return CompilerDiagnostic.fail('GENES-MODULE-VALUE-MIXED-OWNER-013: '
+        + owner.name
+        + '.'
+        + field.name
+        + ' '
+        +
+        'cannot become a direct const while the same module keeps ordinary field "'
+        + ordinary[0].name + '"',
         ordinary[0].pos);
     }
     if (owner.init != null) {
-      return
-        CompilerDiagnostic.fail('GENES-MODULE-VALUE-MIXED-OWNER-013: ${owner.name}.${field.name} '
+      return CompilerDiagnostic.fail('GENES-MODULE-VALUE-MIXED-OWNER-013: '
+        + owner.name
+        + '.'
+        + field.name
+        + ' '
         + 'cannot become a direct const while the same module has an '
         + 'initialization block',
         owner.init.pos);
     }
     final rejection = closedValueRejection(field.expr, owner, earlier);
     if (rejection != null) {
-      return
-        CompilerDiagnostic.fail('GENES-MODULE-VALUE-CLOSED-001: ${owner.name}.${field.name} '
-        + 'must use closed data only. It ${rejection.reason}. Use primitive '
+      return CompilerDiagnostic.fail('GENES-MODULE-VALUE-CLOSED-001: '
+        + owner.name
+        + '.'
+        + field.name
+        + ' must use closed data only. It '
+        + rejection.reason
+        + '. Use primitive '
         + 'constants, nested array or object literals, or an earlier selected '
         + 'value from this module.',
         rejection.pos);

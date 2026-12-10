@@ -174,8 +174,10 @@ class Generator {
         outputTransaction.abort();
         removeCompilerSentinel();
       } catch (rollbackError:haxe.Exception) {
-        throw new haxe.Exception('Genes failed to restore compiler output after '
-          + '"${error.message}": ${rollbackError.message}',
+        throw new haxe.Exception('Genes failed to restore compiler output after "'
+          + error.message
+          + '": '
+          + rollbackError.message,
           rollbackError);
       }
       throw error;
@@ -281,7 +283,8 @@ class Generator {
           .max == Context.getPosInfos(duplicate.pos)
           .max)
           return;
-        Context.warning('Trying to @:expose ${export.name} ...', export.pos);
+        Context.warning('Trying to @:expose ' + export.name + ' ...',
+          export.pos);
         CompilerDiagnostic.fail('... but there\'s already an export by that name',
           duplicate.pos);
       }
@@ -363,7 +366,11 @@ class Generator {
     }
     for (module => _ in toGenerate)
       if (module.toLowerCase() == output.toLowerCase())
-        CompilerDiagnostic.fail('Genes: Module name "${module}" is the same as the output file name "${output}".',
+        CompilerDiagnostic.fail('Genes: Module name "'
+          + module
+          + '" is the same as the output file name "'
+          + output
+          + '".',
           Context.currentPos());
     #if genes.compile_stage_profile
     endInventoryExportsTimer();
@@ -480,7 +487,8 @@ class Generator {
       reactRefreshSplitOf: reactRefreshSplitOf,
       recordConcreteCheck: (moduleName, concreteName, present) -> {
         if (recordingConcreteModule == moduleName)
-          recordedConcreteChecks.set('$concreteName=${present ? 1 : 0}', true);
+          recordedConcreteChecks.set('$concreteName=' + (present ? 1 : 0),
+            true);
       }
     };
     function addModule(module: String, types: Array<Type>,
@@ -612,9 +620,8 @@ class Generator {
           || target.getMember(typeName()) != null;
         if (!hasMember)
           fail('Genes DependencyPlan ($profile) retained '
-            +
-            '${step.key.substr(step.key.indexOf(":") + 1)} but could not materialize '
-            + 'its emitted declaration');
+            + step.key.substr(step.key.indexOf(":") + 1)
+            + ' but could not materialize its emitted declaration');
 
         if (!reachable.exists(step.module))
           enqueue(step.module);
@@ -692,8 +699,9 @@ class Generator {
           if (referencedType == null) {
             if (edge.importSpec != null)
               CompilerDiagnostic.fail('Genes DependencyPlan ($profile) has an internal '
-                + 'import without a typed declaration '
-                + '[${edge.provenance.rule}]',
+                + 'import without a typed declaration ['
+                + edge.provenance.rule
+                + ']',
                 edge.provenance.sourcePosition);
             continue;
           }
@@ -710,8 +718,10 @@ class Generator {
           final targetModule = switch inputs.module {
             case null | '':
               CompilerDiagnostic.fail('Genes DependencyPlan ($profile) cannot resolve '
-                + '${inputs.name} to an output module '
-                + '[${edge.provenance.rule}]',
+                + inputs.name
+                + ' to an output module ['
+                + edge.provenance.rule
+                + ']',
                 edge.provenance.sourcePosition);
             case module: module;
           }
@@ -737,7 +747,7 @@ class Generator {
             readTypeName,
             () -> DependencyPlan.moduleTypeToType(referencedType),
             (message: String) -> {
-              CompilerDiagnostic.fail('$message [${edge.provenance.rule}]',
+              CompilerDiagnostic.fail('$message [' + edge.provenance.rule + ']',
                 edge.provenance.sourcePosition);
               return;
             });
@@ -1241,7 +1251,7 @@ class Generator {
       jsonTypeDefinitions: new genes.JsonTypeSupport.JsonTypeDefinitionAnswers(),
       recordConcreteCheck: (moduleName, concreteName, present) -> {
         if (recordingPreviewConcrete && moduleName == target)
-          previewConcreteChecks.set('$concreteName=${present ? 1 : 0}', true);
+          previewConcreteChecks.set('$concreteName=' + (present ? 1 : 0), true);
       }
     }
     function typesOf(name: String): Array<Type>
@@ -1330,8 +1340,8 @@ class Generator {
           if (referencedType == null) {
             if (edge.importSpec != null)
               CompilerDiagnostic.fail('Genes DependencyPlan (module request) has an internal '
-                + 'import without a typed declaration '
-                + '[${edge.provenance.rule}]',
+                + 'import without a typed declaration ['
+                + edge.provenance.rule + ']',
                 edge.provenance.sourcePosition);
             continue;
           }
@@ -1343,8 +1353,8 @@ class Generator {
           final moduleName = switch inputs.module {
             case null | '':
               CompilerDiagnostic.fail('Genes DependencyPlan (module request) cannot resolve '
-                + '${inputs.name} to an output module '
-                + '[${edge.provenance.rule}]',
+                + inputs.name + ' to an output module ['
+                + edge.provenance.rule + ']',
                 edge.provenance.sourcePosition);
             case name: name;
           }
@@ -1374,8 +1384,9 @@ class Generator {
           if (targetModule.getMember(base.name) == null
             && targetModule.getMember(TypeUtil.baseTypeName(base)) == null)
             CompilerDiagnostic.fail('Genes DependencyPlan (module request) retained '
-              + '${TypeUtil.baseTypeFullName(base)} but could not materialize '
-              + 'its emitted declaration [${edge.provenance.rule}]',
+              + TypeUtil.baseTypeFullName(base)
+              + ' but could not materialize its emitted declaration ['
+              + edge.provenance.rule + ']',
               edge.provenance.sourcePosition);
           if (state != null) {
             visitSteps.push({

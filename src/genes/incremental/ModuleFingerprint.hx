@@ -243,8 +243,8 @@ class ModuleFingerprint {
         neverPrinted.push(text.toString());
     }
     buffer.add(sortedText(neverPrinted));
-    buffer.add('directives ${directives.join('\x01')}\n');
-    buffer.add('expose ${exposed.join(',')}\n');
+    buffer.add('directives ' + directives.join('\x01') + '\n');
+    buffer.add('expose ' + exposed.join(',') + '\n');
     return buffer.toString();
   }
 
@@ -268,16 +268,16 @@ class ModuleFingerprint {
   /** Adds the text of one class, as `of` describes it. */
   static function addClass(buffer: StringBuf, cls: ClassType,
       ?parts: ClassParts): Void {
-    buffer.add('class ${TypeUtil.baseTypeFullName(cls)}');
+    buffer.add('class ' + TypeUtil.baseTypeFullName(cls));
     final parent = cls.superClass;
     if (parent != null) {
-      buffer.add(' extends ${TypeUtil.baseTypeFullName(parent.t.get())}');
+      buffer.add(' extends ' + TypeUtil.baseTypeFullName(parent.t.get()));
       // One walk over all type arguments, so the structure numbers
       // are unique within the list.
       buffer.add(anonymousText(TInst(parent.t, parent.params)));
     }
     for (item in cls.interfaces) {
-      buffer.add(' implements ${TypeUtil.baseTypeFullName(item.t.get())}');
+      buffer.add(' implements ' + TypeUtil.baseTypeFullName(item.t.get()));
       buffer.add(anonymousText(TInst(item.t, item.params)));
     }
     buffer.add(cls.isExtern ? ' extern' : '');
@@ -325,7 +325,7 @@ class ModuleFingerprint {
    * before the walk (genes-rhz0).
    */
   static function addEnum(buffer: StringBuf, enm: EnumType): Void {
-    buffer.add('enum ${TypeUtil.baseTypeFullName(enm)}');
+    buffer.add('enum ' + TypeUtil.baseTypeFullName(enm));
     if (!readingBeforeDce && enm.isExtern)
       buffer.add(' extern');
     addMeta(buffer, enm.meta);
@@ -343,7 +343,7 @@ class ModuleFingerprint {
 
   /** Adds the text of one abstract, as `of` describes it. */
   static function addAbstract(buffer: StringBuf, abs: AbstractType): Void {
-    buffer.add('abstract ${TypeUtil.baseTypeFullName(abs)}');
+    buffer.add('abstract ' + TypeUtil.baseTypeFullName(abs));
     addMeta(buffer, abs.meta);
     buffer.add(constraintText(abs.params));
     buffer.add(anonymousText(abs.type));
@@ -414,7 +414,7 @@ class ModuleFingerprint {
       texts.push(buffer.toString());
     }
     final text = sortedText(texts);
-    return text.length == 0 ? '' : 'unlisted ${Context.signature(text)}\n';
+    return text.length == 0 ? '' : 'unlisted ' + Context.signature(text) + '\n';
   }
 
   /**
@@ -500,7 +500,7 @@ class ModuleFingerprint {
 
   /** Adds the text of one typedef, as `of` describes it. */
   static function addTypedef(buffer: StringBuf, def: DefType): Void {
-    buffer.add('typedef ${TypeUtil.baseTypeFullName(def)}');
+    buffer.add('typedef ' + TypeUtil.baseTypeFullName(def));
     addMeta(buffer, def.meta);
     buffer.add(constraintText(def.params));
     buffer.add(anonymousText(def.type));
@@ -545,9 +545,15 @@ class ModuleFingerprint {
     for (member in members) {
       switch member {
         case MClass(type, params, fields):
-          buffer.add('class ${TypeUtil.baseTypeFullName(type)} ${params.length}');
+          buffer.add('class '
+            + TypeUtil.baseTypeFullName(type)
+            + ' '
+            + params.length);
           for (field in fields)
-            buffer.add(' ${field.isStatic ? 's' : 'i'}:${field.name}'
+            buffer.add(' '
+              + (field.isStatic ? 's' : 'i')
+              + ':'
+              + field.name
               + (field.getter ? '+get' : '')
               + (field.setter ? '+set' : ''));
           if (!listed(type)) {
@@ -555,13 +561,19 @@ class ModuleFingerprint {
             addClass(buffer, type);
           }
         case MEnum(type, params):
-          buffer.add('enum ${TypeUtil.baseTypeFullName(type)} ${params.length}');
+          buffer.add('enum '
+            + TypeUtil.baseTypeFullName(type)
+            + ' '
+            + params.length);
           if (!listed(type)) {
             buffer.add(' late ');
             addEnum(buffer, type);
           }
         case MType(type, params):
-          buffer.add('typedef ${TypeUtil.baseTypeFullName(type)} ${params.length}');
+          buffer.add('typedef '
+            + TypeUtil.baseTypeFullName(type)
+            + ' '
+            + params.length);
           if (!listed(type)) {
             buffer.add(' late ');
             addTypedef(buffer, type);
@@ -576,7 +588,7 @@ class ModuleFingerprint {
 
   static function addField(buffer: StringBuf, label: String,
       field: ClassField): Void {
-    buffer.add('\n  $label ${field.name} ');
+    buffer.add('\n  $label ' + field.name + ' ');
     // The enum value text holds the complete kind: `FVar(AccNormal, AccNo)`
     // or `FMethod(MethInline)`. It is deterministic for these constructors.
     buffer.add(Std.string(field.kind));
@@ -630,13 +642,13 @@ class ModuleFingerprint {
           final declaration = ref.get();
           final own = metaText(declaration.meta);
           if (own.length > 0)
-            buffer.add(' <${param.name}$own');
+            buffer.add(' <' + param.name + '$own');
           switch declaration.kind {
             case KTypeParameter(constraints):
               for (index in 0...constraints.length) {
                 final text = anonymousText(constraints[index]);
                 if (text.length > 0)
-                  buffer.add(' <${param.name}.$index$text');
+                  buffer.add(' <' + param.name + '.$index$text');
               }
             default:
           }
@@ -703,10 +715,10 @@ class ModuleFingerprint {
           for (field in fields) {
             final meta = metaText(field.meta);
             if (meta.length > 0)
-              buffer.add(' $index.${field.name}$meta');
+              buffer.add(' $index.' + field.name + '$meta');
             final declared = constraintText(field.params);
             if (declared.length > 0)
-              buffer.add(' $index.${field.name}$declared');
+              buffer.add(' $index.' + field.name + '$declared');
             walk(field.type);
           }
         case TInst(_, params) | TEnum(_, params) | TType(_, params) |
@@ -818,7 +830,7 @@ class ModuleFingerprint {
     final texts = [];
     for (cls in classes) {
       final buffer = new StringBuf();
-      buffer.add('extern ${TypeUtil.baseTypeFullName(cls)}');
+      buffer.add('extern ' + TypeUtil.baseTypeFullName(cls));
       addMeta(buffer, cls.meta);
       final fields = new StringBuf();
       final constructor = cls.constructor;
@@ -856,7 +868,7 @@ class ModuleFingerprint {
     }
     final overloads = inner.toString();
     if (own.length > 0 || overloads.length > 0)
-      buffer.add(' $label:${field.name}$own$overloads');
+      buffer.add(' $label:' + field.name + '$own$overloads');
   }
 
   static function addMeta(buffer: StringBuf, meta: MetaAccess): Void {
@@ -896,8 +908,11 @@ class ModuleFingerprint {
   static function metaEntryText(entry: MetadataEntry): String {
     final params = entry.params;
     if (params == null || params.length == 0)
-      return '@${entry.name}';
-    final text = '@${entry.name}(${[for (param in params) ExprTools.toString(param)].join(', ')})';
+      return '@' + entry.name;
+    final text = '@'
+      + entry.name
+      + '('
+      + [for (param in params) ExprTools.toString(param)].join(', ') + ')';
     // `GenerationChangeSet.compareMetadata` compares the text line by line,
     // so an argument that prints on several lines must stay on one.
     return readingBeforeDce ? StringTools.replace(text, '\n', '\\n') : text;

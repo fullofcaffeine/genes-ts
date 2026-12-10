@@ -80,8 +80,7 @@ private class LibraryTypeGraph {
             // methods are retained through kept method bodies, not published.
           default:
             if (!cl.isExtern && cl.module != 'StdTypes'
-              && !cl.meta.has(':coreType'))
-              includeType(TClassDecl(ref));
+              && !cl.meta.has(':coreType')) includeType(TClassDecl(ref));
         }
         collectMany(parameters);
 
@@ -109,8 +108,8 @@ private class LibraryTypeGraph {
       case TAbstract(ref = _.get() => abstractType, parameters):
         collectMany(parameters);
         if (!abstractType.meta.has(':coreType'))
-          collect(abstractType.type.applyTypeParameters(
-            abstractType.params, parameters));
+          collect(abstractType.type.applyTypeParameters(abstractType.params,
+            parameters));
 
       case TDynamic(_):
     }
@@ -159,11 +158,11 @@ class LibraryProfile {
    * opens. A failed profile therefore cannot leave a partially updated tree.
    */
   public static function validate(): Void {
-    if (isEnabled() && !Context.defined('genes.ts')
-      && !Context.defined('dts')) {
+    if (isEnabled() && !Context.defined('genes.ts') && !Context.defined('dts')) {
       Context.error('-D genes.library requires -D dts in classic output: '
         + 'the reusable-library profile guarantees matched JavaScript and '
-        + 'declaration surfaces', Context.currentPos());
+        + 'declaration surfaces',
+        Context.currentPos());
     }
   }
 
@@ -213,12 +212,12 @@ class LibraryProfile {
     switch member.kind {
       case FVar(read, write):
         if (read.match(AccCall)) {
-          final getter = findField(ownerFields, 'get_${member.name}');
+          final getter = findField(ownerFields, 'get_' + member.name);
           if (getter != null)
             keepField(getter);
         }
         if (write.match(AccCall)) {
-          final setter = findField(ownerFields, 'set_${member.name}');
+          final setter = findField(ownerFields, 'set_' + member.name);
           if (setter != null)
             keepField(setter);
         }
@@ -289,13 +288,14 @@ class LibraryProfile {
             continue;
         }
     ];
-    roots.sort((left, right) -> Reflect.compare(
-      DependencyPlan.moduleTypeKey(left),
-      DependencyPlan.moduleTypeKey(right)));
+    roots.sort((left,
+        right) -> Reflect.compare(DependencyPlan.moduleTypeKey(left),
+        DependencyPlan.moduleTypeKey(right)));
     if (roots.length == 0) {
       Context.error('-D genes.library found no typed @:genes.library class; '
         + 'mark a public facade and include otherwise-unreferenced API modules '
-        + "with --macro include('my.library')", Context.currentPos());
+        + "with --macro include('my.library')",
+        Context.currentPos());
     }
     for (root in roots)
       enqueue(root);
@@ -311,8 +311,8 @@ class LibraryProfile {
 
           final surface = PublicSurface.forClass(cl);
           var retainedRuntimeMember = false;
-          final constructor = surface.constructorFor(
-            cl.params.map(parameter -> parameter.t));
+          final constructor = surface.constructorFor(cl.params.map(parameter ->
+            parameter.t));
           if (constructor != null) {
             retainedRuntimeMember = retainMember(cl, constructor)
               || retainedRuntimeMember;
@@ -351,8 +351,8 @@ class LibraryProfile {
           final definition = ref.get();
           final surface = PublicSurface.forTypedef(definition);
           collector.collectParameters(definition.params);
-          collector.collect(surface.aliasTypeFor(
-            definition.params.map(parameter -> parameter.t)));
+          collector.collect(surface.aliasTypeFor(definition.params.map(parameter ->
+            parameter.t)));
 
         case TEnumDecl(ref):
           final enumType = ref.get();

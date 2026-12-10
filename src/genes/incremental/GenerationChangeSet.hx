@@ -462,7 +462,7 @@ class GenerationChangeSet {
       final stamped = stamp(base, DependencyPlan.moduleTypeKeyOf(type, base),
         currentNonce, pos);
       declarations++;
-      final entry = '${stamped.key}@${stamped.stamp}';
+      final entry = '' + stamped.key + '@' + stamped.stamp;
       final list = moduleEpochs.get(base.module);
       if (list == null)
         moduleEpochs.set(base.module, [entry]);
@@ -635,8 +635,13 @@ class GenerationChangeSet {
   public static function resourceDigest(): String {
     final lines = [];
     for (name => data in Context.getResources())
-      lines.push('resource ${haxe.io.Bytes.ofString(name).toHex()} '
-        + '${data.length} ${haxe.crypto.Sha1.make(data).toHex()}\n');
+      lines.push('resource '
+        + haxe.io.Bytes.ofString(name).toHex()
+        + ' '
+        + data.length
+        + ' '
+        + haxe.crypto.Sha1.make(data).toHex()
+        + '\n');
     lines.sort(compareStrings);
     return lines.join('');
   }
@@ -663,7 +668,7 @@ class GenerationChangeSet {
     names.sort(compareStrings);
     final buffer = new StringBuf();
     for (name in names)
-      buffer.add('define $name=${defines.get(name)}\n');
+      buffer.add('define $name=' + defines.get(name) + '\n');
     return buffer.toString();
   }
 
@@ -765,7 +770,7 @@ class GenerationChangeSet {
    */
   public static function sameObject(kept: ModuleType,
       current: ModuleType): Bool {
-    final token = '$requestNumber/${sameObjectTokens++}';
+    final token = '$requestNumber/' + (sameObjectTokens++);
     final pos = Context.currentPos();
     final old = DependencyPlan.moduleTypeBase(kept);
     old.meta.add(SAME_OBJECT_META,
@@ -991,8 +996,9 @@ class GenerationChangeSet {
     } catch (error:haxe.Exception) {
       if (!reportWarned) {
         reportWarned = true;
-        Context.warning('[GENES-INCREMENTAL-REPORT-001] Genes cannot write the '
-          + 'after-typing report $file (${error.message}). The build '
+        Context.warning('[GENES-INCREMENTAL-REPORT-001] Genes cannot write the after-typing report $file ('
+          + error.message
+          + '). The build '
           + 'continues without it.',
           Context.currentPos());
       }
@@ -1255,16 +1261,17 @@ class GenerationChangeSet {
   static function sessionKeyOf(descriptor: IncrementalDescriptor): String {
     final buffer = new StringBuf();
     buffer.add('format $FORMAT\n');
-    buffer.add('haxe ${Context.definedValue('haxe')}\n');
-    buffer.add('program ${descriptor.programDigest}\n');
-    buffer.add('cwd ${Path.normalize(Sys.getCwd())}\n');
+    buffer.add('haxe ' + Context.definedValue('haxe') + '\n');
+    buffer.add('program ' + descriptor.programDigest + '\n');
+    buffer.add('cwd ' + Path.normalize(Sys.getCwd()) + '\n');
     buffer.add('metadata-epoch $metadataEpoch\n');
     final output = genes.Generator.configuredOutput();
     // Without a captured output path (no `-js` when `Generator.use()` ran),
     // the key keeps Haxe's output slot as it is: safe, because any change of
     // it changes the key.
-    buffer.add(output == null ? 'output-slot ${Compiler.getOutput()}\n' : outputKeyLines(output,
-      genes.SourceMapGenerator.projectRoot()));
+    buffer.add(output == null ? 'output-slot '
+      + Compiler.getOutput()
+      + '\n' : outputKeyLines(output, genes.SourceMapGenerator.projectRoot()));
     final defines = defineLines();
     typingDefines = defines;
     buffer.add(defines);
@@ -1369,7 +1376,11 @@ class GenerationChangeSet {
         addSourceStatus(buffer, root, child);
       } else if (StringTools.endsWith(entry, '.hx')) {
         final status = FileSystem.stat(path);
-        buffer.add('source $child ${status.size} ${status.mtime.getTime()}\n');
+        buffer.add('source $child '
+          + status.size
+          + ' '
+          + status.mtime.getTime()
+          + '\n');
       }
     }
   }
