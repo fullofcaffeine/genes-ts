@@ -1954,9 +1954,13 @@ class IncrementalShadow {
     }
     enter(module, Replay);
     shadow.owner = module;
+    final dirPrefix = outputDirectory.length == 0 ? '' : (StringTools.endsWith(outputDirectory,
+      '/')
+      || StringTools.endsWith(outputDirectory,
+        '\\')) ? outputDirectory : outputDirectory
+      + '/';
     for (file in stored.files) {
-      transaction.writeContent(Path.join([outputDirectory, file.path]),
-        file.text);
+      transaction.writeContent(dirPrefix + file.path, file.text);
       shadow.replayedFiles++;
     }
     for (warning in stored.warnings) {

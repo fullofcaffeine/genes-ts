@@ -90,6 +90,8 @@ class WarmMonomorphGuard {
   static var commitRegistered = false;
   static var genesRootCached: Null<String> = null;
   static var genesRootChecked = false;
+  static var posFileCache: Map<String, Null<String>> = new Map();
+  static var transparentFileCache: Map<String, Bool> = new Map();
 
   /**
    * Resets request-local state at the start of `Generator.use()` and, on a
@@ -109,6 +111,8 @@ class WarmMonomorphGuard {
     commitRegistered = false;
     genesRootCached = null;
     genesRootChecked = false;
+    posFileCache = new Map();
+    transparentFileCache = new Map();
 
     if (isModuleRequest || Context.defined('display'))
       return;
@@ -283,7 +287,7 @@ class WarmMonomorphGuard {
         if (visitedImportDirs.exists(cur))
           break;
         visitedImportDirs.set(cur, true);
-        final importHx = PathUtil.normalize(Path.join([cur, 'import.hx']));
+        final importHx = PathUtil.normalize(cur + '/import.hx');
         if (!nextTracked.exists(importHx)) {
           final snap = statFile(importHx);
           nextTracked.set(importHx, snap);
@@ -412,7 +416,7 @@ class WarmMonomorphGuard {
     function checkUntrackedAncestorImportHx(filePath: String): Void {
       var cur = stripTrailingSlash(Path.directory(filePath));
       while (cur.length > 0 && isUnderAnyRoot(cur, projectRoots)) {
-        final importHx = PathUtil.normalize(Path.join([cur, 'import.hx']));
+        final importHx = PathUtil.normalize(cur + '/import.hx');
         final trackedSnap = scope.trackedFiles.get(importHx);
         if ((trackedSnap == null || !trackedSnap.exists)
           && FileSystem.exists(importHx) && !FileSystem.isDirectory(importHx)) {
@@ -493,14 +497,16 @@ class WarmMonomorphGuard {
       wildRest = wildcardPattern.matchedRight();
       final relDir = pkgText.split('.').join('/');
       for (root in projectRoots) {
-        final dir = PathUtil.normalize(Path.join([root, relDir]));
+        final dir = PathUtil.normalize(relDir.length == 0 ? root : root
+          + '/'
+          + relDir);
         if (!FileSystem.exists(dir) || !FileSystem.isDirectory(dir))
           continue;
         final entries = try FileSystem.readDirectory(dir)
         catch (_:haxe.Exception) continue;
         for (entry in entries) {
           if (StringTools.endsWith(entry, '.hx'))
-            enqueue(PathUtil.normalize(Path.join([dir, entry])));
+            enqueue(PathUtil.normalize(dir + '/' + entry));
         }
       }
     }
@@ -550,7 +556,7 @@ class WarmMonomorphGuard {
       final baseName = entry.substr(0, entry.length - 3);
       if (!containsIdentifier(changedText, baseName))
         continue;
-      enqueue(PathUtil.normalize(Path.join([dir, entry])));
+      enqueue(PathUtil.normalize(dir.length == 0 ? entry : dir + '/' + entry));
     }
   }
 
@@ -896,9 +902,12 @@ class WarmMonomorphGuard {
     final file = Context.getPosInfos(pos).file;
     if (file == null || file.length == 0 || file == '?')
       return null;
+    if (posFileCache.exists(file))
+      return posFileCache.get(file);
     final abs = normalizeFile(file);
-    return
-      (FileSystem.exists(abs) && !FileSystem.isDirectory(abs)) ? abs : null;
+    final resolved = (FileSystem.exists(abs) && !FileSystem.isDirectory(abs)) ? abs : null;
+    posFileCache.set(file, resolved);
+    return resolved;
   }
 
   static function normalizeFile(path: String): String {
@@ -906,10 +915,15 @@ class WarmMonomorphGuard {
   }
 
   static function isTransparentFile(file: String): Bool {
-    if (DceStdUses.isStdFile(file))
-      return true;
-    final root = genesRoot();
-    return root != null && StringTools.startsWith(file, root + '/');
+    final cached = transparentFileCache.get(file);
+    if (cached != null)
+      return cached;
+    final transparent = if (DceStdUses.isStdFile(file)) true else {
+      final root = genesRoot();
+      root != null && StringTools.startsWith(file, root + '/');
+    };
+    transparentFileCache.set(file, transparent);
+    return transparent;
   }
 
   static function genesRoot(): Null<String> {

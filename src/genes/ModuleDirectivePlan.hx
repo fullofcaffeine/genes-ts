@@ -84,21 +84,27 @@ class ModuleDirectivePlan {
 
   static function capture(types: Array<ModuleType>): Void {
     for (type in types) {
-      final base = DependencyPlan.moduleTypeBase(type);
-      captureOwner(base.module, DependencyPlan.moduleTypeKey(type),
-        base.meta.extract(METADATA));
+      var cl: Null<ClassType> = null;
+      final base: BaseType = switch type {
+        case TClassDecl(ref):
+          final resolved = ref.get();
+          cl = resolved;
+          resolved;
+        case TEnumDecl(ref): ref.get();
+        case TTypeDecl(ref): ref.get();
+        case TAbstract(ref): ref.get();
+      };
+      if (base.meta.has(METADATA))
+        captureOwner(base.module, DependencyPlan.moduleTypeKeyOf(type, base),
+          base.meta.extract(METADATA));
 
       #if (haxe_ver >= 4.2)
-      switch type {
-        case TClassDecl(ref):
-          final cl = ref.get();
-          if (cl.kind.match(KModuleFields(_))) {
-            for (field in cl.statics.get()) {
-              captureOwner(base.module, 'field:${base.module}.${field.name}',
-                field.meta.extract(METADATA));
-            }
-          }
-        default:
+      if (cl != null && cl.kind.match(KModuleFields(_))) {
+        for (field in cl.statics.get()) {
+          if (field.meta.has(METADATA))
+            captureOwner(base.module, 'field:${base.module}.${field.name}',
+              field.meta.extract(METADATA));
+        }
       }
       #end
     }

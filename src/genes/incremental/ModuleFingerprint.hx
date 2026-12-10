@@ -1245,6 +1245,15 @@ class ModuleFingerprint {
     };
   }
 
+  /**
+   * Formats pre-DCE declaration metadata text (omitting
+   * `BEFORE_DCE_EXCLUDED_META` and escaping `\n` as `\\n`, matching
+   * `add*Declaration`) from an already-read `MetadataEntry` array.
+   */
+  public static function beforeDceMetaText(all: Array<MetadataEntry>): String {
+    return all.length == 0 ? '' : formatMetaFromEntries(all, true, true);
+  }
+
   static function formatMetaFromEntries(all: Array<MetadataEntry>,
       skipBeforeDce: Bool, escapeNewlines: Bool): String {
     var first: Null<String> = null;

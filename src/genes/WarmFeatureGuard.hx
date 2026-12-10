@@ -507,10 +507,15 @@ class WarmFeatureGuard {
           clearParams(ov.params);
       }
     }
+    final seenClasses = new Map<String, Bool>();
     for (type in types) {
       switch type {
         case TInst(ref, _):
-          clearClass(ref.get());
+          final key = ref.toString();
+          if (!seenClasses.exists(key)) {
+            seenClasses.set(key, true);
+            clearClass(ref.get());
+          }
         case TEnum(ref, _):
           final enm = ref.get();
           clearParams(enm.params);
@@ -529,8 +534,13 @@ class WarmFeatureGuard {
           final abs = ref.get();
           clearParams(abs.params);
           final impl = abs.impl;
-          if (impl != null)
-            clearClass(impl.get());
+          if (impl != null) {
+            final implKey = impl.toString();
+            if (!seenClasses.exists(implKey)) {
+              seenClasses.set(implKey, true);
+              clearClass(impl.get());
+            }
+          }
         default:
       }
     }

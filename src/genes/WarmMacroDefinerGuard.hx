@@ -82,7 +82,11 @@ class WarmMacroDefinerGuard {
   static var afterTypingWave = 0;
   static var discoveredDefiners: Array<String> = [];
   static var genesRootCached: Null<String> = null;
+  static var genesRootLowerCached: Null<String> = null;
   static var genesRootChecked = false;
+  static var stdRootsLowerCached: Null<Array<String>> = null;
+  static var posFileCache: Map<String, Null<String>> = new Map();
+  static var transparentFileCache: Map<String, Bool> = new Map();
 
   /**
    * Resets request-local state at the start of `Generator.use()` and, on a
@@ -97,7 +101,11 @@ class WarmMacroDefinerGuard {
     afterTypingWave = 0;
     discoveredDefiners = [];
     genesRootCached = null;
+    genesRootLowerCached = null;
     genesRootChecked = false;
+    stdRootsLowerCached = null;
+    posFileCache = new Map();
+    transparentFileCache = new Map();
 
     if (isModuleRequest || Context.defined('display'))
       return;
@@ -159,11 +167,19 @@ class WarmMacroDefinerGuard {
     final importHolders: Array<{module: String, definer: String}> = [];
 
     for (mt in types) {
-      final base = moduleBaseType(mt);
-      if (base == null)
-        continue;
+      var cls: Null<ClassType> = null;
+      final base: BaseType = switch mt {
+        case TClassDecl(ref):
+          final resolved = ref.get();
+          cls = resolved;
+          resolved;
+        case TEnumDecl(ref): ref.get();
+        case TTypeDecl(ref): ref.get();
+        case TAbstract(ref): ref.get();
+      };
       presentModules.set(base.module, true);
-      final file = posFile(base.pos);
+      final rawPos = rawPosFile(base.pos);
+      final file = resolvePosFile(rawPos);
       final transparent = file != null && isTransparentFile(file);
       if (file != null && !transparent) {
         requestFiles.set(file, true);
@@ -177,28 +193,24 @@ class WarmMacroDefinerGuard {
           || isTransparentModule(base.module)))
         continue;
 
-      switch mt {
-        case TClassDecl(ref):
-          final cls = ref.get();
-          if (cls.meta.has(':genericInstance')
-            || cls.kind.match(KGenericInstance(_, _)))
+      if (cls != null) {
+        if (cls.meta.has(':genericInstance')
+          || cls.kind.match(KGenericInstance(_, _)))
+          continue;
+        if (cls.pack.join('.') == Imports.HOLDER_PACKAGE
+          && cls.meta.has(Imports.HOLDER_DEFINER_META)) {
+          final definer = extractStringMeta(cls.meta,
+            Imports.HOLDER_DEFINER_META);
+          if (definer != null) {
+            importHolders.push({module: cls.module, definer: definer});
             continue;
-          if (cls.pack.join('.') == Imports.HOLDER_PACKAGE
-            && cls.meta.has(Imports.HOLDER_DEFINER_META)) {
-            final definer = extractStringMeta(cls.meta,
-              Imports.HOLDER_DEFINER_META);
-            if (definer != null) {
-              importHolders.push({module: cls.module, definer: definer});
-              continue;
-            }
           }
-        default:
+        }
       }
 
       if (isTransparentModule(base.module))
         continue;
 
-      final rawPos = rawPosFile(base.pos);
       if (isInitMacroRawPos(rawPos))
         continue;
 
@@ -563,7 +575,7 @@ class WarmMacroDefinerGuard {
         if (visitedDirs.exists(cur))
           break;
         visitedDirs.set(cur, true);
-        final importFile = PathUtil.normalize(Path.join([cur, 'import.hx']));
+        final importFile = PathUtil.normalize(cur + '/import.hx');
         if (FileSystem.exists(importFile)
           && !FileSystem.isDirectory(importFile)) {
           final text = readSanitizedSource(importFile);
@@ -693,7 +705,9 @@ class WarmMacroDefinerGuard {
       projectRoots: Array<String>, out: Map<String, Bool>): Void {
     final relDir = pkg.split('.').join('/');
     for (root in projectRoots) {
-      final dir = PathUtil.normalize(Path.join([root, relDir]));
+      final dir = PathUtil.normalize(relDir.length == 0 ? root : root
+        + '/'
+        + relDir);
       collectDirModules(dir, pkg, out);
     }
   }
@@ -849,7 +863,7 @@ class WarmMacroDefinerGuard {
       projectRoots: Array<String>): Bool {
     final rel = module.split('.').join('/') + '.hx';
     for (root in projectRoots) {
-      final candidate = PathUtil.normalize(Path.join([root, rel]));
+      final candidate = PathUtil.normalize(root + '/' + rel);
       if (FileSystem.exists(candidate) && !FileSystem.isDirectory(candidate))
         return true;
     }
@@ -932,31 +946,46 @@ class WarmMacroDefinerGuard {
   }
 
   static function posFile(pos: Position): Null<String> {
-    final raw = Context.getPosInfos(pos).file;
+    return resolvePosFile(rawPosFile(pos));
+  }
+
+  static function resolvePosFile(raw: Null<String>): Null<String> {
     if (raw == null || raw.length == 0 || raw == '?')
       return null;
+    if (posFileCache.exists(raw))
+      return posFileCache.get(raw);
     final resolved = try {
       FileSystem.exists(raw) ? raw : Context.resolvePath(raw);
     } catch (_:haxe.Exception) {
       raw;
     };
-    if (!FileSystem.exists(resolved) || FileSystem.isDirectory(resolved))
-      return null;
-    return PathUtil.normalize(FileSystem.fullPath(resolved));
+    final result = if (!FileSystem.exists(resolved)
+      || FileSystem.isDirectory(resolved)) null else
+      PathUtil.normalize(FileSystem.fullPath(resolved));
+    posFileCache.set(raw, result);
+    return result;
   }
 
   static function isTransparentFile(file: String): Bool {
+    final cached = transparentFileCache.get(file);
+    if (cached != null)
+      return cached;
     final norm = file.replace('\\', '/').toLowerCase();
-    final genesRoot = findGenesRoot();
-    if (genesRoot != null
-      && StringTools.startsWith(norm, genesRoot.toLowerCase()))
-      return true;
-    final stdRoots = stdClassPathRoots();
-    for (root in stdRoots) {
-      if (StringTools.startsWith(norm, root.toLowerCase()))
-        return true;
+    var transparent = false;
+    findGenesRoot();
+    final genesLower = genesRootLowerCached;
+    if (genesLower != null && StringTools.startsWith(norm, genesLower)) {
+      transparent = true;
+    } else {
+      for (root in stdClassPathRootsLower()) {
+        if (StringTools.startsWith(norm, root)) {
+          transparent = true;
+          break;
+        }
+      }
     }
-    return false;
+    transparentFileCache.set(file, transparent);
+    return transparent;
   }
 
   static function findGenesRoot(): Null<String> {
@@ -972,11 +1001,16 @@ class WarmMacroDefinerGuard {
     final idx = full.lastIndexOf(marker);
     if (idx < 0)
       return null;
-    genesRootCached = ensureTrailingSlash(full.substr(0, idx) + '/genes');
-    return genesRootCached;
+    final root = ensureTrailingSlash(full.substr(0, idx) + '/genes');
+    genesRootCached = root;
+    genesRootLowerCached = root.toLowerCase();
+    return root;
   }
 
-  static function stdClassPathRoots(): Array<String> {
+  static function stdClassPathRootsLower(): Array<String> {
+    final cached = stdRootsLowerCached;
+    if (cached != null)
+      return cached;
     final roots: Array<String> = [];
     for (cp in Context.getClassPath()) {
       if (cp == null || cp.length == 0)
@@ -987,16 +1021,18 @@ class WarmMacroDefinerGuard {
         final abs = try PathUtil.normalize(FileSystem.fullPath(cp))
         catch (_:haxe.Exception) null;
         if (abs != null)
-          roots.push(ensureTrailingSlash(abs));
+          roots.push(ensureTrailingSlash(abs).toLowerCase());
       }
     }
+    stdRootsLowerCached = roots;
     return roots;
   }
 
   static function projectClassPathRoots(): Array<String> {
     final roots: Array<String> = [];
-    final genesRoot = findGenesRoot();
-    final stdRoots = stdClassPathRoots();
+    findGenesRoot();
+    final genesLower = genesRootLowerCached;
+    final stdRoots = stdClassPathRootsLower();
     for (cp in Context.getClassPath()) {
       if (cp == null)
         continue;
@@ -1008,12 +1044,11 @@ class WarmMacroDefinerGuard {
         continue;
       final withSlash = ensureTrailingSlash(abs);
       final lower = withSlash.toLowerCase();
-      if (genesRoot != null
-        && StringTools.startsWith(lower, genesRoot.toLowerCase()))
+      if (genesLower != null && StringTools.startsWith(lower, genesLower))
         continue;
       var isStd = false;
       for (std in stdRoots) {
-        if (StringTools.startsWith(lower, std.toLowerCase())) {
+        if (StringTools.startsWith(lower, std)) {
           isStd = true;
           break;
         }

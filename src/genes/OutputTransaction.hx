@@ -716,8 +716,10 @@ class OutputTransaction {
       return true;
     }
     var removed = true;
+    final childPrefix = path.endsWith('/')
+      || path.endsWith('\\') ? path : path + '/';
     for (entry in FileSystem.readDirectory(path))
-      if (!deleteTree(Path.join([path, entry]), rejectSymlinks))
+      if (!deleteTree(childPrefix + entry, rejectSymlinks))
         removed = false;
     if (removed)
       FileSystem.deleteDirectory(path);
