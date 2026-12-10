@@ -1,3 +1,5 @@
+import genes.PublicSurface;
+import genes.PublicSurfaceComparison;
 import genes.incremental.GenerationChangeSet;
 import genes.incremental.GenerationChangeSet.DeclarationArrival;
 import genes.incremental.GenerationChangeSet.KeepDecision;
@@ -30,8 +32,9 @@ import haxe.macro.Context;
  * a failure, for example kept `T1` and new `T2`. A request sequence reaches
  * only the explained shape, so these cases call the comparison directly.
  *
- * It keeps nothing and reads no declaration: the rule is a function of plain
- * text, and the comparison cases use made-up types.
+ * It keeps nothing between requests: the keep rule is tested on plain text,
+ * `SignatureComparison` on made-up types, and `PublicSurfaceComparison` on
+ * standard-library `String`, `Array`, and `haxe.PosInfos` surfaces.
  */
 class KeepRuleProbe {
   static inline final STAMP = 'ab12:3';
@@ -112,7 +115,60 @@ class KeepRuleProbe {
         Context.currentPos());
     cases++;
     checkComparison();
+    checkPublicSurfaceComparison();
     Sys.println('keep-rule-probe:ok ($cases cases)');
+  }
+
+  /**
+   * Checks `PublicSurfaceComparison.compare` directly: equal surfaces count
+   * zero failures, differing surfaces or one-sided missing surfaces count one
+   * failure, and both-missing (post-DCE fallback on both sides) counts zero.
+   */
+  static function checkPublicSurfaceComparison(): Void {
+    function classSurface(path: String): PublicSurface {
+      return switch Context.getType(path) {
+        case TInst(ref, _): PublicSurface.forClass(ref.get());
+        default: Context.fatalError('KeepRuleProbe: $path is not a class',
+            Context.currentPos());
+      };
+    }
+    final stringSurface = classSurface('String');
+    final arraySurface = classSurface('Array');
+    function expectSurfaceCompare(name: String, expectedFailures: Int,
+        keptSurface: Null<PublicSurface>,
+        newSurface: Null<PublicSurface>): Void {
+      cases++;
+      final counts = KeptRecords.of('keepRuleProbeSurface');
+      final before = counts.compareFailureTotal();
+      final comparison = new PublicSurfaceComparison(counts);
+      comparison.compare('probe.Surface.$cases', keptSurface, newSurface);
+      final failures = counts.compareFailureTotal() - before;
+      if (failures != expectedFailures)
+        Context.fatalError('KeepRuleProbe: public surface comparison "$name" '
+          + 'counted $failures failures, expected $expectedFailures',
+          Context.currentPos());
+    }
+    expectSurfaceCompare('equal class surfaces', 0, stringSurface,
+      stringSurface);
+    expectSurfaceCompare('both missing (post-DCE fallback)', 0, null, null);
+    expectSurfaceCompare('different class surfaces', 1, stringSurface,
+      arraySurface);
+    expectSurfaceCompare('kept missing, new present', 1, null, stringSurface);
+    expectSurfaceCompare('kept present, new missing', 1, stringSurface, null);
+    // Typedef surface comparison and class-vs-typedef mismatch.
+    final typedefSurface = switch Context.getType('haxe.PosInfos') {
+      case TType(ref, _): PublicSurface.forTypedef(ref.get());
+      default: Context.fatalError('KeepRuleProbe: haxe.PosInfos is not a typedef',
+          Context.currentPos());
+    };
+    expectSurfaceCompare('equal typedef surfaces', 0, typedefSurface,
+      typedefSurface);
+    expectSurfaceCompare('class vs typedef surface', 1, stringSurface,
+      typedefSurface);
+    // Verify `PublicSurface.install()` is idempotent on double registration.
+    PublicSurface.install();
+    PublicSurface.install();
+    cases++;
   }
 
   /**

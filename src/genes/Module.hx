@@ -1180,15 +1180,15 @@ class Module {
         ]
       });
     }
-    for (field in cl.statics.get()) {
+    final statics = cl.statics.get();
+    for (field in statics) {
       final isVar = field.meta.has(':isVar');
       final disableNativeAccessors = field.meta.has(':genes.disableNativeAccessors')
         || classDisableNativeAccessors;
+      final ownership = PublicSurface.ownershipFor(cl, field, true, statics);
       final fieldParams = switch cl.kind {
         case KAbstractImpl(_.get().params => params)
-          if (PublicSurface.ownershipFor(cl, field, true) == AbstractInstance
-            || PublicSurface.ownershipFor(cl, field,
-              true) == AbstractConstructor):
+          if (ownership == AbstractInstance || ownership == AbstractConstructor):
           params.copy();
         default: [];
       }
@@ -1213,7 +1213,7 @@ class Module {
         readExpr: readBody(field),
         pos: field.pos,
         isStatic: true,
-        ownership: PublicSurface.ownershipFor(cl, field, true),
+        ownership: ownership,
         #if (haxe_ver >= 4.2)
         isAbstract: false,
         #end
@@ -1230,7 +1230,7 @@ class Module {
         overloads: [
           for (signature in field.overloads.get())
             fieldFromPublicMember(PublicMember.capture(signature, true, false,
-              false, PublicSurface.ownershipFor(cl, signature, true)))
+              false, PublicSurface.ownershipFor(cl, signature, true, statics)))
         ]
       });
     }

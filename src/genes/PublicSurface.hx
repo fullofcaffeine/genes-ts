@@ -2,6 +2,12 @@ package genes;
 
 #if macro
 import genes.AfterTypingPasses.AfterTypingClass;
+import genes.AfterTypingPasses.AfterTypingDeclarations;
+import genes.incremental.GenerationChangeSet;
+import genes.incremental.GenerationChangeSet.StampedDeclaration;
+import genes.incremental.IncrementalRequest;
+import genes.incremental.KeptBuckets;
+import genes.incremental.ModuleRequest;
 import haxe.ds.ReadOnlyArray;
 import haxe.macro.Context;
 import haxe.macro.Expr.Position;
@@ -276,9 +282,25 @@ class PublicMember {
  * explicit reusable-library profile may consume it to retain selected APIs.
  */
 class PublicSurface {
-  @:persistent static var surfaces: Map<String, PublicSurface> = new Map();
+  /** Pass name reported by `AfterTypingPasses` and `KeptRecords`. */
+  public static inline final PASS = 'publicSurface';
+
+  /**
+   * Kept surfaces across warm compilation-server requests on the incremental
+   * path (`-D genes.dev_incremental`). Every typed value kept across requests
+   * lives inside this single `KeptBuckets` store under the keep rule of
+   * `GenerationChangeSet`.
+   */
+  @:persistent static var keptBuckets: Null<KeptBuckets<PublicSurface>> = null;
+
+  static var installed = false;
+  static var surfaces: Map<String, PublicSurface> = new Map();
+  static var usedBuckets = false;
+  static var comparison: Null<PublicSurfaceComparison> = null;
+  static var pendingInterfaceRetain: Array<ClassType> = [];
 
   public final kind: PublicSurfaceKind;
+  public final ownerKey: String;
   public final module: String;
   public final name: String;
   public final isPrivate: Bool;
@@ -334,6 +356,7 @@ class PublicSurface {
       superClass: Null<PublicTypeUse>, interfaces: Array<PublicTypeUse>,
       aliasType: Null<Type>) {
     this.kind = kind;
+    this.ownerKey = fullName(base);
     this.module = base.module;
     this.name = base.name;
     this.isPrivate = base.isPrivate;
@@ -381,7 +404,7 @@ class PublicSurface {
       for (field in statics)
         if (field.isPublic && !CompilerInternal.isField(field.meta))
           PublicMember.capture(field, true, false, true, ownershipFor(cl,
-            field, true))
+            field, true, statics))
     ], constructor, switch cl.superClass {
       case null: null;
       case parent: new PublicTypeUse(parent.t, parent.params);
@@ -410,7 +433,7 @@ class PublicSurface {
    * that merely happen to start with `get_` or `set_`.
    */
   public static function ownershipFor(cl: ClassType, field: ClassField,
-      isStatic: Bool): PublicMemberOwnership {
+      isStatic: Bool, ?statics: Array<ClassField>): PublicMemberOwnership {
     if (!isStatic)
       return Instance;
     return switch cl.kind {
@@ -422,7 +445,8 @@ class PublicSurface {
               accessorNames.push('get_${field.name}');
             if (write == AccCall)
               accessorNames.push('set_${field.name}');
-            Lambda.exists(cl.statics.get(),
+            if (accessorNames.length == 0) Static; else
+              Lambda.exists(statics != null ? statics : cl.statics.get(),
               candidate -> accessorNames.indexOf(candidate.name) != -1
                 && switch candidate.type {
                   case TFun(arguments, _)
@@ -449,18 +473,120 @@ class PublicSurface {
     };
   }
 
+  /** Returns the bucket store of this pass; creates it on first use. */
+  static function buckets(): KeptBuckets<PublicSurface> {
+    final known = keptBuckets;
+    if (known != null)
+      return known;
+    final created = new KeptBuckets(PASS);
+    keptBuckets = created;
+    return created;
+  }
+
+  /** The member list of a declaration that is not a class: none. */
+  static function noMembers(): Null<String> {
+    return null;
+  }
+
+  /**
+   * Captures one declaration on the incremental path (`-D genes.dev_incremental`)
+   * or replays its kept `PublicSurface` bucket.
+   *
+   * - `reuse`: when the bucket passes the keep rule, its surface is placed back
+   *   in `surfaces` and `capture` does not run.
+   * - `measure`: `capture` always runs; a bucket is written only when none was
+   *   kept, preserving the first-read bucket.
+   * - `compare`: as `measure`, and the surface `reuse` would supply is stored
+   *   in `PublicSurfaceComparison` so every consumer lookup is checked.
+   */
+  static function visit(stamp: StampedDeclaration, declaration: ModuleType,
+      members: Void->Null<String>,
+      capture: Void->PublicSurface): PublicSurface {
+    final store = buckets();
+    final counts = store.counts();
+    usedBuckets = true;
+    final mode = GenerationChangeSet.reuse();
+    if (mode == Compare && comparison == null) {
+      comparison = new PublicSurfaceComparison(counts);
+      Context.onAfterGenerate(reportComparison);
+    }
+    final check = comparison;
+    final found = store.kept(stamp, declaration, members);
+    final started = haxe.Timer.stamp();
+    if (found != null) {
+      if (mode == Reuse) {
+        surfaces.set(found.value.ownerKey, found.value);
+        counts.countSkipped();
+        counts.countReplay(haxe.Timer.stamp() - started);
+        return found.value;
+      }
+      final fresh = capture();
+      surfaces.set(fresh.ownerKey, fresh);
+      counts.countWorked(haxe.Timer.stamp() - started);
+      if (check != null)
+        check.replay(found.value);
+      return fresh;
+    }
+    final fresh = capture();
+    surfaces.set(fresh.ownerKey, fresh);
+    counts.countWorked(haxe.Timer.stamp() - started);
+    store.write(stamp, declaration, members(), fresh);
+    if (check != null)
+      check.replay(fresh);
+    return fresh;
+  }
+
+  /**
+   * Compare mode: rewrites the after-typing report after generation with the
+   * compared surface count and warns when any kept bucket differed.
+   */
+  static function reportComparison(): Void {
+    if (comparison == null || IncrementalRequest.descriptor() == null)
+      return;
+    final failures = buckets().counts().compareFailureTotal();
+    GenerationChangeSet.writeReport();
+    if (failures > 0)
+      Context.warning('[GENES-INCREMENTAL-COMPARE-001] $failures answers of '
+        + 'kept PublicSurface buckets differ from a new capture. The '
+        + 'output of this request uses the new capture. See '
+        + '"compareFailures" in the after-typing report.',
+        Context.currentPos());
+  }
+
+  static inline function noteInterfaceRetain(cl: ClassType,
+      surface: PublicSurface): Void {
+    if (surface.kind != Interface && surface.declaredInterfaces.length > 0)
+      pendingInterfaceRetain.push(cl);
+  }
+
   /** Captures one class for the `onAfterTyping` walk. */
   static function captureAfterTyping(current: AfterTypingClass): Void {
-    surfaces.set(current.ownerKey, captureClass(current.type, current));
+    final stamp = current.stamp;
+    final declaration = current.declaration;
+    final surface = if (stamp == null || declaration == null) {
+      final fresh = captureClass(current.type, current);
+      surfaces.set(current.ownerKey, fresh);
+      fresh;
+    } else {
+      visit(stamp, declaration, current.memberList,
+        () -> captureClass(current.type, current));
+    };
+    noteInterfaceRetain(current.type, surface);
   }
 
   /** Captures the typedefs of the `onAfterTyping` declaration list. */
-  static function captureTypedefs(types: Array<ModuleType>): Void {
-    for (type in types) {
+  static function captureTypedefs(declarations: AfterTypingDeclarations): Void {
+    final stamps = declarations.stamps;
+    for (index => type in declarations.types) {
       switch type {
         case TTypeDecl(ref):
-          final def = ref.get();
-          surfaces.set(fullName(def), captureTypedef(def));
+          final stamp = stamps == null ? null : stamps[index];
+          if (stamp == null) {
+            final def = ref.get();
+            surfaces.set(fullName(def), captureTypedef(def));
+          } else {
+            visit(stamp, type, noMembers, () -> captureTypedef(ref.get()));
+          }
         default:
       }
     }
@@ -570,23 +696,43 @@ class PublicSurface {
     }
   }
 
-  /** Installs pre-DCE capture for one compiler invocation. */
+  /** Installs pre-DCE capture once per compiler invocation. */
   public static function install(): Void {
+    if (installed)
+      return;
+    installed = true;
     surfaces = new Map();
+    usedBuckets = false;
+    comparison = null;
+    pendingInterfaceRetain = [];
     // The class walk is shared with the other after-typing passes. The
     // second function runs after every class has a surface.
-    AfterTypingPasses.add('publicSurface', captureAfterTyping, declarations -> {
+    AfterTypingPasses.add(PASS, captureAfterTyping, declarations -> {
       final types = declarations.types;
-      captureTypedefs(types);
+      final incrementalActive = declarations.stamps != null
+        && IncrementalRequest.descriptor() != null;
+      if (!incrementalActive)
+        comparison = null;
+      captureTypedefs(declarations);
+      // Module requests skip kept classes outside the requested module and its
+      // parents, so do not age out skipped buckets during a module request.
+      if (incrementalActive && usedBuckets && ModuleRequest.target() == null)
+        buckets().endRequest();
       LibraryProfile.retain(types);
       if (Context.defined('genes.ts')) {
-        for (type in types) {
-          switch type {
-            case TClassDecl(ref): retainInterfaceContract(ref.get());
-            default:
+        if (ModuleRequest.target() == null) {
+          for (cl in pendingInterfaceRetain)
+            retainInterfaceContract(cl);
+        } else {
+          for (type in types) {
+            switch type {
+              case TClassDecl(ref): retainInterfaceContract(ref.get());
+              default:
+            }
           }
         }
       }
+      pendingInterfaceRetain = [];
     });
   }
 
@@ -594,8 +740,12 @@ class PublicSurface {
   public static function forClass(cl: ClassType): PublicSurface {
     final key = fullName(cl);
     final found = surfaces.get(key);
+    final check = comparison;
+    if (check != null)
+      check.compare(key, check.kept.get(key), found);
     if (found != null)
       return found;
+    // Post-DCE fallback is strictly request-local and never written to keptBuckets.
     final fallback = captureClass(cl);
     surfaces.set(key, fallback);
     return fallback;
@@ -605,8 +755,12 @@ class PublicSurface {
   public static function forTypedef(def: DefType): PublicSurface {
     final key = fullName(def);
     final found = surfaces.get(key);
+    final check = comparison;
+    if (check != null)
+      check.compare(key, check.kept.get(key), found);
     if (found != null)
       return found;
+    // Post-DCE fallback is strictly request-local and never written to keptBuckets.
     final fallback = captureTypedef(def);
     surfaces.set(key, fallback);
     return fallback;
