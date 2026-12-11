@@ -86,7 +86,6 @@ class WarmMonomorphGuard {
   static var requestChangedFiles: Array<String> = [];
   static var requestArgsChanged = false;
   static var enabledForRequest = false;
-  static var afterTypingRegistered = false;
   static var commitRegistered = false;
   static var genesRootCached: Null<String> = null;
   static var genesRootChecked = false;
@@ -107,7 +106,6 @@ class WarmMonomorphGuard {
     requestChangedFiles = [];
     requestArgsChanged = false;
     enabledForRequest = false;
-    afterTypingRegistered = false;
     commitRegistered = false;
     genesRootCached = null;
     genesRootChecked = false;
@@ -151,26 +149,26 @@ class WarmMonomorphGuard {
       CompilationServer.invalidateFiles(toInvalidate);
   }
 
+  /** True when this guard is active for the current full request. */
+  public static function isEnabled(): Bool {
+    return enabledForRequest;
+  }
+
   /**
-   * Registers the after-typing scan and post-generation commit hooks once per
-   * eligible full request. Call inside `Generator.use()` after the
-   * `RequestMeasure` `haxe.filters` boundary is registered so the scan runs
-   * inside `genes.after-typing`.
+   * Registers the post-generation commit hook once per eligible full request;
+   * `Generator.use()` drives `onAfterTypingUnwrapped` from a shared callback.
    */
-  public static function install(): Void {
+  public static function installCommitOnly(): Void {
     if (!enabledForRequest)
       return;
-    if (!afterTypingRegistered) {
-      afterTypingRegistered = true;
-      Context.onAfterTyping(onAfterTyping);
-    }
     if (!commitRegistered) {
       commitRegistered = true;
       Context.onAfterGenerate(commitRequest);
     }
   }
 
-  static function onAfterTyping(types: Array<ModuleType>): Void {
+  /** Runs the after-typing open-monomorph scan on an already-unwrapped wave. */
+  public static function onAfterTypingUnwrapped(unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): Void {
     if (!enabledForRequest)
       return;
     // Scope `posFileCache` to one `onAfterTyping` wave so a forged missing-file
@@ -180,10 +178,9 @@ class WarmMonomorphGuard {
     for (module in GenerationChangeSet.keptModules())
       keptModules.set(module, true);
 
-    for (type in types) {
-      switch type {
-        case TClassDecl(ref):
-          final cls = ref.get();
+    for (decl in unwrapped) {
+      switch decl {
+        case UDClass(cls):
           final file = posFile(cls.pos);
           if (file == null || isTransparentFile(file))
             continue;
@@ -193,18 +190,19 @@ class WarmMonomorphGuard {
           final openFields = collectOpenMonomorphFields(cls);
           if (openFields.length > 0)
             recordDiscoveredOwner(file, cls, openFields);
-        case TEnumDecl(ref):
-          final file = posFile(ref.get().pos);
+        case UDEnum(enm):
+          final file = posFile(enm.pos);
           if (file != null && !isTransparentFile(file))
             requestFiles.set(file, true);
-        case TTypeDecl(ref):
-          final file = posFile(ref.get().pos);
+        case UDTypedef(def):
+          final file = posFile(def.pos);
           if (file != null && !isTransparentFile(file))
             requestFiles.set(file, true);
-        case TAbstract(ref):
-          final file = posFile(ref.get().pos);
+        case UDAbstract(abs):
+          final file = posFile(abs.pos);
           if (file != null && !isTransparentFile(file))
             requestFiles.set(file, true);
+        case UDOther:
       }
     }
   }

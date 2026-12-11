@@ -83,16 +83,17 @@ class ModuleDirectivePlan {
   }
 
   static function capture(types: Array<ModuleType>): Void {
-    for (type in types) {
+    final unwrapped = genes.incremental.ModuleFingerprint.unwrapModuleTypes(types);
+    for (index => type in types) {
       var cl: Null<ClassType> = null;
-      final base: BaseType = switch type {
-        case TClassDecl(ref):
-          final resolved = ref.get();
+      final base: BaseType = switch unwrapped[index] {
+        case UDClass(resolved):
           cl = resolved;
           resolved;
-        case TEnumDecl(ref): ref.get();
-        case TTypeDecl(ref): ref.get();
-        case TAbstract(ref): ref.get();
+        case UDEnum(enm): enm;
+        case UDTypedef(def): def;
+        case UDAbstract(abs): abs;
+        case UDOther: throw 'Unexpected UDOther for ModuleType at index $index';
       };
       if (base.meta.has(METADATA))
         captureOwner(base.module, DependencyPlan.moduleTypeKeyOf(type, base),

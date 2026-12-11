@@ -1685,12 +1685,15 @@ class IncrementalShadow {
     // removed (`ModuleFingerprint.unlisted`). A module whose declarations
     // were all removed gets a fingerprint of this part only, so rule 6 sees
     // it too.
-    final all = TypedModuleInventory.allModules();
-    if (all != null) {
+    final allSnapshot = TypedModuleInventory.allModulesWithFreshUnwrap();
+    if (allSnapshot != null) {
       final isListed = (base: BaseType) ->
         shadow.listedDeclarations.exists(listedKey(base));
-      for (module => list in all) {
-        final text = ModuleFingerprint.unlisted(list, isListed);
+      final freshUnwrapped = allSnapshot.unwrapped;
+      for (module => list in allSnapshot.modules) {
+        final uList = freshUnwrapped == null ? null : freshUnwrapped.get(module);
+        final text = uList != null ? ModuleFingerprint.unlistedDeclarations(uList,
+          isListed) : ModuleFingerprint.unlisted(list, isListed);
         if (text.length == 0)
           continue;
         final known = shadow.fingerprints.get(module);
@@ -2978,7 +2981,8 @@ class IncrementalShadow {
    * as the walk of a full request does.
    */
   public static function previewEntry(module: String, types: Array<Type>,
-      members: String, rootFlags: String): Null<CachedModule> {
+      members: String, rootFlags: String,
+      ?unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>): Null<CachedModule> {
     final shadow = current;
     if (shadow == null || !shadow.active || !shadow.preview)
       return null;
@@ -2987,19 +2991,52 @@ class IncrementalShadow {
       return null;
     shadow.memberLists.set(module, members);
     shadow.rootFlagTexts.set(module, rootFlags);
-    final own: Array<Type> = [];
-    for (type in types) {
-      final base = declarationOf(type);
-      if (base != null && base.module == module)
-        own.push(type);
+    final ownDecls: Array<ModuleFingerprint.UnwrappedDeclaration> = [];
+    var ownExterns: Null<Array<ClassType>> = [];
+    // Safe to reuse `unwrapped` captured at plan start: `ModuleRequest.removeRoots()`
+    // ran before `unwrapTypes(api.types)` and no emission pass mutates the
+    // declaration fields or metadata that `ofExtern`/`ofDeclarations` read.
+    final resolvedDecls = unwrapped != null ? unwrapped : ModuleFingerprint.unwrapTypes(types);
+    for (decl in resolvedDecls) {
+      var base: Null<BaseType> = null;
+      var externCls: Null<ClassType> = null;
+      switch decl {
+        case UDClass(cls):
+          base = cls;
+          if (cls.isExtern)
+            externCls = cls;
+        case UDEnum(enm):
+          base = enm;
+        case UDTypedef(def):
+          base = def;
+        case UDAbstract(abs):
+          base = abs;
+        case UDOther:
+      }
+      if (base != null && base.module == module) {
+        ownDecls.push(decl);
+        if (ownExterns != null) {
+          if (externCls != null)
+            ownExterns.push(externCls);
+          else
+            ownExterns = null;
+        }
+      }
     }
-    final externs = externClasses(own);
-    var fingerprint = externs != null ? ModuleFingerprint.ofExtern(externs) : fingerprintOf(module,
-      own, new Map());
-    final all = TypedModuleInventory.allModules();
-    final typed = all == null ? null : all.get(module);
-    if (typed != null)
-      fingerprint += ModuleFingerprint.unlisted(typed, listed);
+    var fingerprint = ownExterns != null ? ModuleFingerprint.ofExtern(ownExterns) : fingerprintOfDeclarations(module,
+      ownDecls, new Map());
+    final allSnapshot = TypedModuleInventory.allModulesWithFreshUnwrap();
+    if (allSnapshot != null) {
+      final freshUnwrapped = allSnapshot.unwrapped;
+      final uList = freshUnwrapped == null ? null : freshUnwrapped.get(module);
+      if (uList != null) {
+        fingerprint += ModuleFingerprint.unlistedDeclarations(uList, listed);
+      } else {
+        final typed = allSnapshot.modules.get(module);
+        if (typed != null)
+          fingerprint += ModuleFingerprint.unlisted(typed, listed);
+      }
+    }
     return shadow.entryOf(module, list, fingerprint);
   }
 

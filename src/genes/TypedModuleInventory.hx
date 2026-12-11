@@ -496,6 +496,32 @@ class TypedModuleInventory {
     return index();
   }
 
+  /**
+   * Like `allModules`, and when pending declarations are flushed during this
+   * call also returns the freshly unwrapped declarations grouped by module so
+   * `IncrementalShadow` does not copy every compiler record a second time.
+   * When `pending` was already flushed earlier in the request, `unwrapped` is
+   * `null` so callers fall back to fresh `ref.get()` reads (never reusing
+   * pre-DCE or pre-`@:native` copies).
+   */
+  public static function allModulesWithFreshUnwrap(): Null<{
+    final modules: Map<String, Array<Type>>;
+    final unwrapped: Null<Map<String,
+      Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>>>;
+  }> {
+    if (!Context.defined(CompilerInternal.GENERATOR_ACTIVE_DEFINE))
+      return null;
+    if (pending.length == 0 || modules.keys().hasNext()) {
+      if (pending.length > 0)
+        flushPending(null);
+      return {modules: modules, unwrapped: null};
+    }
+    final fresh = new Map<String,
+      Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>>();
+    flushPending(fresh);
+    return {modules: modules, unwrapped: fresh};
+  }
+
   static function known(module: String): Null<Array<Type>> {
     final all = index();
     return all == null ? null : all.get(module);
@@ -508,25 +534,57 @@ class TypedModuleInventory {
     // same compilation server, so they must not answer.
     if (!Context.defined(CompilerInternal.GENERATOR_ACTIVE_DEFINE))
       return null;
-    if (pending.length > 0) {
-      for (types in pending) {
-        for (type in types) {
-          final declared = declaredType(type);
-          final base = baseOf(declared);
-          if (base == null)
-            continue;
-          final found = modules.get(base.module);
-          if (found == null)
-            modules.set(base.module, [declared]);
+    if (pending.length > 0)
+      flushPending(null);
+    return modules;
+  }
+
+  static function flushPending(unwrappedByModule: Null<Map<String,
+    Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>>>): Void {
+    for (types in pending) {
+      for (type in types) {
+        var declared: Type;
+        var module: String;
+        var decl: genes.incremental.ModuleFingerprint.UnwrappedDeclaration;
+        switch type {
+          case TClassDecl(ref):
+            final cls = ref.get();
+            module = cls.module;
+            declared = TInst(ref, [for (param in cls.params) param.t]);
+            decl = UDClass(cls);
+          case TEnumDecl(ref):
+            final enm = ref.get();
+            module = enm.module;
+            declared = TEnum(ref, [for (param in enm.params) param.t]);
+            decl = UDEnum(enm);
+          case TTypeDecl(ref):
+            final def = ref.get();
+            module = def.module;
+            declared = TType(ref, [for (param in def.params) param.t]);
+            decl = UDTypedef(def);
+          case TAbstract(ref):
+            final abs = ref.get();
+            module = abs.module;
+            declared = TAbstract(ref, [for (param in abs.params) param.t]);
+            decl = UDAbstract(abs);
+        }
+        final found = modules.get(module);
+        if (found == null)
+          modules.set(module, [declared]);
+        else
+          found.push(declared);
+        if (unwrappedByModule != null) {
+          final uList = unwrappedByModule.get(module);
+          if (uList == null)
+            unwrappedByModule.set(module, [decl]);
           else
-            found.push(declared);
+            uList.push(decl);
         }
       }
-      pending = [];
-      // New declarations can name an alias that an earlier search missed.
-      aliases = new Map();
     }
-    return modules;
+    pending = [];
+    // New declarations can name an alias that an earlier search missed.
+    aliases = new Map();
   }
 
   /**

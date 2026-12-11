@@ -77,7 +77,6 @@ class WarmMacroDefinerGuard {
 
   static var activeScopeKey: Null<String> = null;
   static var enabledForRequest = false;
-  static var afterTypingRegistered = false;
   static var commitRegistered = false;
   static var afterTypingWave = 0;
   static var discoveredDefiners: Array<String> = [];
@@ -96,7 +95,6 @@ class WarmMacroDefinerGuard {
   public static function beginInit(isModuleRequest: Bool): Void {
     activeScopeKey = null;
     enabledForRequest = false;
-    afterTypingRegistered = false;
     commitRegistered = false;
     afterTypingWave = 0;
     discoveredDefiners = [];
@@ -133,24 +131,27 @@ class WarmMacroDefinerGuard {
     }
   }
 
+  /** True when this guard is active for the current full request. */
+  public static function isEnabled(): Bool {
+    return enabledForRequest;
+  }
+
   /**
-   * Registers the after-typing scan and post-generation commit hooks once per
-   * eligible full request.
+   * Registers the post-generation commit hook once per eligible full request;
+   * `Generator.use()` drives `onAfterTypingUnwrapped` from a shared callback.
    */
-  public static function install(): Void {
+  public static function installCommitOnly(): Void {
     if (!enabledForRequest)
       return;
-    if (!afterTypingRegistered) {
-      afterTypingRegistered = true;
-      Context.onAfterTyping(onAfterTyping);
-    }
     if (!commitRegistered) {
       commitRegistered = true;
       Context.onAfterGenerate(commitRequest);
     }
   }
 
-  static function onAfterTyping(types: Array<ModuleType>): Void {
+  /** Runs the after-typing synthetic-module scan on an already-unwrapped wave. */
+  public static function onAfterTypingUnwrapped(types: Array<ModuleType>,
+      unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): Void {
     if (!enabledForRequest)
       return;
     afterTypingWave++;
@@ -166,16 +167,16 @@ class WarmMacroDefinerGuard {
     final syntheticMap = new Map<String, SyntheticModuleInfo>();
     final importHolders: Array<{module: String, definer: String}> = [];
 
-    for (mt in types) {
+    for (decl in unwrapped) {
       var cls: Null<ClassType> = null;
-      final base: BaseType = switch mt {
-        case TClassDecl(ref):
-          final resolved = ref.get();
+      final base: BaseType = switch decl {
+        case UDClass(resolved):
           cls = resolved;
           resolved;
-        case TEnumDecl(ref): ref.get();
-        case TTypeDecl(ref): ref.get();
-        case TAbstract(ref): ref.get();
+        case UDEnum(enm): enm;
+        case UDTypedef(def): def;
+        case UDAbstract(abs): abs;
+        case UDOther: continue;
       };
       presentModules.set(base.module, true);
       final rawPos = rawPosFile(base.pos);
