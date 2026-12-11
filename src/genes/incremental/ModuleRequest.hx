@@ -2248,9 +2248,9 @@ class ModuleRequest {
     buf.add('{"format":');
     buf.add(format);
     buf.add(',"defines":');
-    addJsonString(buf, defines);
+    JsonWriter.addString(buf, defines);
     buf.add(',"process":');
-    addJsonString(buf, process);
+    JsonWriter.addString(buf, process);
     buf.add(',"typed":[');
     var first = true;
     for (file in files) {
@@ -2261,103 +2261,32 @@ class ModuleRequest {
         buf.add(',');
       first = false;
       buf.add('[');
-      addJsonString(buf, file);
+      JsonWriter.addString(buf, file);
       buf.add(',');
-      addJsonString(buf, content.digest);
+      JsonWriter.addString(buf, content.digest);
       final stat = content.stat;
       if (stat != null) {
         buf.add(',');
         buf.add(stat.size);
         buf.add(',');
-        addJsonFloat(buf, stat.mtime);
+        JsonWriter.addFloat(buf, stat.mtime);
         buf.add(',');
-        addJsonFloat(buf, stat.ctime);
+        JsonWriter.addFloat(buf, stat.ctime);
         buf.add(',');
         buf.add(stat.ino);
         buf.add(',');
-        addJsonFloat(buf, stat.readAt);
+        JsonWriter.addFloat(buf, stat.readAt);
       }
       buf.add(']');
     }
     buf.add('],"typedAlone":');
-    addJsonStringArray(buf, alone);
+    JsonWriter.addCompactStringArray(buf, alone);
     buf.add(',"leftoverRoots":');
-    addJsonStringArray(buf, roots);
+    JsonWriter.addCompactStringArray(buf, roots);
     buf.add(',"deferred":');
-    addJsonStringArray(buf, deferred);
+    JsonWriter.addCompactStringArray(buf, deferred);
     buf.add('}\n');
     return buf.toString();
-  }
-
-  static function addJsonStringArray(buf: StringBuf,
-      items: Array<String>): Void {
-    buf.add('[');
-    for (index in 0...items.length) {
-      if (index > 0)
-        buf.add(',');
-      addJsonString(buf, items[index]);
-    }
-    buf.add(']');
-  }
-
-  static inline function addJsonFloat(buf: StringBuf, value: Float): Void {
-    if (Math.isFinite(value))
-      buf.add(value);
-    else
-      buf.add('null');
-  }
-
-  static function addJsonString(buf: StringBuf, value: String): Void {
-    final len = value.length;
-    var index = 0;
-    var start = 0;
-    var needsEscape = false;
-    while (index < len) {
-      final code = StringTools.fastCodeAt(value, index);
-      if (code < 0x20 || code == 34 || code == 92) {
-        needsEscape = true;
-        break;
-      }
-      index++;
-    }
-    if (!needsEscape) {
-      buf.add('"');
-      buf.add(value);
-      buf.add('"');
-      return;
-    }
-    buf.add('"');
-    while (index < len) {
-      final code = StringTools.fastCodeAt(value, index);
-      if (code < 0x20 || code == 34 || code == 92) {
-        if (index > start)
-          buf.addSub(value, start, index - start);
-        switch code {
-          case 34:
-            buf.add('\\"');
-          case 92:
-            buf.add('\\\\');
-          case 10:
-            buf.add('\\n');
-          case 13:
-            buf.add('\\r');
-          case 9:
-            buf.add('\\t');
-          case 8:
-            buf.add('\\b');
-          case 12:
-            buf.add('\\f');
-          default:
-            buf.add('\\u00');
-            buf.add(StringTools.hex(code, 2).toLowerCase());
-        }
-        start = index + 1;
-      }
-      index++;
-    }
-    if (len > start)
-      buf.addSub(value, start, len - start);
-    buf.add('"');
   }
 
   /**
@@ -5748,6 +5677,7 @@ class ModuleRequest {
       final baseName = Path.withoutDirectory(source);
       final rawDir = Path.directory(source);
       final canDedupeDir = source.length > 0
+        && baseName.length > 0
         && !StringTools.endsWith(source, '/')
         && !StringTools.endsWith(source, '\\')
         && baseName != '.'
@@ -7517,7 +7447,7 @@ class ModuleRequest {
     };
     settleRetypeMark(descriptor.path);
     save(IncrementalRequest.generationReportPath(descriptor.path),
-      Json.stringify(report, null, '  ') + '\n');
+      JsonWriter.encodeModuleRequestReport(report));
     writeRecordsText(descriptor);
   }
 
@@ -7543,7 +7473,7 @@ class ModuleRequest {
       measure: RequestMeasure.report()
     };
     save(descriptor.path + '.module-records.json',
-      Json.stringify(report, null, '  ') + '\n');
+      JsonWriter.encodeModuleRecordsReport(report));
   }
 
   /** The suffix of the records text (`recordsText`), after the descriptor path. */

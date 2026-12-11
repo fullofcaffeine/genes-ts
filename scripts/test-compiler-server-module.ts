@@ -1159,7 +1159,10 @@ function readTheme(report: ModuleReport, label: string): void {
  *   the next one does not make Haxe type its folder again.
  */
 function sameBytesGroups(): ReadonlyArray<Group> {
-  const now = (): number => Math.floor(Date.now() / 1000);
+  // Advance past both wall time and the monotonic `touch()` clock, which
+  // `runGroup` bumps by +2 s per custom `group.files` entry and can otherwise
+  // collide with `now() + 5` / `now() + 10` on the same whole second.
+  const now = (): number => Math.max(clock, Math.floor(Date.now() / 1000));
   return [
     {
       // genes-f8vc.14.13: a same-bytes save changes file time so Haxe 4.3.7
