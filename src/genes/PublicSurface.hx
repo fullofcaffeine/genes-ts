@@ -728,10 +728,19 @@ class PublicSurface {
           for (cl in pendingInterfaceRetain)
             retainInterfaceContract(cl);
         } else {
-          for (type in types) {
-            switch type {
-              case TClassDecl(ref): retainInterfaceContract(ref.get());
-              default:
+          final unwrapped = declarations.unwrapped;
+          if (unwrapped != null && unwrapped.length == types.length) {
+            for (decl in unwrapped)
+              switch decl {
+                case UDClass(cl): retainInterfaceContract(cl);
+                default:
+              }
+          } else {
+            for (type in types) {
+              switch type {
+                case TClassDecl(ref): retainInterfaceContract(ref.get());
+                default:
+              }
             }
           }
         }

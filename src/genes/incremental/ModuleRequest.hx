@@ -1944,6 +1944,8 @@ class ModuleRequest {
    * (`ProgramRoots.beginRequest`).
    */
   static function noteDeclarationless(): Void {
+    if (!ProgramRoots.hasBeginListed())
+      return;
     final files = ProgramRoots.declarationless(GenerationChangeSet.observedModules());
     if (files.length == 0)
       return;
@@ -2227,25 +2229,135 @@ class ModuleRequest {
    * Times are milliseconds, and Haxe's JSON keeps them exactly.
    */
   static function encodeCacheFacts(): String {
-    final files = [for (file in typedDigests.keys()) file];
+    return encodeCacheFactsPayload(CACHE_FACTS_FORMAT, cacheFactsKey,
+      cacheFactsToken, typedDigests, typedAlone, leftoverRoots, deferredFiles);
+  }
+
+  /**
+   * Direct typed JSON serializer for `CacheFacts` (`encodeCacheFacts`),
+   * matching `haxe.Json.stringify` without dynamic reflection or boxed
+   * `EitherType` arrays.
+   */
+  public static function encodeCacheFactsPayload(format: Int, defines: String,
+      process: String, digests: Map<String, SourceContent>,
+      alone: Array<String>, roots: Array<String>,
+      deferred: Array<String>): String {
+    final files = [for (file in digests.keys()) file];
     files.sort(compareStrings);
-    final typed: Array<Array<haxe.extern.EitherType<String, Float>>> = [];
+    final buf = new StringBuf();
+    buf.add('{"format":');
+    buf.add(format);
+    buf.add(',"defines":');
+    addJsonString(buf, defines);
+    buf.add(',"process":');
+    addJsonString(buf, process);
+    buf.add(',"typed":[');
+    var first = true;
     for (file in files) {
-      final content = typedDigests.get(file);
+      final content = digests.get(file);
       if (content == null)
         continue;
+      if (!first)
+        buf.add(',');
+      first = false;
+      buf.add('[');
+      addJsonString(buf, file);
+      buf.add(',');
+      addJsonString(buf, content.digest);
       final stat = content.stat;
-      typed.push(stat == null ? [file, content.digest] : [file, content.digest, stat.size, stat.mtime, stat.ctime, stat.ino, stat.readAt]);
+      if (stat != null) {
+        buf.add(',');
+        buf.add(stat.size);
+        buf.add(',');
+        addJsonFloat(buf, stat.mtime);
+        buf.add(',');
+        addJsonFloat(buf, stat.ctime);
+        buf.add(',');
+        buf.add(stat.ino);
+        buf.add(',');
+        addJsonFloat(buf, stat.readAt);
+      }
+      buf.add(']');
     }
-    return Json.stringify({
-      format: CACHE_FACTS_FORMAT,
-      defines: cacheFactsKey,
-      process: cacheFactsToken,
-      typed: typed,
-      typedAlone: typedAlone,
-      leftoverRoots: leftoverRoots,
-      deferred: deferredFiles
-    }) + '\n';
+    buf.add('],"typedAlone":');
+    addJsonStringArray(buf, alone);
+    buf.add(',"leftoverRoots":');
+    addJsonStringArray(buf, roots);
+    buf.add(',"deferred":');
+    addJsonStringArray(buf, deferred);
+    buf.add('}\n');
+    return buf.toString();
+  }
+
+  static function addJsonStringArray(buf: StringBuf,
+      items: Array<String>): Void {
+    buf.add('[');
+    for (index in 0...items.length) {
+      if (index > 0)
+        buf.add(',');
+      addJsonString(buf, items[index]);
+    }
+    buf.add(']');
+  }
+
+  static inline function addJsonFloat(buf: StringBuf, value: Float): Void {
+    if (Math.isFinite(value))
+      buf.add(value);
+    else
+      buf.add('null');
+  }
+
+  static function addJsonString(buf: StringBuf, value: String): Void {
+    final len = value.length;
+    var index = 0;
+    var start = 0;
+    var needsEscape = false;
+    while (index < len) {
+      final code = StringTools.fastCodeAt(value, index);
+      if (code < 0x20 || code == 34 || code == 92) {
+        needsEscape = true;
+        break;
+      }
+      index++;
+    }
+    if (!needsEscape) {
+      buf.add('"');
+      buf.add(value);
+      buf.add('"');
+      return;
+    }
+    buf.add('"');
+    while (index < len) {
+      final code = StringTools.fastCodeAt(value, index);
+      if (code < 0x20 || code == 34 || code == 92) {
+        if (index > start)
+          buf.addSub(value, start, index - start);
+        switch code {
+          case 34:
+            buf.add('\\"');
+          case 92:
+            buf.add('\\\\');
+          case 10:
+            buf.add('\\n');
+          case 13:
+            buf.add('\\r');
+          case 9:
+            buf.add('\\t');
+          case 8:
+            buf.add('\\b');
+          case 12:
+            buf.add('\\f');
+          default:
+            buf.add('\\u00');
+            buf.add(StringTools.hex(code, 2).toLowerCase());
+        }
+        start = index + 1;
+      }
+      index++;
+    }
+    if (len > start)
+      buf.addSub(value, start, len - start);
+    buf.add('"');
   }
 
   /**
@@ -2526,6 +2638,8 @@ class ModuleRequest {
    * `mr/Fresh.hx`, saved with its modification time kept, was parsed again.
    */
   static function keptStaleModules(): Array<String> {
+    if (!invalidatedFiles.keys().hasNext())
+      return [];
     return [
       for (module in GenerationChangeSet.keptModules())
         if (invalidatedFiles.exists(Path.normalize(moduleFiles.get(module) ?? '')))
@@ -5620,24 +5734,48 @@ class ModuleRequest {
    * Returns the `import.hx` paths that can apply to `sources`: one in each
    * folder from the folder of a source up to the class path that holds it.
    */
-  static function importFilesOf(sources: Array<String>): Array<String> {
-    final roots = [
-      for (entry in Context.getClassPath())
-        PathUtil.normalize(FileSystem.absolutePath(entry.length == 0 ? '.' : entry))
-    ];
+  public static function importFilesOf(sources: Array<String>): Array<String> {
+    final roots: Array<{root: String, prefix: String}> = [];
+    for (entry in Context.getClassPath()) {
+      final norm = PathUtil.normalize(FileSystem.absolutePath(entry.length == 0 ? '.' : entry));
+      final prefix = StringTools.endsWith(norm, '/') ? norm : norm + '/';
+      roots.push({root: norm, prefix: prefix});
+    }
     final found = new Map<String, Bool>();
+    final seenSourceDirs = new Map<String, Bool>();
+    final walkedFolders = new Map<String, Bool>();
     for (source in sources) {
+      final baseName = Path.withoutDirectory(source);
+      final rawDir = Path.directory(source);
+      final canDedupeDir = source.length > 0
+        && !StringTools.endsWith(source, '/')
+        && !StringTools.endsWith(source, '\\')
+        && baseName != '.'
+        && baseName != '..'
+        && (rawDir.length > 0 || source.indexOf(':') < 0);
+      if (canDedupeDir) {
+        if (seenSourceDirs.exists(rawDir))
+          continue;
+        seenSourceDirs.set(rawDir, true);
+      }
       final absolute = PathUtil.normalize(FileSystem.absolutePath(source));
       var root: Null<String> = null;
       for (candidate in roots)
-        if (StringTools.startsWith(absolute, candidate + '/')
-          && (root == null || candidate.length > root.length))
-          root = candidate;
+        if (StringTools.startsWith(absolute, candidate.prefix)
+          && (root == null || candidate.root.length > root.length))
+          root = candidate.root;
       if (root == null)
         continue;
       var folder = Path.directory(absolute);
       while (folder.length >= root.length) {
-        found.set(Path.join([folder, 'import.hx']), true);
+        final walkKey = folder + '\x00' + root;
+        if (walkedFolders.exists(walkKey))
+          break;
+        walkedFolders.set(walkKey, true);
+        found.set(StringTools.endsWith(folder, '/') ? folder
+          + 'import.hx' : folder
+          + '/import.hx',
+          true);
         if (folder == root)
           break;
         folder = Path.directory(folder);
@@ -5749,7 +5887,8 @@ class ModuleRequest {
    */
   public static function decideBeforePlan(module: String, rootModule: String,
       targetTypes: Array<Type>, allTypes: Array<Type>, outputFolder: String,
-      hasMain: Bool): PrePlanDecision {
+      hasMain: Bool,
+      ?unwrappedAll: Array<ModuleFingerprint.UnwrappedDeclaration>): PrePlanDecision {
     function stop(code: String, reason: String): PrePlanDecision {
       return {
         refusal: {code: code, reason: reason},
@@ -5821,9 +5960,13 @@ class ModuleRequest {
     for (name in GenerationChangeSet.retypedModules()) {
       if (name == module)
         continue;
-      final declarations = typesOf(allTypes, name);
       final stored = GenerationCache.storedFingerprint(name);
-      final externs = externClassesOf(declarations);
+      final externs = if (unwrappedAll != null
+        && unwrappedAll.length == allTypes.length) {
+        externClassesOfUnwrapped(unwrappedAll, name);
+      } else {
+        externClassesOf(typesOf(allTypes, name));
+      };
       if (externs != null && stored != null
         && IncrementalShadow.previewExternFingerprint(name, externs) == stored)
         redefined.set(name, true);
@@ -7673,7 +7816,7 @@ class ModuleRequest {
     return keptLinesDeclarations(ModuleFingerprint.unwrapTypes(types));
   }
 
-  static function keptLinesDeclarations(declarations: Array<ModuleFingerprint.UnwrappedDeclaration>): Array<String> {
+  public static function keptLinesDeclarations(declarations: Array<ModuleFingerprint.UnwrappedDeclaration>): Array<String> {
     final lines = [];
     for (decl in declarations)
       switch decl {
@@ -8161,6 +8304,26 @@ class ModuleRequest {
    * is an extern class, or `null` otherwise.
    * `IncrementalShadow.previewExternFingerprint` reads the classes.
    */
+  static function externClassesOfUnwrapped(declarations: Array<ModuleFingerprint.UnwrappedDeclaration>,
+      module: String): Null<Array<ClassType>> {
+    final classes: Array<ClassType> = [];
+    for (decl in declarations)
+      switch decl {
+        case UDClass(cls) if (cls.module == module):
+          if (!cls.isExtern)
+            return null;
+          classes.push(cls);
+        case UDEnum(enm) if (enm.module == module):
+          return null;
+        case UDTypedef(def) if (def.module == module):
+          return null;
+        case UDAbstract(abs) if (abs.module == module):
+          return null;
+        default:
+      }
+    return classes.length == 0 ? null : classes;
+  }
+
   static function externClassesOf(types: Array<Type>): Null<Array<ClassType>> {
     if (types.length == 0)
       return null;

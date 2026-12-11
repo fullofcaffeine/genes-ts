@@ -254,6 +254,47 @@ class AfterTypingPasses {
   static var classPassNames: Array<String> = [];
   static var declarationPasses: Array<AfterTypingDeclarations->Void> = [];
   static var declarationPassNames: Array<String> = [];
+  static var waveUnwrapActive = false;
+  static var waveUnwrapped: Null<Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>> = null;
+
+  /**
+   * Opens a contiguous Genes `onAfterTyping` wave bracket registered by
+   * `Generator.use()` so `AfterTypingPasses`, `ModuleDirectivePlan`, and the
+   * warm guards share one `ref.get()` unwrap per wave.
+   */
+  public static function beginWaveUnwrap(): Void {
+    waveUnwrapActive = true;
+    waveUnwrapped = null;
+  }
+
+  /** Closes and clears the wave unwrap bracket so no `Type` survives the wave. */
+  public static function endWaveUnwrap(): Void {
+    waveUnwrapActive = false;
+    waveUnwrapped = null;
+  }
+
+  /** Publishes an already-unwrapped wave into the active bracket. */
+  static function cacheWaveUnwrapped(types: Array<ModuleType>,
+      unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): Void {
+    if (waveUnwrapActive && unwrapped.length == types.length)
+      waveUnwrapped = unwrapped;
+  }
+
+  /**
+   * Returns the unwrapped declarations for `types` from the active wave
+   * bracket, unwrapping and caching on first use; outside an active bracket,
+   * always unwraps fresh.
+   */
+  public static function unwrapWave(types: Array<ModuleType>): Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration> {
+    if (!waveUnwrapActive)
+      return genes.incremental.ModuleFingerprint.unwrapModuleTypes(types);
+    final cached = waveUnwrapped;
+    if (cached != null && cached.length == types.length)
+      return cached;
+    final fresh = genes.incremental.ModuleFingerprint.unwrapModuleTypes(types);
+    waveUnwrapped = fresh;
+    return fresh;
+  }
 
   /**
    * Adds one pass for the current compilation.
@@ -289,6 +330,13 @@ class AfterTypingPasses {
     final endStamps = RequestMeasure.open('genes.after-typing.stamps');
     final observed = GenerationChangeSet.observe(types);
     endStamps();
+    final observedUnwrapped = observed == null ? null : [
+      for (seen in observed)
+        seen.unwrapped
+    ];
+    if (observedUnwrapped != null)
+      cacheWaveUnwrapped(types, observedUnwrapped);
+    final waveDecls = observedUnwrapped != null ? observedUnwrapped : (waveUnwrapActive ? unwrapWave(types) : null);
     final endWalk = RequestMeasure.open('genes.after-typing.walk');
     final passPhases = RequestMeasure.active ? [
       for (name in classPassNames)
@@ -305,9 +353,15 @@ class AfterTypingPasses {
         case TClassDecl(reference):
           final seen = observed == null ? null : observed[index];
           final record = seen == null ? null : seen.type;
-          final current = seen == null
-            || record == null ? new AfterTypingClass(reference.get()) : new AfterTypingClass(record,
-              seen.stamp, type, seen.parts);
+          final current = if (seen != null && record != null) {
+            new AfterTypingClass(record, seen.stamp, type, seen.parts);
+          } else {
+            final fallbackCls = if (waveDecls != null) switch waveDecls[index] {
+              case UDClass(resolved): resolved;
+              default: reference.get();
+            } else reference.get();
+            new AfterTypingClass(fallbackCls);
+          };
           if (current.stamp != null && !ModuleRequest.skipsMemberRead(current)) {
             final endMembers = RequestMeasure.open('genes.after-typing.members');
             GenerationChangeSet.readMembers(current.memberList);
@@ -341,10 +395,7 @@ class AfterTypingPasses {
     final declarations: AfterTypingDeclarations = {
       types: types,
       stamps: observed == null ? null : [for (seen in observed) seen.stamp],
-      unwrapped: observed == null ? null : [
-        for (seen in observed)
-          seen.unwrapped
-      ]
+      unwrapped: waveDecls
     };
     if (classSeconds == null) {
       for (visit in declarationPasses)

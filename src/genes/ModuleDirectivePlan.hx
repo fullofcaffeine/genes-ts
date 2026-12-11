@@ -69,7 +69,7 @@ class ModuleDirectivePlan {
   }
 
   /** Resets and installs the pre-DCE metadata capture for one compilation. */
-  public static function install(): Void {
+  public static function install(useWaveCache = false): Void {
     ownersByModule = new Map();
     seenOwners = new Map();
     plans = new Map();
@@ -77,13 +77,13 @@ class ModuleDirectivePlan {
     // A phase of the request measure (`RequestMeasure`) when one runs.
     Context.onAfterTyping(types -> {
       final end = genes.incremental.RequestMeasure.open('genes.after-typing.module-directives');
-      capture(types);
+      capture(types, useWaveCache);
       end();
     });
   }
 
-  static function capture(types: Array<ModuleType>): Void {
-    final unwrapped = genes.incremental.ModuleFingerprint.unwrapModuleTypes(types);
+  static function capture(types: Array<ModuleType>, useWaveCache: Bool): Void {
+    final unwrapped = useWaveCache ? AfterTypingPasses.unwrapWave(types) : genes.incremental.ModuleFingerprint.unwrapModuleTypes(types);
     for (index => type in types) {
       var cl: Null<ClassType> = null;
       final base: BaseType = switch unwrapped[index] {

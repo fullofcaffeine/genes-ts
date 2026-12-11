@@ -7533,10 +7533,12 @@ async function runMeasureRepeats(
     const wordSpread = (Math.max(...words) - Math.min(...words)) / Math.min(...words);
     // OCaml 5.1 adds the unused tail of the minor heap (up to 262,144 words
     // with Haxe's default minor heap) at each minor collection (`RequestMeasure`).
-    // When equal repeats cross one minor-collection boundary differently
-    // (`collectionSpread === 1`), `words` can shift by up to one minor heap.
+    // Either crossing one minor-collection boundary differently
+    // (`collectionSpread === 1`) or an incremental major GC cycle finishing
+    // mid-minor-heap on one of the three equal repeats (`collectionSpread === 0`)
+    // can shift `words` by up to one minor heap without any real allocation drift.
     const minorHeapWords = 262_144;
-    const maxWordSpread = 0.005 + (collectionSpread * minorHeapWords) / Math.min(...words);
+    const maxWordSpread = 0.005 + (Math.max(1, collectionSpread) * minorHeapWords) / Math.min(...words);
     ok(collectionSpread <= 1,
       `measure repeats: minor collections ${collections.join(", ")} differ by ${collectionSpread}`);
     ok(wordSpread <= maxWordSpread,

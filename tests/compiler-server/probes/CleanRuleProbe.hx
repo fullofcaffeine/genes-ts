@@ -66,6 +66,7 @@ class CleanRuleProbe {
     checkStepInputs();
     checkWarmGuardStamps();
     checkSlice6Caching();
+    checkSlice7();
     Sys.println('clean-rule-probe:ok ($cases cases)');
   }
 
@@ -1564,6 +1565,187 @@ class CleanRuleProbe {
     expectText('Generator.sentinelKeyFor exact SHA-256 after cap reset',
       expectedSentinel,
       @:privateAccess genes.Generator.sentinelKeyFor(samplePath));
+  }
+
+  /**
+   * Regression tests for Slice 7 optimizations:
+   * - Direct typed `ModuleRequest.encodeCacheFactsPayload` JSON serializer
+   *   matches `haxe.Json.stringify` and round-trips through `decodeCacheFacts`
+   *   for plain paths, Windows backslashes, quotes, control chars, UTF-8,
+   *   and non-finite floats.
+   * - `ModuleRequest.importFilesOf` deduplicates same-directory sources
+   *   without altering the sorted `import.hx` result.
+   * - `AfterTypingPasses` wave unwrap bracket shares one unwrap inside the
+   *   bracket, re-unwraps on length mismatch, and resets outside the bracket.
+   * - `ProgramRoots.hasBeginListed` / `declarationless` fast-return empty.
+   */
+  static function checkSlice7(): Void {
+    final digests = new Map<String,
+      genes.incremental.ModuleRequest.SourceContent>();
+    digests.set('/proj/src/mr/Button.hx', {
+      digest: 'abc123',
+      stat: {
+        size: 412,
+        mtime: 1763190000123.5,
+        ctime: 1763190000456.0,
+        ino: 987654,
+        readAt: 1763190001000.25
+      }
+    });
+    digests.set('C:\\work\\café\\"q"\n\r\t\x08\x0c\x01\\A.hx', {
+      digest: 'missing',
+      stat: null
+    });
+    final alone = ['/proj/src/mr/Alone.hx'];
+    final roots = ['mr.Button'];
+    final deferred = ['/proj/src/mr/Def"1.hx'];
+    final encoded = genes.incremental.ModuleRequest.encodeCacheFactsPayload(2,
+      'def-key', 'proc-token', digests, alone, roots, deferred);
+    final decoded = @:privateAccess genes.incremental.ModuleRequest.decodeCacheFacts(encoded);
+    if (decoded == null) {
+      fail('encodeCacheFactsPayload round-trip', 'non-null CacheFacts', 'null');
+    } else {
+      expectText('encodeCacheFactsPayload defines', 'def-key', decoded.defines);
+      expectText('encodeCacheFactsPayload process', 'proc-token',
+        decoded.process);
+      expectText('encodeCacheFactsPayload typed count', '2',
+        Std.string(decoded.typed.length));
+      expectText('encodeCacheFactsPayload sorted key 0',
+        '/proj/src/mr/Button.hx', decoded.typed[0].file);
+      expectText('encodeCacheFactsPayload sorted key 1 (escaped)',
+        'C:\\work\\café\\"q"\n\r\t\x08\x0c\x01\\A.hx', decoded.typed[1].file);
+      expectText('encodeCacheFactsPayload stat size', '412',
+        decoded.typed[0].content.stat == null ? 'null' : Std.string(decoded.typed[0].content.stat.size));
+      expectText('encodeCacheFactsPayload deferred escaped',
+        '/proj/src/mr/Def"1.hx', decoded.deferred.join(','));
+    }
+    final expectedJson = haxe.Json.stringify({
+      format: 2,
+      defines: 'def-key',
+      process: 'proc-token',
+      typed: ([
+        [
+          '/proj/src/mr/Button.hx',
+          'abc123',
+          412,
+          1763190000123.5,
+          1763190000456.0,
+          987654,
+          1763190001000.25
+        ],
+        ['C:\\work\\café\\"q"\n\r\t\x08\x0c\x01\\A.hx', 'missing']
+      ] : Array<Array<Dynamic>>),
+      typedAlone: alone,
+      leftoverRoots: roots,
+      deferred: deferred
+    }) + '\n';
+    expectText('encodeCacheFactsPayload matches Json.stringify parsed value',
+      haxe.Json.stringify(haxe.Json.parse(expectedJson)),
+      haxe.Json.stringify(haxe.Json.parse(encoded)));
+
+    final nonFiniteDigests = new Map<String,
+      genes.incremental.ModuleRequest.SourceContent>();
+    nonFiniteDigests.set('/proj/src/BadFloat.hx', {
+      digest: 'f1',
+      stat: {
+        size: 1,
+        mtime: Math.NaN,
+        ctime: Math.POSITIVE_INFINITY,
+        ino: 2,
+        readAt: Math.NEGATIVE_INFINITY
+      }
+    });
+    nonFiniteDigests.set('/proj/src/Zero🚀\x00"q".hx', {
+      digest: 'z0',
+      stat: {
+        size: 0,
+        mtime: 0.0,
+        ctime: 0.0,
+        ino: 0,
+        readAt: 0.0
+      }
+    });
+    final nonFiniteEncoded = genes.incremental.ModuleRequest.encodeCacheFactsPayload(2,
+      'k', 'p', nonFiniteDigests, [], [], []);
+    final parsedNonFinite: Dynamic = haxe.Json.parse(nonFiniteEncoded);
+    final typedRows: Array<Dynamic> = Reflect.field(parsedNonFinite, 'typed');
+    final badRow: Array<Dynamic> = typedRows[0];
+    final zeroRow: Array<Dynamic> = typedRows[1];
+    expectText('encodeCacheFactsPayload encodes NaN as null', 'null',
+      Std.string(badRow[3]));
+    expectText('encodeCacheFactsPayload encodes +Inf as null', 'null',
+      Std.string(badRow[4]));
+    expectText('encodeCacheFactsPayload encodes -Inf as null', 'null',
+      Std.string(badRow[6]));
+    expectText('encodeCacheFactsPayload preserves 4-byte UTF-8 and NUL',
+      '/proj/src/Zero🚀\x00"q".hx', Std.string(zeroRow[0]));
+    expectText('encodeCacheFactsPayload encodes 0.0 cleanly', '0',
+      Std.string(zeroRow[3]));
+    final emptyEncoded = genes.incremental.ModuleRequest.encodeCacheFactsPayload(2,
+      '', '', new Map(), [], [], []);
+    expectText('encodeCacheFactsPayload empty digests',
+      '{"format":2,"defines":"","process":"","typed":[],"typedAlone":[],"leftoverRoots":[],"deferred":[]}\n',
+      emptyEncoded);
+
+    // `ModuleRequest.importFilesOf` deduplication parity.
+    expectText('importFilesOf empty list', '',
+      genes.incremental.ModuleRequest.importFilesOf([]).join(','));
+    final sampleA = 'src/genes/Generator.hx';
+    final sampleB = 'src/genes/Module.hx';
+    final sampleSub = 'src/genes/incremental/ModuleRequest.hx';
+    final singleImports = genes.incremental.ModuleRequest.importFilesOf([sampleA]);
+    final dupImports = genes.incremental.ModuleRequest.importFilesOf([sampleA, sampleB]);
+    expectText('importFilesOf dedupes same-directory sources',
+      singleImports.join('\n'), dupImports.join('\n'));
+    final dotEdgeImports = genes.incremental.ModuleRequest.importFilesOf(['src/genes/.', sampleA]);
+    expectText('importFilesOf does not skip file after trailing dot segment',
+      singleImports.join('\n'), dotEdgeImports.join('\n'));
+    final nestedImports = genes.incremental.ModuleRequest.importFilesOf([sampleA, sampleSub, sampleB]);
+    final nestedDirect = genes.incremental.ModuleRequest.importFilesOf([sampleSub]);
+    expectText('importFilesOf nested directory includes parent imports',
+      nestedDirect.join('\n'), nestedImports.join('\n'));
+
+    // `AfterTypingPasses` wave unwrap bracket lifecycle.
+    final typeOne: Array<haxe.macro.Type.ModuleType> = switch Context.getType('inc.TsTyped') {
+      case TInst(ref, _): [TClassDecl(ref)];
+      default: [];
+    };
+    final typeTwo: Array<haxe.macro.Type.ModuleType> = switch Context.getType('inc.Shade') {
+      case TAbstract(ref, _): typeOne.concat([TAbstract(ref)]);
+      default: typeOne;
+    };
+    genes.AfterTypingPasses.endWaveUnwrap();
+    final outside1 = genes.AfterTypingPasses.unwrapWave(typeOne);
+    final outside2 = genes.AfterTypingPasses.unwrapWave(typeOne);
+    expectText('unwrapWave outside bracket returns fresh array', 'true',
+      Std.string(outside1 != outside2));
+    genes.AfterTypingPasses.beginWaveUnwrap();
+    final inside1 = genes.AfterTypingPasses.unwrapWave(typeOne);
+    final inside2 = genes.AfterTypingPasses.unwrapWave(typeOne);
+    expectText('unwrapWave inside bracket reuses cached array', 'true',
+      Std.string(inside1 == inside2));
+    final insideDifferentLen = genes.AfterTypingPasses.unwrapWave(typeTwo);
+    expectText('unwrapWave re-unwraps on length mismatch',
+      Std.string(typeTwo.length), Std.string(insideDifferentLen.length));
+    genes.AfterTypingPasses.endWaveUnwrap();
+    final afterEnd = genes.AfterTypingPasses.unwrapWave(typeOne);
+    expectText('unwrapWave after endWaveUnwrap returns fresh array', 'true',
+      Std.string(afterEnd != inside1));
+
+    // `ProgramRoots.hasBeginListed` / `declarationless` empty fast path.
+    final prevBeginListed = @:privateAccess genes.incremental.ProgramRoots.beginListed;
+    try {
+      @:privateAccess genes.incremental.ProgramRoots.beginListed = new Map();
+      expectText('ProgramRoots.hasBeginListed false when empty', 'false',
+        Std.string(genes.incremental.ProgramRoots.hasBeginListed()));
+      expectText('ProgramRoots.declarationless empty fast path', '0',
+        Std.string(genes.incremental.ProgramRoots.declarationless(['inc.TsTyped'])
+          .length));
+    } catch (error:haxe.Exception) {
+      @:privateAccess genes.incremental.ProgramRoots.beginListed = prevBeginListed;
+      throw error;
+    }
+    @:privateAccess genes.incremental.ProgramRoots.beginListed = prevBeginListed;
   }
 
   static function fail(name: String, wanted: String, actual: String): Void {

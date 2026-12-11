@@ -774,12 +774,15 @@ class ModuleFingerprint {
     addMeta(buffer, field.meta);
     addConstraintText(buffer, field.params);
     addAnonymousText(buffer, field.type);
-    final overloads = field.overloads.get();
-    for (signature in overloads) {
-      buffer.add(' overload');
-      addMeta(buffer, signature.meta);
-      addConstraintText(buffer, signature.params);
-      addAnonymousText(buffer, signature.type);
+    switch field.kind {
+      case FMethod(_):
+        for (signature in field.overloads.get()) {
+          buffer.add(' overload');
+          addMeta(buffer, signature.meta);
+          addConstraintText(buffer, signature.params);
+          addAnonymousText(buffer, signature.type);
+        }
+      case FVar(_, _):
     }
   }
 
@@ -1156,8 +1159,11 @@ class ModuleFingerprint {
       field: ClassField): Void {
     final ownMeta = metaText(field.meta);
     final ownAnon = anonymousText(field.type);
-    final overloadList = field.overloads.get();
-    if (overloadList.length == 0) {
+    final overloadList = switch field.kind {
+      case FMethod(_): field.overloads.get();
+      case FVar(_, _): null;
+    };
+    if (overloadList == null || overloadList.length == 0) {
       if (ownMeta.length == 0 && ownAnon.length == 0)
         return;
       buffer.add(' ');
