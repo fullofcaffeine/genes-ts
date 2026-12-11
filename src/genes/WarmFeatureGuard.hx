@@ -53,8 +53,10 @@ private typedef RequestFeatureState = {
  * - On a cold build (`!isWarmRequest`), `api.hasFeature` is trusted directly,
  *   and `DependencyPlanBuilder` passively records each kept module's
  *   `__define_feature__` calls into a persistent plain-string cache keyed by
- *   the module's post-DCE member list (`keptKey`) and the first
- *   `:genes.generate` typing generation stamp (`stampKey`) of its classes.
+ *   the module's post-DCE member list (`keptKey`) and each kept class's
+ *   validated stamp (`stampKey`: `GenerationChangeSet.provenDeclarationStamp`
+ *   when `-D genes.dev_incremental` is active, else the oldest valid
+ *   `:genes.generate(N, nonce, key)` stamp).
  * - On a warm build, when `api.hasFeature(feature)` returns `true` for a
  *   feature known to come from `__define_feature__` (and not added during this
  *   request via `api.addFeature`), `WarmFeatureGuard` computes the exact set
@@ -95,7 +97,8 @@ class WarmFeatureGuard {
 
   /**
    * Per-declaration cached member type-parameter presence masks (plain strings
-   * and ints only, keyed by declaration key and validated exclusively against
+   * and ints only, active only under `-D genes.dev_incremental`, keyed by
+   * declaration key and validated exclusively against
    * `GenerationChangeSet.provenDeclarationStamp` — requiring a unique,
    * non-foreign, `sameObject`-proven stamp) so `clearTypeParamUsed` skips
    * `fields.get()` / `statics.get()` / `constructor.get()` / `overloads.get()`
@@ -494,7 +497,7 @@ class WarmFeatureGuard {
           final cls = ref.get();
           if (cls.isExtern || cls.isInterface)
             continue;
-          final fullName = TypeUtil.baseTypeFullName(cls);
+          final fullName = originalClassFullName(cls);
           final declKey = 'class:' + fullName;
           final stamp = incremental ? genes.incremental.GenerationChangeSet.provenDeclarationStamp(declKey) : oldestGenerationStamp(cls.meta,
             currentNonce, declKey);
@@ -768,6 +771,27 @@ class WarmFeatureGuard {
         default:
       }
     }
+  }
+
+  /**
+   * Returns `cls`'s pre-`Filters.rename_types` `module.name` key by reading
+   * the declared name segment from `:realPath` when Haxe renamed a `@:native`
+   * class before generation.
+   */
+  static function originalClassFullName(cls: ClassType): String {
+    for (entry in cls.meta.extract(':realPath')) {
+      final params = entry.params;
+      if (params != null && params.length == 1) {
+        switch params[0].expr {
+          case EConst(CString(path, _)):
+            final dot = path.lastIndexOf('.');
+            final declaredName = dot >= 0 ? path.substr(dot + 1) : path;
+            return cls.module + '.' + declaredName;
+          default:
+        }
+      }
+    }
+    return TypeUtil.baseTypeFullName(cls);
   }
 
   static function realDotPath(cls: ClassType): String {

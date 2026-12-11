@@ -86,7 +86,6 @@ class WarmMonomorphGuard {
   static var requestChangedFiles: Array<String> = [];
   static var requestArgsChanged = false;
   static var enabledForRequest = false;
-  static var afterTypingRegistered = false;
   static var commitRegistered = false;
   static var genesRootCached: Null<String> = null;
   static var genesRootChecked = false;
@@ -107,7 +106,6 @@ class WarmMonomorphGuard {
     requestChangedFiles = [];
     requestArgsChanged = false;
     enabledForRequest = false;
-    afterTypingRegistered = false;
     commitRegistered = false;
     genesRootCached = null;
     genesRootChecked = false;
@@ -151,29 +149,22 @@ class WarmMonomorphGuard {
       CompilationServer.invalidateFiles(toInvalidate);
   }
 
+  /** True when this guard is active for the current full request. */
+  public static function isEnabled(): Bool {
+    return enabledForRequest;
+  }
+
   /**
-   * Registers the after-typing scan (when `registerAfterTyping` is true) and
-   * post-generation commit hooks once per eligible full request. Call inside
-   * `Generator.use()` after the `RequestMeasure` `haxe.filters` boundary is
-   * registered so the scan runs inside `genes.after-typing`.
+   * Registers the post-generation commit hook once per eligible full request;
+   * `Generator.use()` drives `onAfterTypingUnwrapped` from a shared callback.
    */
-  public static function install(registerAfterTyping = true): Void {
+  public static function installCommitOnly(): Void {
     if (!enabledForRequest)
       return;
-    if (registerAfterTyping && !afterTypingRegistered) {
-      afterTypingRegistered = true;
-      Context.onAfterTyping(onAfterTyping);
-    }
     if (!commitRegistered) {
       commitRegistered = true;
       Context.onAfterGenerate(commitRequest);
     }
-  }
-
-  static function onAfterTyping(types: Array<ModuleType>): Void {
-    if (!enabledForRequest)
-      return;
-    onAfterTypingUnwrapped(genes.incremental.ModuleFingerprint.unwrapModuleTypes(types));
   }
 
   /** Runs the after-typing open-monomorph scan on an already-unwrapped wave. */

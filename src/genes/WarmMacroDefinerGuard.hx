@@ -77,7 +77,6 @@ class WarmMacroDefinerGuard {
 
   static var activeScopeKey: Null<String> = null;
   static var enabledForRequest = false;
-  static var afterTypingRegistered = false;
   static var commitRegistered = false;
   static var afterTypingWave = 0;
   static var discoveredDefiners: Array<String> = [];
@@ -96,7 +95,6 @@ class WarmMacroDefinerGuard {
   public static function beginInit(isModuleRequest: Bool): Void {
     activeScopeKey = null;
     enabledForRequest = false;
-    afterTypingRegistered = false;
     commitRegistered = false;
     afterTypingWave = 0;
     discoveredDefiners = [];
@@ -133,28 +131,22 @@ class WarmMacroDefinerGuard {
     }
   }
 
+  /** True when this guard is active for the current full request. */
+  public static function isEnabled(): Bool {
+    return enabledForRequest;
+  }
+
   /**
-   * Registers the after-typing scan (when `registerAfterTyping` is true) and
-   * post-generation commit hooks once per eligible full request.
+   * Registers the post-generation commit hook once per eligible full request;
+   * `Generator.use()` drives `onAfterTypingUnwrapped` from a shared callback.
    */
-  public static function install(registerAfterTyping = true): Void {
+  public static function installCommitOnly(): Void {
     if (!enabledForRequest)
       return;
-    if (registerAfterTyping && !afterTypingRegistered) {
-      afterTypingRegistered = true;
-      Context.onAfterTyping(onAfterTyping);
-    }
     if (!commitRegistered) {
       commitRegistered = true;
       Context.onAfterGenerate(commitRequest);
     }
-  }
-
-  static function onAfterTyping(types: Array<ModuleType>): Void {
-    if (!enabledForRequest)
-      return;
-    onAfterTypingUnwrapped(types,
-      genes.incremental.ModuleFingerprint.unwrapModuleTypes(types));
   }
 
   /** Runs the after-typing synthetic-module scan on an already-unwrapped wave. */

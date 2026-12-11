@@ -68,32 +68,22 @@ class ModuleDirectivePlan {
     return directiveValues;
   }
 
-  /** Resets pre-DCE metadata state for one compilation without adding a hook. */
-  public static function reset(): Void {
+  /** Resets and installs the pre-DCE metadata capture for one compilation. */
+  public static function install(): Void {
     ownersByModule = new Map();
     seenOwners = new Map();
     plans = new Map();
     finalized = false;
-  }
-
-  /** Resets and installs the pre-DCE metadata capture for one compilation. */
-  public static function install(): Void {
-    reset();
     // A phase of the request measure (`RequestMeasure`) when one runs.
     Context.onAfterTyping(types -> {
-      captureUnwrapped(types,
-        genes.incremental.ModuleFingerprint.unwrapModuleTypes(types));
+      final end = genes.incremental.RequestMeasure.open('genes.after-typing.module-directives');
+      capture(types);
+      end();
     });
   }
 
-  /**
-   * Captures module-directive metadata from an already-unwrapped
-   * `onAfterTyping` declaration wave inside the
-   * `genes.after-typing.module-directives` measure phase.
-   */
-  public static function captureUnwrapped(types: Array<ModuleType>,
-      unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): Void {
-    final end = genes.incremental.RequestMeasure.open('genes.after-typing.module-directives');
+  static function capture(types: Array<ModuleType>): Void {
+    final unwrapped = genes.incremental.ModuleFingerprint.unwrapModuleTypes(types);
     for (index => type in types) {
       var cl: Null<ClassType> = null;
       final base: BaseType = switch unwrapped[index] {
@@ -119,7 +109,6 @@ class ModuleDirectivePlan {
       }
       #end
     }
-    end();
   }
 
   /**

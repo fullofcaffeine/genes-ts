@@ -1557,21 +1557,6 @@ class Generator {
   }
 
   /**
-   * Returns whether one module belongs in the current generated output tree.
-   *
-   * Why: a warm Haxe compilation server may reuse typed declarations and their
-   * metadata across requests. `onGenerate` stamps every type with this
-   * generator's current request number, but older stamps can remain attached
-   * to a cached type. Requiring exactly one stamp caused later builds to omit
-   * otherwise current modules such as dynamic-import chunks and standard
-   * library support.
-   *
-   * What/How: exposed and main modules remain direct roots. Other declarations
-   * qualify when any `@:genes.generate` entry matches the current `generation`
-   * number. Old request stamps are ignored; they neither retain stale modules
-   * nor hide a type that was visited again in this request.
-   */
-  /**
    * Returns a 16-hex identifier unique to this macro-interpreter life so
    * `:genes.generate(N, nonce, key)` stamps left on cached declarations from
    * an earlier macro interpreter never collide after a restart.
@@ -1590,6 +1575,22 @@ class Generator {
     return created;
   }
 
+  /**
+   * Returns whether one module belongs in the current generated output tree.
+   *
+   * Why: a warm Haxe compilation server may reuse typed declarations and their
+   * metadata across requests. `onGenerate` stamps every type with this
+   * generator's current request number and interpreter nonce, but older stamps
+   * can remain attached to a cached type. Requiring exactly one stamp caused
+   * later builds to omit otherwise current modules such as dynamic-import
+   * chunks and standard library support.
+   *
+   * What/How: exposed and main modules remain direct roots. Other declarations
+   * qualify when any `@:genes.generate` entry matches the current `generation`
+   * number and `generatorNonce()`. Old request or prior-interpreter stamps are
+   * ignored; they neither retain stale modules nor hide a type that was visited
+   * again in this request.
+   */
   static function needsGen(module: Module) {
     if (module.expose.length > 0)
       return true;
@@ -1629,8 +1630,9 @@ class Generator {
    * number on a warm compilation server. The same source then gave different
    * output on a warm server.
    *
-   * What/How: the TypeScript profile never reads the stamp (its roots come
-   * from `isTypedImplementationRoot`), so it does not stamp such a class.
+   * What/How: on the TypeScript profile, only `WarmFeatureGuard` reads
+   * `:genes.generate` (for non-extern, non-interface classes; its roots come
+   * from `isTypedImplementationRoot`), so it does not stamp `@:rtti` classes.
    * Removing the stamp later is not possible: Haxe prints `__rtti` after
    * dead-code elimination and before the custom generator runs, and the
    * classic profile reads the stamp in that generator (`needsGen`). The
@@ -1933,16 +1935,18 @@ class Generator {
       ReactRefreshModulePlan.validateProfile();
       // A second `Generator.use()` in one request must not register a second
       // capture: each module list would then hold every declaration twice.
-      ModuleDirectivePlan.reset();
       if (!alreadyInstalled) {
         TypedModuleInventory.install();
-        WarmMonomorphGuard.install(false);
-        WarmMacroDefinerGuard.install(false);
-        // Share one `ref.get()` pass across Genes's consecutive post-pass
-        // `onAfterTyping` consumers in their exact original order.
+        WarmMonomorphGuard.installCommitOnly();
+        WarmMacroDefinerGuard.installCommitOnly();
+        // Share one `ref.get()` pass across `WarmMacroDefinerGuard` and
+        // `WarmMonomorphGuard` in their exact original order; neither calls
+        // `Context.error` or relies on duplicate registration.
         Context.onAfterTyping(types -> {
+          if (!WarmMacroDefinerGuard.isEnabled()
+            && !WarmMonomorphGuard.isEnabled())
+            return;
           final unwrapped = genes.incremental.ModuleFingerprint.unwrapModuleTypes(types);
-          ModuleDirectivePlan.captureUnwrapped(types, unwrapped);
           WarmMacroDefinerGuard.onAfterTypingUnwrapped(types, unwrapped);
           WarmMonomorphGuard.onAfterTypingUnwrapped(unwrapped);
         });
@@ -1951,6 +1955,10 @@ class Generator {
         // as before; `ModuleRequest.begin` above only read the files.
         ModuleRequest.install();
       }
+      // Kept outside `if (!alreadyInstalled)` with its own `onAfterTyping`
+      // callback so `Context.error` on invalid directives stays isolated from
+      // other guards and double `Generator.use()` keeps its diagnostic order.
+      ModuleDirectivePlan.install();
       // TypeScript implementation output and classic declaration output both
       // need source-level signatures captured before runtime-oriented DCE.
       if (Context.defined('genes.ts') || Context.defined('dts')
@@ -1968,8 +1976,9 @@ class Generator {
           return;
         }
         final unwrapped = genes.incremental.ModuleFingerprint.unwrapTypes(types);
-        // A module request (G3) runs only on the TypeScript profile, which
-        // never reads the stamp; skip the loop over every declaration.
+        // A module request (G3) runs on the TypeScript profile with
+        // `WarmFeatureGuard.moduleCache` disabled (`isModuleRequest`), so no
+        // consumer reads `:genes.generate`; skip the stamp loop.
         if (!skipStamps) {
           final pos = Context.currentPos();
           final currentNonce = generatorNonce();
