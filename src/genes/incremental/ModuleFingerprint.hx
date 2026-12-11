@@ -246,7 +246,8 @@ class ModuleFingerprint {
    */
   public static function ofDeclarations(declarations: Array<UnwrappedDeclaration>,
     directives: Array<String>,
-      exposed: Array<String>): String {
+      exposed: Array<String>,
+      ?classNamesByRef: Map<String, Null<String>>): String {
     final buffer = new StringBuf();
     final neverPrinted = [];
     for (decl in declarations) {
@@ -254,11 +255,11 @@ class ModuleFingerprint {
         case UDClass(cls):
           if (cls.isExtern) {
             final text = new StringBuf();
-            addClass(text, cls);
+            addClass(text, cls, null, null, classNamesByRef);
             text.add('\n');
             neverPrinted.push(text.toString());
           } else {
-            addClass(buffer, cls);
+            addClass(buffer, cls, null, null, classNamesByRef);
             buffer.add('\n');
           }
         case UDEnum(enm):
@@ -314,15 +315,71 @@ class ModuleFingerprint {
     return sorted.join('');
   }
 
+  /**
+   * Builds a `ref.toString() -> baseTypeFullName` lookup from already-unwrapped
+   * `ModuleType` declarations so `addClass` can resolve superclass/interface
+   * names without calling `ref.get()`. Any colliding `ref.toString()` key is
+   * mapped to `null` so `addClass` falls back to `ref.get()`.
+   */
+  public static function buildClassNamesByModuleTypes(types: Array<ModuleType>,
+      unwrapped: Array<UnwrappedDeclaration>): Map<String, Null<String>> {
+    final map = new Map<String, Null<String>>();
+    for (index => decl in unwrapped) {
+      switch [types[index], decl] {
+        case [TClassDecl(ref), UDClass(cls)]:
+          recordClassRefName(map, ref.toString(),
+            TypeUtil.baseTypeFullName(cls));
+        default:
+      }
+    }
+    return map;
+  }
+
+  /**
+   * Adds `ref.toString() -> baseTypeFullName` entries for already-unwrapped
+   * `Type` declarations into `map`, marking colliding keys as `null`.
+   */
+  public static function addClassNamesByTypes(map: Map<String, Null<String>>,
+      types: Array<Type>, unwrapped: Array<UnwrappedDeclaration>): Void {
+    for (index => decl in unwrapped) {
+      switch [types[index], decl] {
+        case [TInst(ref, _), UDClass(cls)]:
+          recordClassRefName(map, ref.toString(),
+            TypeUtil.baseTypeFullName(cls));
+        default:
+      }
+    }
+  }
+
+  /** Records one `ref.toString() -> fullName` entry, setting `null` on collision. */
+  public static function recordClassRefName(map: Map<String, Null<String>>,
+      refKey: String, fullName: String): Void {
+    if (!map.exists(refKey))
+      map.set(refKey, fullName);
+    else if (map.get(refKey) != fullName)
+      map.set(refKey, null);
+  }
+
+  static function classRefFullName(ref: Ref<ClassType>,
+      classNamesByRef: Null<Map<String, Null<String>>>): String {
+    if (classNamesByRef != null) {
+      final known = classNamesByRef.get(ref.toString());
+      if (known != null)
+        return known;
+    }
+    return TypeUtil.baseTypeFullName(ref.get());
+  }
+
   /** Adds the text of one class, as `of` describes it. */
   static function addClass(buffer: StringBuf, cls: ClassType,
-      ?parts: ClassParts, ?precomputedMeta: Null<String>): Void {
+      ?parts: ClassParts, ?precomputedMeta: Null<String>,
+      ?classNamesByRef: Map<String, Null<String>>): Void {
     buffer.add('class ');
     buffer.add(TypeUtil.baseTypeFullName(cls));
     final parent = cls.superClass;
     if (parent != null) {
       buffer.add(' extends ');
-      buffer.add(TypeUtil.baseTypeFullName(parent.t.get()));
+      buffer.add(classRefFullName(parent.t, classNamesByRef));
       // One walk over all type arguments, so the structure numbers
       // are unique within the list.
       if (parent.params.length > 0)
@@ -330,7 +387,7 @@ class ModuleFingerprint {
     }
     for (item in cls.interfaces) {
       buffer.add(' implements ');
-      buffer.add(TypeUtil.baseTypeFullName(item.t.get()));
+      buffer.add(classRefFullName(item.t, classNamesByRef));
       if (item.params.length > 0)
         addAnonymousParams(buffer, item.params);
     }
@@ -500,7 +557,8 @@ class ModuleFingerprint {
    * records a second time.
    */
   public static function unlistedDeclarations(declarations: Array<UnwrappedDeclaration>,
-      listed: BaseType->Bool): String {
+    listed: BaseType->Bool,
+      ?classNamesByRef: Map<String, Null<String>>): String {
     final texts = [];
     for (decl in declarations) {
       switch decl {
@@ -508,7 +566,7 @@ class ModuleFingerprint {
           if (listed(cls))
             continue;
           final buffer = new StringBuf();
-          addClass(buffer, cls);
+          addClass(buffer, cls, null, null, classNamesByRef);
           buffer.add('\n');
           texts.push(buffer.toString());
         case UDEnum(enm):
@@ -566,11 +624,11 @@ class ModuleFingerprint {
 
   /** Pre-DCE declaration text for an already-unwrapped `ClassType`. */
   public static function addClassDeclaration(buffer: StringBuf,
-      cls: ClassType, ?parts: ClassParts,
-      ?precomputedMeta: Null<String>): Void {
+      cls: ClassType, ?parts: ClassParts, ?precomputedMeta: Null<String>,
+      ?classNamesByRef: Map<String, Null<String>>): Void {
     readingBeforeDce = true;
     try {
-      addClass(buffer, cls, parts, precomputedMeta);
+      addClass(buffer, cls, parts, precomputedMeta, classNamesByRef);
     } catch (error:haxe.Exception) {
       readingBeforeDce = false;
       throw error;

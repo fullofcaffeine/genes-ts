@@ -1242,7 +1242,8 @@ class SignatureCache {
    * declarations back.
    */
   static function visit(stamp: StampedDeclaration, declaration: ModuleType,
-      members: Void->Null<String>, capture: Void->Void): Void {
+      members: Void->Null<String>, capture: Void->Void,
+      ?unwrappedTypedef: DefType): Void {
     if (fullCapture) {
       capture();
       return;
@@ -1266,7 +1267,8 @@ class SignatureCache {
           switch fact {
             case AnonFieldTsType(_, _) | AnonFieldSourceType(_, _):
               if (writer == null)
-                writer = switch declaration {
+                writer = if (unwrappedTypedef != null)
+                  writerOf(unwrappedTypedef) else switch declaration {
                   case TTypeDecl(ref): writerOf(ref.get());
                   default: null;
                 };
@@ -1496,6 +1498,7 @@ class SignatureCache {
   /** Captures the enums, typedefs and abstracts of one declaration list. */
   static function captureDeclarations(declarations: AfterTypingDeclarations): Void {
     final stamps = declarations.stamps;
+    final unwrapped = declarations.unwrapped;
     for (index => type in declarations.types) {
       switch type {
         case TClassDecl(_):
@@ -1503,8 +1506,15 @@ class SignatureCache {
           final stamp = stamps == null ? null : stamps[index];
           if (stamp == null)
             readDeclaration(type);
-          else
-            visit(stamp, type, noMembers, () -> readDeclaration(type));
+          else {
+            final unwrappedDef = if (unwrapped != null)
+              switch unwrapped[index] {
+              case UDTypedef(def): def;
+              default: null;
+            } else null;
+            visit(stamp, type, noMembers, () -> readDeclaration(type),
+              unwrappedDef);
+          }
       }
     }
     if (stamps != null)

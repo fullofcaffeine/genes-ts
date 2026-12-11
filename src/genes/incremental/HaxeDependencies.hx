@@ -481,6 +481,9 @@ class HaxeDependencies {
     return false;
   }
 
+  /** Segments of `genes.ts.Imports.HOLDER_PACKAGE`, split once for zero-allocation matching. */
+  static final HOLDER_PACKAGE_PARTS = genes.ts.Imports.HOLDER_PACKAGE.split('.');
+
   /**
    * Returns the module whose typing made the `genes.ts.Imports` holder
    * `cls` (`@:genes.importDefiner("app.ui.Card")`), or `null` for any other
@@ -493,8 +496,12 @@ class HaxeDependencies {
    * reads it too, for the holder rule of module requests.
    */
   public static function holderDefiner(cls: ClassType): Null<String> {
-    if (cls.pack.join('.') != genes.ts.Imports.HOLDER_PACKAGE)
+    final pack = cls.pack;
+    if (pack.length != HOLDER_PACKAGE_PARTS.length)
       return null;
+    for (i in 0...pack.length)
+      if (pack[i] != HOLDER_PACKAGE_PARTS[i])
+        return null;
     final entries = cls.meta.extract(genes.ts.Imports.HOLDER_DEFINER_META);
     if (entries.length != 1)
       return null;
