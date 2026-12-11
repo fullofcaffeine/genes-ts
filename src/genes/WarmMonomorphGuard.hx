@@ -82,6 +82,7 @@ class WarmMonomorphGuard {
   static var activeScopeKey: Null<String> = null;
   static var activeArgsKey = '';
   static var requestFiles: Map<String, Bool> = new Map();
+  static var deferredRequestPositions: Array<Position> = [];
   static var discoveredOwners: Map<String, Array<String>> = new Map();
   static var requestChangedFiles: Array<String> = [];
   static var requestArgsChanged = false;
@@ -102,6 +103,7 @@ class WarmMonomorphGuard {
     activeScopeKey = null;
     activeArgsKey = '';
     requestFiles = new Map();
+    deferredRequestPositions = [];
     discoveredOwners = new Map();
     requestChangedFiles = [];
     requestArgsChanged = false;
@@ -174,6 +176,9 @@ class WarmMonomorphGuard {
     // Scope `posFileCache` to one `onAfterTyping` wave so a forged missing-file
     // position in wave 1 cannot hide a file created on disk before wave 2.
     posFileCache = new Map();
+    final scopeKey = activeScopeKey;
+    final hasActiveScope = scopeKey != null && scopes.exists(scopeKey);
+    var collectRequestFiles = hasActiveScope || hasEntries(discoveredOwners);
     final keptModules = new Map<String, Bool>();
     for (module in GenerationChangeSet.keptModules())
       keptModules.set(module, true);
@@ -181,27 +186,53 @@ class WarmMonomorphGuard {
     for (decl in unwrapped) {
       switch decl {
         case UDClass(cls):
-          final file = posFile(cls.pos);
-          if (file == null || isTransparentFile(file))
-            continue;
-          requestFiles.set(file, true);
-          if (cls.isExtern || keptModules.exists(cls.module))
-            continue;
-          final openFields = collectOpenMonomorphFields(cls);
-          if (openFields.length > 0)
-            recordDiscoveredOwner(file, cls, openFields);
+          if (!collectRequestFiles) {
+            deferredRequestPositions.push(cls.pos);
+            if (cls.isExtern || keptModules.exists(cls.module))
+              continue;
+            final file = posFile(cls.pos);
+            if (file == null || isTransparentFile(file))
+              continue;
+            final openFields = collectOpenMonomorphFields(cls);
+            if (openFields.length > 0) {
+              recordDiscoveredOwner(file, cls, openFields);
+              collectRequestFiles = true;
+            }
+          } else {
+            final file = posFile(cls.pos);
+            if (file == null || isTransparentFile(file))
+              continue;
+            requestFiles.set(file, true);
+            if (cls.isExtern || keptModules.exists(cls.module))
+              continue;
+            final openFields = collectOpenMonomorphFields(cls);
+            if (openFields.length > 0)
+              recordDiscoveredOwner(file, cls, openFields);
+          }
         case UDEnum(enm):
-          final file = posFile(enm.pos);
-          if (file != null && !isTransparentFile(file))
-            requestFiles.set(file, true);
+          if (collectRequestFiles) {
+            final file = posFile(enm.pos);
+            if (file != null && !isTransparentFile(file))
+              requestFiles.set(file, true);
+          } else {
+            deferredRequestPositions.push(enm.pos);
+          }
         case UDTypedef(def):
-          final file = posFile(def.pos);
-          if (file != null && !isTransparentFile(file))
-            requestFiles.set(file, true);
+          if (collectRequestFiles) {
+            final file = posFile(def.pos);
+            if (file != null && !isTransparentFile(file))
+              requestFiles.set(file, true);
+          } else {
+            deferredRequestPositions.push(def.pos);
+          }
         case UDAbstract(abs):
-          final file = posFile(abs.pos);
-          if (file != null && !isTransparentFile(file))
-            requestFiles.set(file, true);
+          if (collectRequestFiles) {
+            final file = posFile(abs.pos);
+            if (file != null && !isTransparentFile(file))
+              requestFiles.set(file, true);
+          } else {
+            deferredRequestPositions.push(abs.pos);
+          }
         case UDOther:
       }
     }
@@ -216,8 +247,19 @@ class WarmMonomorphGuard {
 
     var scope = scopes.get(scopeKey);
     final hasNewOwners = hasEntries(discoveredOwners);
-    if (scope == null && !hasNewOwners)
+    if (scope == null && !hasNewOwners) {
+      deferredRequestPositions = [];
       return;
+    }
+    if (deferredRequestPositions.length > 0) {
+      posFileCache = new Map();
+      for (pos in deferredRequestPositions) {
+        final file = posFile(pos);
+        if (file != null && !isTransparentFile(file))
+          requestFiles.set(file, true);
+      }
+      deferredRequestPositions = [];
+    }
 
     if (scope == null) {
       scope = {

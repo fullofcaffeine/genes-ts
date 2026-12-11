@@ -47,6 +47,10 @@ class OutputTransaction {
   static inline final MANIFEST_HEADER = 'genes-output-manifest-v2';
   static inline final MANIFEST_OWNER_PREFIX = 'owner-base64:';
   static inline final READABLE_SCOPE_LIMIT = 48;
+  static inline final SAFE_SCOPE_CACHE_LIMIT = 64;
+
+  @:persistent static var safeScopeCache: Map<String, String> = new Map();
+  @:persistent static var safeScopeCacheCount = 0;
 
   final outputRoot: String;
   final outputPrefix: String;
@@ -630,6 +634,9 @@ class OutputTransaction {
   }
 
   static function safeScope(value: String): String {
+    final cached = safeScopeCache.get(value);
+    if (cached != null)
+      return cached;
     final result = new StringBuf();
     for (index in 0...value.length) {
       final code = value.charCodeAt(index);
@@ -642,7 +649,14 @@ class OutputTransaction {
     final sanitized = result.toString();
     final readable = (sanitized.length == 0 ? 'output' : sanitized).substr(0,
       READABLE_SCOPE_LIMIT);
-    return readable + '-' + Sha256.encode(value);
+    final computed = readable + '-' + Sha256.encode(value);
+    if (safeScopeCacheCount >= SAFE_SCOPE_CACHE_LIMIT) {
+      safeScopeCache = new Map();
+      safeScopeCacheCount = 0;
+    }
+    safeScopeCache.set(value, computed);
+    safeScopeCacheCount++;
+    return computed;
   }
 
   static function validateOwnerIdentity(value: String): String {

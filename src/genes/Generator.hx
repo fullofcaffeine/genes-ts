@@ -6,6 +6,7 @@ import haxe.macro.Context;
 import haxe.macro.Expr.Constant;
 import haxe.macro.Expr.ExprDef;
 import haxe.macro.Type;
+import haxe.crypto.Sha1;
 import haxe.crypto.Sha256;
 import haxe.io.Path;
 import genes.es.ModuleEmitter;
@@ -1556,6 +1557,24 @@ class Generator {
     return false;
   }
 
+  static inline final SENTINEL_KEY_CACHE_LIMIT = 64;
+  @:persistent static var sentinelKeyCache: Map<String, String> = new Map();
+  @:persistent static var sentinelKeyCacheCount = 0;
+
+  static function sentinelKeyFor(absPath: String): String {
+    final cached = sentinelKeyCache.get(absPath);
+    if (cached != null)
+      return cached;
+    final key = Sha256.encode(absPath).substr(0, 20);
+    if (sentinelKeyCacheCount >= SENTINEL_KEY_CACHE_LIMIT) {
+      sentinelKeyCache = new Map();
+      sentinelKeyCacheCount = 0;
+    }
+    sentinelKeyCache.set(absPath, key);
+    sentinelKeyCacheCount++;
+    return key;
+  }
+
   /**
    * Returns a 16-hex identifier unique to this macro-interpreter life so
    * `:genes.generate(N, nonce, key)` stamps left on cached declarations from
@@ -1565,7 +1584,7 @@ class Generator {
     final known = generationNonceValue;
     if (known != null)
       return known;
-    final created = Sha256.encode(Std.string(Sys.time())
+    final created = Sha1.encode(Std.string(Sys.time())
       + ':'
       + Std.string(Std.random(0x3FFFFFFF))
       + ':'
@@ -2178,7 +2197,7 @@ class Generator {
     // previously good Genes tree.
     final sentinelSeed = requestedOutput.trim().length == 0
       || requestedOutput.indexOf('\x00') >= 0 ? compilerOutput : requestedOutput;
-    final key = Sha256.encode(absolutePath(sentinelSeed)).substr(0, 20);
+    final key = sentinelKeyFor(absolutePath(sentinelSeed));
     compilerSentinelFile = Path.join([temporaryRoot, 'genes-haxe-output-$key.tmp']);
     Compiler.setOutput(compilerSentinelFile);
     validateOutputDescriptor(descriptorRead);

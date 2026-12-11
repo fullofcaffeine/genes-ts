@@ -65,6 +65,7 @@ class CleanRuleProbe {
     checkS3Helpers();
     checkStepInputs();
     checkWarmGuardStamps();
+    checkSlice6Caching();
     Sys.println('clean-rule-probe:ok ($cases cases)');
   }
 
@@ -1504,6 +1505,65 @@ class CleanRuleProbe {
     @:privateAccess GenerationChangeSet.duplicateDeclarationKeys = prevDups;
     @:privateAccess GenerationChangeSet.objectProofs = prevProofs;
     @:privateAccess GenerationChangeSet.objectFailures = prevFailures;
+  }
+
+  /**
+   * Regression tests for Slice 6 caching helpers:
+   * - `ModuleFingerprint.recordClassRefName` preserves unique `ref.toString()`
+   *   mappings and marks colliding keys as `null` so `addClass` falls back to
+   *   `ref.get()`.
+   * - `OutputTransaction.safeScope` and `Generator.sentinelKeyFor` preserve
+   *   exact SHA-256 outputs across cache miss and cache hit.
+   */
+  static function checkSlice6Caching(): Void {
+    final map = new Map<String, Null<String>>();
+    genes.incremental.ModuleFingerprint.recordClassRefName(map, 'app.Box',
+      'app.Box.Box');
+    expectText('recordClassRefName stores unique mapping', 'app.Box.Box',
+      map.get('app.Box') ?? 'null');
+    genes.incremental.ModuleFingerprint.recordClassRefName(map, 'app.Box',
+      'app.Box.Box');
+    expectText('recordClassRefName is idempotent for same fullName',
+      'app.Box.Box', map.get('app.Box') ?? 'null');
+    genes.incremental.ModuleFingerprint.recordClassRefName(map, 'app.Box',
+      'app.Other.Box');
+    expectText('recordClassRefName marks collision as null', 'null',
+      map.get('app.Box') ?? 'null');
+    genes.incremental.ModuleFingerprint.recordClassRefName(map, 'app.Box',
+      'app.Box.Box');
+    expectText('recordClassRefName keeps collision poisoned as null', 'null',
+      map.get('app.Box') ?? 'null');
+
+    final expectedScope = 'index.tsx-' + haxe.crypto.Sha256.encode('index.tsx');
+    final scopeMiss = @:privateAccess genes.OutputTransaction.safeScope('index.tsx');
+    final scopeHit = @:privateAccess genes.OutputTransaction.safeScope('index.tsx');
+    expectText('OutputTransaction.safeScope exact SHA-256 on miss',
+      expectedScope, scopeMiss);
+    expectText('OutputTransaction.safeScope exact SHA-256 on hit',
+      expectedScope, scopeHit);
+
+    final samplePath = '/tmp/genes-slice6-sentinel/out/index.tsx';
+    final expectedSentinel = haxe.crypto.Sha256.encode(samplePath)
+      .substr(0, 20);
+    final sentinelMiss = @:privateAccess genes.Generator.sentinelKeyFor(samplePath);
+    final sentinelHit = @:privateAccess genes.Generator.sentinelKeyFor(samplePath);
+    expectText('Generator.sentinelKeyFor exact SHA-256 on miss',
+      expectedSentinel, sentinelMiss);
+    expectText('Generator.sentinelKeyFor exact SHA-256 on hit',
+      expectedSentinel, sentinelHit);
+
+    // Exercise bounded 64-entry cache reset on both SHA-256 memos without
+    // altering outputs after rollover.
+    for (i in 0...70) {
+      @:privateAccess genes.OutputTransaction.safeScope('roll-$i.ts');
+      @:privateAccess genes.Generator.sentinelKeyFor('/tmp/genes-s6-roll-$i/out.ts');
+    }
+    expectText('OutputTransaction.safeScope exact SHA-256 after cap reset',
+      expectedScope,
+      @:privateAccess genes.OutputTransaction.safeScope('index.tsx'));
+    expectText('Generator.sentinelKeyFor exact SHA-256 after cap reset',
+      expectedSentinel,
+      @:privateAccess genes.Generator.sentinelKeyFor(samplePath));
   }
 
   static function fail(name: String, wanted: String, actual: String): Void {

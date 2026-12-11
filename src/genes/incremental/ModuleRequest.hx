@@ -3019,6 +3019,7 @@ class ModuleRequest {
       || descriptor.moduleRecords == true;
     final stdProfile = DceStdUses.stdProfile();
     final grouped = new Map<String, Array<Type>>();
+    final externOnlyModules = new Map<String, Bool>();
     if (!needFacts) {
       for (type in types) {
         final module = moduleOf(type);
@@ -3048,11 +3049,20 @@ class ModuleRequest {
       final macroCached = new Map<String, Bool>();
       final macroFound = new Map<String, Bool>();
       final abstractImpls = new Map<String, Array<Ref<ClassType>>>();
+      final classNamesByRef = new Map<String, Null<String>>();
+      final deferredClassFacts: Array<{
+        module: String,
+        cls: ClassType,
+        parts: ModuleFingerprint.ClassParts,
+        walkText: String,
+        beforeDceMeta: String
+      }> = [];
       function registerModule(module: String, type: Type,
-          pos: haxe.macro.Expr.Position): Void {
+          pos: haxe.macro.Expr.Position, isExternCls: Bool): Void {
         final list = grouped.get(module);
         if (list == null) {
           grouped.set(module, [type]);
+          externOnlyModules.set(module, isExternCls);
           loadedModules.set(module, true);
           moduleFiles.set(module, Context.getPosInfos(pos).file);
           targetTextsByModule.set(module, []);
@@ -3067,6 +3077,8 @@ class ModuleRequest {
           }
         } else {
           list.push(type);
+          if (!isExternCls)
+            externOnlyModules.set(module, false);
         }
       }
       for (type in types)
@@ -3074,18 +3086,19 @@ class ModuleRequest {
           case TInst(reference, _):
             final cls = reference.get();
             final module = cls.module;
-            registerModule(module, type, cls.pos);
+            registerModule(module, type, cls.pos, cls.isExtern);
+            ModuleFingerprint.recordClassRefName(classNamesByRef,
+              reference.toString(), TypeUtil.baseTypeFullName(cls));
             final parts = ModuleFingerprint.classParts(cls);
             final metaPair = ModuleFingerprint.metaTextPair(cls.meta);
             final walkText = WalkTarget.classInputsText(cls, metaPair.full);
-            final buffer = new StringBuf();
-            buffer.add(walkText);
-            buffer.add('\n');
-            ModuleFingerprint.addClassDeclaration(buffer, cls, parts,
-              metaPair.beforeDce);
-            final targetTexts = targetTextsByModule.get(module);
-            if (targetTexts != null)
-              targetTexts.push(buffer.toString());
+            deferredClassFacts.push({
+              module: module,
+              cls: cls,
+              parts: parts,
+              walkText: walkText,
+              beforeDceMeta: metaPair.beforeDce
+            });
             final declTexts = declTextsByModule.get(module);
             if (declTexts != null)
               declTexts.push(walkText);
@@ -3107,7 +3120,7 @@ class ModuleRequest {
           case TEnum(reference, _):
             final enm = reference.get();
             final module = enm.module;
-            registerModule(module, type, enm.pos);
+            registerModule(module, type, enm.pos, false);
             final metaPair = ModuleFingerprint.metaTextPair(enm.meta);
             final walkText = WalkTarget.enumInputsText(enm, metaPair.full);
             final buffer = new StringBuf();
@@ -3129,7 +3142,7 @@ class ModuleRequest {
           case TType(reference, _):
             final def = reference.get();
             final module = def.module;
-            registerModule(module, type, def.pos);
+            registerModule(module, type, def.pos, false);
             final metaPair = ModuleFingerprint.metaTextPair(def.meta);
             final walkText = WalkTarget.typedefInputsText(def, metaPair.full);
             final buffer = new StringBuf();
@@ -3146,7 +3159,7 @@ class ModuleRequest {
           case TAbstract(reference, _):
             final abs = reference.get();
             final module = abs.module;
-            registerModule(module, type, abs.pos);
+            registerModule(module, type, abs.pos, false);
             final metaPair = ModuleFingerprint.metaTextPair(abs.meta);
             final walkText = WalkTarget.abstractInputsText(abs, metaPair.full);
             final buffer = new StringBuf();
@@ -3173,6 +3186,16 @@ class ModuleRequest {
             }
           default:
         }
+      for (item in deferredClassFacts) {
+        final buffer = new StringBuf();
+        buffer.add(item.walkText);
+        buffer.add('\n');
+        ModuleFingerprint.addClassDeclaration(buffer, item.cls, item.parts,
+          item.beforeDceMeta, classNamesByRef);
+        final targetTexts = targetTextsByModule.get(item.module);
+        if (targetTexts != null)
+          targetTexts.push(buffer.toString());
+      }
       final macroByModule = new Map<String, Bool>();
       for (module => _ in grouped) {
         final targetTexts = targetTextsByModule.get(module) ?? [];
@@ -3327,7 +3350,7 @@ class ModuleRequest {
             shapes.set(module, cached.shape);
             continue;
           }
-          if (list.foreach(isExternClass))
+          if (needFacts ? externOnlyModules.get(module) == true : list.foreach(isExternClass))
             continue;
           final shape = shapeOf(list);
           shapesComputed++;

@@ -176,6 +176,12 @@ typedef AfterTypingDeclarations = {
    * that path after the stamps were read.
    */
   final stamps: Null<Array<Null<StampedDeclaration>>>;
+
+  /**
+   * Already-unwrapped declarations from `GenerationChangeSet.observe`, at the
+   * same index as `types`, or `null` off the incremental path.
+   */
+  final unwrapped: Null<Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>>;
 }
 
 /**
@@ -334,7 +340,11 @@ class AfterTypingPasses {
     endWalk();
     final declarations: AfterTypingDeclarations = {
       types: types,
-      stamps: observed == null ? null : [for (seen in observed) seen.stamp]
+      stamps: observed == null ? null : [for (seen in observed) seen.stamp],
+      unwrapped: observed == null ? null : [
+        for (seen in observed)
+          seen.unwrapped
+      ]
     };
     if (classSeconds == null) {
       for (visit in declarationPasses)

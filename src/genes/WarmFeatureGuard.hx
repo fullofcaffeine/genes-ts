@@ -709,22 +709,30 @@ class WarmFeatureGuard {
         default:
       }
     }
-    // Deduplicate `TInst` vs `TAbstract.impl` by `ref.toString()`. Safe here
-    // because `onGenerateTypes` runs in `Context.onGenerate` before
-    // `Filters.rename_types`, so every class still has its unique declared path
-    // (two `@:native` twins do not collide yet).
+    // Deduplicate classes by `TypeUtil.baseTypeFullName(cls)` so same-package
+    // `private class` declarations with identical `ref.toString()` never skip
+    // clearing. Track `KAbstractImpl` ref paths only when unique so `abs.impl`
+    // skips `impl.get()` when already cleared as a `UDClass` (if two impl refs
+    // ever collide, poison to `null` and fall through to `impl.get()`).
     final seenClasses = new Map<String, Bool>();
     if (unwrapped != null && unwrapped.length == types.length) {
+      final seenImplRefs = new Map<String, Null<String>>();
+      final abstractImpls: Array<Ref<ClassType>> = [];
       for (index => decl in unwrapped) {
         switch decl {
           case UDClass(cls):
-            final key = switch types[index] {
-              case TInst(ref, _): ref.toString();
-              default: TypeUtil.baseTypeFullName(cls);
-            };
-            if (!seenClasses.exists(key)) {
-              seenClasses.set(key, true);
+            final fullName = TypeUtil.baseTypeFullName(cls);
+            if (!seenClasses.exists(fullName)) {
+              seenClasses.set(fullName, true);
               clearClass(cls);
+            }
+            if (cls.kind.match(KAbstractImpl(_))) {
+              switch types[index] {
+                case TInst(ref, _):
+                  genes.incremental.ModuleFingerprint.recordClassRefName(seenImplRefs,
+                    ref.toString(), fullName);
+                default:
+              }
             }
           case UDEnum(enm):
             clearEnum(enm);
@@ -733,26 +741,38 @@ class WarmFeatureGuard {
           case UDAbstract(abs):
             clearParams(abs.params);
             final impl = abs.impl;
-            if (impl != null) {
-              final implKey = impl.toString();
-              if (!seenClasses.exists(implKey)) {
-                seenClasses.set(implKey, true);
-                clearClass(impl.get());
-              }
-            }
+            if (impl != null)
+              abstractImpls.push(impl);
           case UDOther:
+        }
+      }
+      for (impl in abstractImpls) {
+        final knownFullName = seenImplRefs.get(impl.toString());
+        if (knownFullName != null && seenClasses.exists(knownFullName))
+          continue;
+        final implCls = impl.get();
+        final fullName = TypeUtil.baseTypeFullName(implCls);
+        if (!seenClasses.exists(fullName)) {
+          seenClasses.set(fullName, true);
+          clearClass(implCls);
         }
       }
       return;
     }
+    final seenImplRefs = new Map<String, Null<String>>();
+    final abstractImpls: Array<Ref<ClassType>> = [];
     for (type in types) {
       switch type {
         case TInst(ref, _):
-          final key = ref.toString();
-          if (!seenClasses.exists(key)) {
-            seenClasses.set(key, true);
-            clearClass(ref.get());
+          final cls = ref.get();
+          final fullName = TypeUtil.baseTypeFullName(cls);
+          if (!seenClasses.exists(fullName)) {
+            seenClasses.set(fullName, true);
+            clearClass(cls);
           }
+          if (cls.kind.match(KAbstractImpl(_)))
+            genes.incremental.ModuleFingerprint.recordClassRefName(seenImplRefs,
+              ref.toString(), fullName);
         case TEnum(ref, _):
           clearEnum(ref.get());
         case TType(ref, _):
@@ -761,14 +781,20 @@ class WarmFeatureGuard {
           final abs = ref.get();
           clearParams(abs.params);
           final impl = abs.impl;
-          if (impl != null) {
-            final implKey = impl.toString();
-            if (!seenClasses.exists(implKey)) {
-              seenClasses.set(implKey, true);
-              clearClass(impl.get());
-            }
-          }
+          if (impl != null)
+            abstractImpls.push(impl);
         default:
+      }
+    }
+    for (impl in abstractImpls) {
+      final knownFullName = seenImplRefs.get(impl.toString());
+      if (knownFullName != null && seenClasses.exists(knownFullName))
+        continue;
+      final implCls = impl.get();
+      final fullName = TypeUtil.baseTypeFullName(implCls);
+      if (!seenClasses.exists(fullName)) {
+        seenClasses.set(fullName, true);
+        clearClass(implCls);
       }
     }
   }
