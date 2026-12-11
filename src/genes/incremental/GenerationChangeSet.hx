@@ -346,6 +346,7 @@ class GenerationChangeSet {
 
   @:persistent static var nonce: Null<String> = null;
   @:persistent static var requestCounter = 0;
+  @:persistent static var waveCounter = 0;
   @:persistent static var lastSessionKey: Null<String> = null;
 
   /**
@@ -382,6 +383,7 @@ class GenerationChangeSet {
   static var keptModuleSet: Map<String, Bool> = new Map();
 
   static var moduleEpochs: Map<String, Array<String>> = new Map();
+  static var cachedModuleEpochs: Map<String, String> = new Map();
   static var reservedNames: Map<String, Bool> = new Map();
   static var reservedDigest: Null<String> = null;
   static var typingResources: Null<String> = null;
@@ -397,6 +399,11 @@ class GenerationChangeSet {
   static var complete = false;
   static var reportWarned = false;
   static var sameObjectTokens = 0;
+  static var sameObjectPos: Null<Position> = null;
+  static var currentWave = 0;
+  static var provenSameObjects: Map<String, Bool> = new Map();
+  static var seenWaveKeys: Map<String, Bool> = new Map();
+  static var duplicateWaveKeys: Map<String, Bool> = new Map();
   static var objectProofs: Map<String, String> = new Map();
   static var objectFailures: Map<String, Bool> = new Map();
   static var metadataChangedModules: Array<String> = [];
@@ -414,6 +421,13 @@ class GenerationChangeSet {
    * new types; those declarations are new, so they arrive without a stamp.
    */
   public static function observe(types: Array<ModuleType>): Null<Array<ObservedDeclaration>> {
+    // Always clear any prior wave state up front so an early return (`Absent`,
+    // `Off`, or `@:rtti`) after an aborted earlier wave never leaves stale wave
+    // entries active.
+    currentWave = 0;
+    provenSameObjects = new Map();
+    seenWaveKeys = new Map();
+    duplicateWaveKeys = new Map();
     final descriptor = switch IncrementalRequest.mode() {
       case Absent:
         return null;
@@ -425,16 +439,23 @@ class GenerationChangeSet {
     }
     final started = haxe.Timer.stamp();
     final records: Array<Null<ClassType>> = [];
+    final classMetas: Array<Null<Array<haxe.macro.Expr.MetadataEntry>>> = [];
     var rtti = false;
     for (type in types) {
       switch type {
         case TClassDecl(reference):
           final record = reference.get();
           records.push(record);
-          if (record.meta.has(':rtti'))
-            rtti = true;
+          final entries = record.meta.get();
+          classMetas.push(entries);
+          for (entry in entries)
+            if (entry.name == ':rtti') {
+              rtti = true;
+              break;
+            }
         default:
           records.push(null);
+          classMetas.push(null);
       }
     }
     if (rtti) {
@@ -450,17 +471,51 @@ class GenerationChangeSet {
       requestCounter++;
       requestNumber = requestCounter;
     }
+    waveCounter++;
+    currentWave = waveCounter;
     final currentNonce = interpreterNonce();
     final pos = Context.currentPos();
     final reserve = descriptor.generation != Regenerate;
     final observed: Array<ObservedDeclaration> = [];
     final kept: Array<Bool> = [];
     final parts: Array<Null<ModuleFingerprint.ClassParts>> = [];
+    final unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration> = [];
+    final precomputedMetas: Array<Null<String>> = [];
     for (index => type in types) {
       final record = records[index];
-      final base: BaseType = record != null ? record : DependencyPlan.moduleTypeBase(type);
-      final stamped = stamp(base, DependencyPlan.moduleTypeKeyOf(type, base),
-        currentNonce, pos);
+      var base: BaseType;
+      var decl: ModuleFingerprint.UnwrappedDeclaration;
+      if (record != null) {
+        base = record;
+        decl = UDClass(record);
+      } else {
+        switch type {
+          case TClassDecl(ref):
+            final cls = ref.get();
+            base = cls;
+            decl = UDClass(cls);
+          case TEnumDecl(ref):
+            final enm = ref.get();
+            base = enm;
+            decl = UDEnum(enm);
+          case TTypeDecl(ref):
+            final def = ref.get();
+            base = def;
+            decl = UDTypedef(def);
+          case TAbstract(ref):
+            final abs = ref.get();
+            base = abs;
+            decl = UDAbstract(abs);
+        }
+      }
+      final cachedMeta = classMetas[index];
+      final metaEntries = cachedMeta != null ? cachedMeta : base.meta.get();
+      final stamped = stampFromEntries(base, metaEntries,
+        DependencyPlan.moduleTypeKeyOf(type, base), currentNonce, pos);
+      if (seenWaveKeys.exists(stamped.key))
+        duplicateWaveKeys.set(stamped.key, true);
+      else
+        seenWaveKeys.set(stamped.key, true);
       declarations++;
       final entry = '' + stamped.key + '@' + stamped.stamp;
       final list = moduleEpochs.get(base.module);
@@ -468,8 +523,13 @@ class GenerationChangeSet {
         moduleEpochs.set(base.module, [entry]);
       else
         list.push(entry);
+      cachedModuleEpochs.remove(base.module);
+      // Only the first list is compared (`compareMetadata`); the walk and
+      // `reserveNames` reuse these fields without a second `statics.get()`.
+      final read = first
+        && record != null ? ModuleFingerprint.classParts(record) : null;
       if (reserve)
-        reserveNames(type, base, record);
+        reserveNames(type, base, record, read, metaEntries);
       switch stamped.arrival {
         case Kept:
           arrivedStamped++;
@@ -484,15 +544,15 @@ class GenerationChangeSet {
       if (record != null)
         classes++;
       kept.push(stamped.arrival == Kept);
-      // Only the first list is compared (`compareMetadata`); the walk then
-      // reuses these fields.
-      final read = first
-        && record != null ? ModuleFingerprint.classParts(record) : null;
       parts.push(read);
+      if (first) {
+        unwrapped.push(decl);
+        precomputedMetas.push(ModuleFingerprint.beforeDceMetaText(metaEntries));
+      }
       observed.push({type: record, stamp: stamped, parts: read});
     }
     if (first) {
-      beginRequest(descriptor, types, records, parts, kept);
+      beginRequest(descriptor, unwrapped, parts, precomputedMetas, kept);
       keySeconds = sessionKeySeconds;
     }
     reservedDigest = null;
@@ -513,12 +573,19 @@ class GenerationChangeSet {
    * declaration was added or removed.
    */
   public static function epochs(module: String): String {
+    final cached = cachedModuleEpochs.get(module);
+    if (cached != null)
+      return cached;
     final list = moduleEpochs.get(module);
     if (list == null)
       return '';
-    final sorted = list.copy();
-    sorted.sort(compareStrings);
-    return sorted.join('\n');
+    final computed = if (list.length == 1) list[0] else {
+      final sorted = list.copy();
+      sorted.sort(compareStrings);
+      sorted.join('\n');
+    };
+    cachedModuleEpochs.set(module, computed);
+    return computed;
   }
 
   /**
@@ -770,8 +837,14 @@ class GenerationChangeSet {
    */
   public static function sameObject(kept: ModuleType,
       current: ModuleType): Bool {
-    final token = '$requestNumber/' + (sameObjectTokens++);
-    final pos = Context.currentPos();
+    final token = Std.string(requestNumber)
+      + '/'
+      + Std.string(sameObjectTokens++);
+    var pos = sameObjectPos;
+    if (pos == null) {
+      pos = Context.currentPos();
+      sameObjectPos = pos;
+    }
     final old = DependencyPlan.moduleTypeBase(kept);
     old.meta.add(SAME_OBJECT_META,
       [{expr: EConst(CString(token, DoubleQuotes)), pos: pos}], pos);
@@ -785,6 +858,40 @@ class GenerationChangeSet {
       }
     old.meta.remove(SAME_OBJECT_META);
     return found;
+  }
+
+  /**
+   * Returns the monotonic wave id of the active `observe` call for `key`, or
+   * `0` when no `observe` wave is active, `key` was not seen in this wave, or
+   * `key` appeared more than once in this wave.
+   */
+  public static function waveForKey(key: String): Int {
+    return currentWave <= 0 || !seenWaveKeys.exists(key)
+      || duplicateWaveKeys.exists(key) ? 0 : currentWave;
+  }
+
+  /**
+   * Runs `sameObject(kept, current)` once per `(key, writtenWave)` inside the
+   * current `observe` wave so passes that share the same `onAfterTyping` list
+   * (`PublicSurface` and `SignatureCache`) do not run redundant metadata
+   * round-trips and `ref.get()` copies on the same declaration object.
+   *
+   * When `writtenWave <= 0` or `waveForKey(key) == 0` (outside
+   * `observe`..`finish`, or `key` was unseen or appeared more than once in the
+   * current wave), bypasses the wave cache and always runs `sameObject`
+   * directly.
+   */
+  public static function sameObjectCached(key: String, writtenWave: Int,
+      kept: ModuleType, current: ModuleType): Bool {
+    if (writtenWave <= 0 || waveForKey(key) == 0)
+      return sameObject(kept, current);
+    final cacheKey = key + '@' + Std.string(writtenWave);
+    final known = provenSameObjects.get(cacheKey);
+    if (known != null)
+      return known;
+    final same = sameObject(kept, current);
+    provenSameObjects.set(cacheKey, same);
+    return same;
   }
 
   /**
@@ -921,6 +1028,10 @@ class GenerationChangeSet {
 
   /** Ends the walk of one declaration list and writes the complete report. */
   public static function finish(seconds: Float): Void {
+    currentWave = 0;
+    provenSameObjects = new Map();
+    seenWaveKeys = new Map();
+    duplicateWaveKeys = new Map();
     walkSeconds += seconds;
     complete = true;
     writeReport();
@@ -1019,11 +1130,11 @@ class GenerationChangeSet {
    * fields (for a class), and `kept` whether it arrived with its stamp.
    */
   static function beginRequest(descriptor: IncrementalDescriptor,
-      types: Array<ModuleType>, records: Array<Null<ClassType>>,
+      unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>,
       parts: Array<Null<ModuleFingerprint.ClassParts>>,
-      kept: Array<Bool>): Void {
+      precomputedMetas: Array<Null<String>>, kept: Array<Bool>): Void {
     final started = haxe.Timer.stamp();
-    compareMetadata(types, records, parts, kept);
+    compareMetadata(unwrapped, parts, precomputedMetas, kept);
     final key = sessionKeyOf(descriptor);
     sessionKeySeconds = haxe.Timer.stamp() - started;
     final earlier = lastSessionKey;
@@ -1094,28 +1205,49 @@ class GenerationChangeSet {
    *   records are never kept, but a value that another declaration derived
    *   from its metadata is not guarded here.
    */
-  static function compareMetadata(types: Array<ModuleType>,
-      records: Array<Null<ClassType>>,
+  static function compareMetadata(unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>,
       parts: Array<Null<ModuleFingerprint.ClassParts>>,
-      kept: Array<Bool>): Void {
+      precomputedMetas: Array<Null<String>>, kept: Array<Bool>): Void {
     // The text of each declaration on its own, with its arrival: the module
     // text is their concatenation in Haxe's order.
     final texts = new Map<String, Array<{text: String, kept: Bool}>>();
-    for (index => type in types) {
-      final record = records[index];
-      final base: BaseType = record != null ? record : DependencyPlan.moduleTypeBase(type);
+    for (index => decl in unwrapped) {
       final buffer = new StringBuf();
-      ModuleFingerprint.addDeclaration(buffer, type, record, parts[index]);
+      final precomputedMeta = precomputedMetas[index];
+      final module = switch decl {
+        case UDClass(cls):
+          ModuleFingerprint.addClassDeclaration(buffer, cls, parts[index],
+            precomputedMeta);
+          cls.module;
+        case UDEnum(enm):
+          ModuleFingerprint.addEnumDeclaration(buffer, enm, precomputedMeta);
+          enm.module;
+        case UDTypedef(def):
+          ModuleFingerprint.addTypedefDeclaration(buffer, def, precomputedMeta);
+          def.module;
+        case UDAbstract(abs):
+          ModuleFingerprint.addAbstractDeclaration(buffer, abs,
+            precomputedMeta);
+          abs.module;
+        case UDOther:
+          continue;
+      };
       final entry = {text: buffer.toString(), kept: kept[index]};
-      final list = texts.get(base.module);
+      final list = texts.get(module);
       if (list == null)
-        texts.set(base.module, [entry]);
+        texts.set(module, [entry]);
       else
         list.push(entry);
     }
     final changed = [];
     for (module => list in texts) {
-      final digest = Context.signature([for (entry in list) entry.text].join(''));
+      final combined = if (list.length == 1) list[0].text else {
+        final buf = new StringBuf();
+        for (entry in list)
+          buf.add(entry.text);
+        buf.toString();
+      };
+      final digest = Context.signature(combined);
       if (metadataDigests.get(module) == digest)
         continue;
       // Review of genes-ts #249 (must fix 1): "typed again" is decided for
@@ -1213,11 +1345,19 @@ class GenerationChangeSet {
    * kept, Haxe restores the old metadata in the next request, so that class
    * is rejected in every request: safe, but slow.
    */
-  static function stamp(base: BaseType, key: String, currentNonce: String,
-      pos: Position): StampedDeclaration {
-    final entries = base.meta.extract(EPOCH_META);
-    if (entries.length == 1) {
-      switch entries[0].params {
+  static function stampFromEntries(base: BaseType,
+      allMeta: Array<haxe.macro.Expr.MetadataEntry>, key: String,
+      currentNonce: String, pos: Position): StampedDeclaration {
+    var epochCount = 0;
+    var singleEntry: Null<haxe.macro.Expr.MetadataEntry> = null;
+    for (entry in allMeta) {
+      if (entry.name == EPOCH_META) {
+        epochCount++;
+        singleEntry = entry;
+      }
+    }
+    if (epochCount == 1 && singleEntry != null) {
+      switch singleEntry.params {
         case [
           {expr: EConst(CString(stampNonce, _))},
           {expr: EConst(CInt(value, _))},
@@ -1232,7 +1372,7 @@ class GenerationChangeSet {
         default:
       }
     }
-    if (entries.length > 0)
+    if (epochCount > 0)
       base.meta.remove(EPOCH_META);
     base.meta.add(EPOCH_META, [
       {expr: EConst(CString(currentNonce, DoubleQuotes)), pos: pos},
@@ -1243,7 +1383,7 @@ class GenerationChangeSet {
       key: key,
       module: base.module,
       stamp: '$currentNonce:$requestNumber',
-      arrival: entries.length == 0 ? TypedAgain : ForeignStamp
+      arrival: epochCount == 0 ? TypedAgain : ForeignStamp
     };
   }
 
@@ -1364,23 +1504,26 @@ class GenerationChangeSet {
    * wrote must not be kept; the changed line makes the session key differ.
    * Example line: `source genes/Generator.hx 41250 1763190000000`.
    */
-  static function addSourceStatus(buffer: StringBuf, root: String,
+  static function addSourceStatus(buffer: StringBuf, directory: String,
       relative: String): Void {
-    final directory = relative.length == 0 ? root : Path.join([root, relative]);
     final entries = FileSystem.readDirectory(directory);
     entries.sort(compareStrings);
+    final dirPrefix = StringTools.endsWith(directory, '/')
+      || StringTools.endsWith(directory, '\\') ? directory : directory + '/';
     for (entry in entries) {
       final child = relative.length == 0 ? entry : relative + '/' + entry;
-      final path = Path.join([root, child]);
+      final path = dirPrefix + entry;
       if (FileSystem.isDirectory(path)) {
-        addSourceStatus(buffer, root, child);
+        addSourceStatus(buffer, path, child);
       } else if (StringTools.endsWith(entry, '.hx')) {
         final status = FileSystem.stat(path);
-        buffer.add('source $child '
-          + status.size
-          + ' '
-          + status.mtime.getTime()
-          + '\n');
+        buffer.add('source ');
+        buffer.add(child);
+        buffer.add(' ');
+        buffer.add(status.size);
+        buffer.add(' ');
+        buffer.add(status.mtime.getTime());
+        buffer.add('\n');
       }
     }
   }
@@ -1395,11 +1538,13 @@ class GenerationChangeSet {
    * another declaration kind.
    */
   static function reserveNames(type: ModuleType, base: BaseType,
-      record: Null<ClassType>): Void {
-    final native = nativeName(base.meta);
+      record: Null<ClassType>, ?parts: Null<ModuleFingerprint.ClassParts>,
+      ?metaEntries: Null<Array<haxe.macro.Expr.MetadataEntry>>): Void {
+    final native = metaEntries != null ? nativeNameFromEntries(metaEntries) : nativeName(base.meta);
     final topLevel = base.pack.length > 0 ? base.pack[0] : base.name;
     if (record != null && native == '') {
-      for (field in record.statics.get()) {
+      final statics = parts != null ? parts.statics : record.statics.get();
+      for (field in statics) {
         final fieldNative = nativeName(field.meta);
         reservedNames.set(fieldNative != null ? fieldNative : field.name, true);
       }
@@ -1409,7 +1554,8 @@ class GenerationChangeSet {
       switch record.kind {
         case KModuleFields(module):
           final prefix = module.split('.').join('_') + '_';
-          for (field in record.statics.get()) {
+          final statics = parts != null ? parts.statics : record.statics.get();
+          for (field in statics) {
             final fieldNative = nativeName(field.meta);
             reservedNames.set(fieldNative != null ? fieldNative : prefix
               + field.name, true);
@@ -1419,6 +1565,20 @@ class GenerationChangeSet {
       }
     }
     reservedNames.set(native != null ? native : topLevel, true);
+  }
+
+  /** Returns the text of `@:native("...")` in `entries`, or `null` without one. */
+  static function nativeNameFromEntries(entries: Array<haxe.macro.Expr.MetadataEntry>): Null<String> {
+    for (entry in entries) {
+      if (entry.name == ':native') {
+        switch entry.params {
+          case [{expr: EConst(CString(value, _))}]:
+            return value;
+          default:
+        }
+      }
+    }
+    return null;
   }
 
   /** Returns the text of `@:native("...")` in `meta`, or `null` without one. */

@@ -1554,10 +1554,25 @@ class IncrementalShadow {
    * differ. Example: the class `mr.Leaf.Leaf` is in the list, so its line
    * stays `class mr.Leaf.Leaf 0 s:label` in both requests.
    */
-  public static function listPreview(types: Array<Type>): Void {
+  public static function listPreview(types: Array<Type>,
+      ?unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>): Void {
     final shadow = current;
     if (shadow == null || !shadow.active || !shadow.preview)
       return;
+    if (unwrapped != null) {
+      for (decl in unwrapped) {
+        final base: Null<BaseType> = switch decl {
+          case UDClass(cls): cls;
+          case UDEnum(enm): enm;
+          case UDTypedef(def): def;
+          case UDAbstract(abs): abs;
+          case UDOther: null;
+        };
+        if (base != null)
+          shadow.listedDeclarations.set(listedKey(base), true);
+      }
+      return;
+    }
     for (type in types) {
       final base = declarationOf(type);
       if (base != null)
@@ -1600,7 +1615,8 @@ class IncrementalShadow {
    * step, and applies the clean rules before planning starts.
    */
   public static function inventory(types: Array<Type>,
-      exposed: Map<String, Array<String>>, root: String): Void {
+      exposed: Map<String, Array<String>>, root: String,
+      ?unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>): Void {
     final shadow = current;
     if (shadow == null || !shadow.active)
       return;
@@ -1610,20 +1626,45 @@ class IncrementalShadow {
       return;
     shadow.rootModule = root;
     final fingerprintStart = haxe.Timer.stamp();
-    final grouped = new Map<String, Array<Type>>();
+    final grouped = new Map<String,
+      Array<ModuleFingerprint.UnwrappedDeclaration>>();
+    final groupedExterns = new Map<String, Null<Array<ClassType>>>();
     final order = [];
-    for (type in types) {
-      final base = declarationOf(type);
+    final resolvedDecls = unwrapped != null ? unwrapped : ModuleFingerprint.unwrapTypes(types);
+    for (decl in resolvedDecls) {
+      var base: Null<BaseType> = null;
+      var externCls: Null<ClassType> = null;
+      switch decl {
+        case UDClass(cls):
+          base = cls;
+          if (cls.isExtern)
+            externCls = cls;
+        case UDEnum(enm):
+          base = enm;
+        case UDTypedef(def):
+          base = def;
+        case UDAbstract(abs):
+          base = abs;
+        case UDOther:
+      }
       if (base == null)
         continue;
       final module = base.module;
       shadow.listedDeclarations.set(listedKey(base), true);
       final list = grouped.get(module);
       if (list == null) {
-        grouped.set(module, [type]);
+        grouped.set(module, [decl]);
+        groupedExterns.set(module, externCls != null ? [externCls] : null);
         order.push(module);
       } else {
-        list.push(type);
+        list.push(decl);
+        final extList = groupedExterns.get(module);
+        if (extList != null) {
+          if (externCls != null)
+            extList.push(externCls);
+          else
+            groupedExterns.set(module, null);
+        }
       }
     }
     for (module in order) {
@@ -1634,12 +1675,13 @@ class IncrementalShadow {
       // library) never gets an output file. Other modules print what its
       // class and field metadata says, so rule 6 reads it
       // (`ModuleFingerprint.ofExtern`: a shorter text than `of`).
-      final externs = externClasses(list);
-      if (externs != null) {
+      final externs = groupedExterns.get(module);
+      if (externs != null && externs.length > 0) {
         shadow.fingerprints.set(module, ModuleFingerprint.ofExtern(externs));
         continue;
       }
-      shadow.fingerprints.set(module, fingerprintOf(module, list, exposed));
+      shadow.fingerprints.set(module,
+        fingerprintOfDeclarations(module, list, exposed));
     }
     // Every other declaration that Haxe typed (genes-f8vc.9.27): a printer
     // can read the metadata of a declaration that dead-code elimination
@@ -1930,9 +1972,13 @@ class IncrementalShadow {
     }
     enter(module, Replay);
     shadow.owner = module;
+    final dirPrefix = outputDirectory.length == 0 ? '' : (StringTools.endsWith(outputDirectory,
+      '/')
+      || StringTools.endsWith(outputDirectory,
+        '\\')) ? outputDirectory : outputDirectory
+      + '/';
     for (file in stored.files) {
-      transaction.writeContent(Path.join([outputDirectory, file.path]),
-        file.text);
+      transaction.writeContent(dirPrefix + file.path, file.text);
       shadow.replayedFiles++;
     }
     for (warning in stored.warnings) {
@@ -3022,6 +3068,20 @@ class IncrementalShadow {
     final sortedNames = names == null ? [] : names.copy();
     sortedNames.sort(compareStrings);
     return ModuleFingerprint.of(types, directives, sortedNames);
+  }
+
+  static function fingerprintOfDeclarations(module: String,
+      declarations: Array<ModuleFingerprint.UnwrappedDeclaration>,
+      exposed: Map<String, Array<String>>): String {
+    final directives = [
+      for (directive in ModuleDirectivePlan.forModule(module).directives)
+        directive.value
+    ];
+    final names = exposed.get(module);
+    final sortedNames = names == null ? [] : names.copy();
+    sortedNames.sort(compareStrings);
+    return ModuleFingerprint.ofDeclarations(declarations, directives,
+      sortedNames);
   }
 
   /**
