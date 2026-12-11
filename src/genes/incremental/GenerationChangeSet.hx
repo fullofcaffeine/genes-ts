@@ -6,6 +6,7 @@ import genes.incremental.IncrementalRequest.AfterTypingReuse;
 import genes.incremental.IncrementalRequest.GenerationReuse;
 import genes.incremental.IncrementalRequest.IncrementalDescriptor;
 import genes.incremental.KeptRecords.KeptRecordsReport;
+import genes.util.TypeUtil;
 import haxe.crypto.Sha1;
 import haxe.io.Path;
 import haxe.macro.Compiler;
@@ -412,6 +413,7 @@ class GenerationChangeSet {
   static var rttiAborted = false;
   static var objectProofs: Map<String, String> = new Map();
   static var objectFailures: Map<String, Bool> = new Map();
+  static var requestTypeParamMasks: Map<String, Int> = new Map();
   static var metadataChangedModules: Array<String> = [];
 
   /**
@@ -467,6 +469,7 @@ class GenerationChangeSet {
       duplicateDeclarationKeys = new Map();
       objectProofs = new Map();
       objectFailures = new Map();
+      requestTypeParamMasks = new Map();
       IncrementalRequest.turnOff('the program has an @:rtti class: Haxe '
         + 'prints its metadata into __rtti, so a stamp would reach output');
       stampSeconds += haxe.Timer.stamp() - started;
@@ -903,6 +906,19 @@ class GenerationChangeSet {
   }
 
   /**
+   * Returns the current-request member type-parameter presence mask computed
+   * during wave 1 `compareMetadata` for `key`, or `null` when incremental
+   * observation did not run, aborted on `@:rtti`, or saw `key` more than once
+   * or with a foreign stamp.
+   */
+  public static function requestTypeParamMask(key: String): Null<Int> {
+    if (requestNumber == 0 || rttiAborted
+      || duplicateDeclarationKeys.exists(key))
+      return null;
+    return requestTypeParamMasks.get(key);
+  }
+
+  /**
    * Returns the monotonic wave id of the active `observe` call for `key`, or
    * `0` when no `observe` wave is active, `key` was not seen in this wave, or
    * `key` appeared more than once in this wave.
@@ -1145,7 +1161,7 @@ class GenerationChangeSet {
     };
     final file = IncrementalRequest.afterTypingReportPath(path);
     try {
-      File.saveContent(file, haxe.Json.stringify(report, null, ' ') + '\n');
+      File.saveContent(file, JsonWriter.encodeAfterTypingReport(report));
     } catch (error:haxe.Exception) {
       if (!reportWarned) {
         reportWarned = true;
@@ -1255,20 +1271,40 @@ class GenerationChangeSet {
       unwrapped);
     // The text of each declaration on its own, with its arrival: the module
     // text is their concatenation in Haxe's order.
+    requestTypeParamMasks = new Map();
     final texts = new Map<String, Array<{text: String, kept: Bool}>>();
     for (index => decl in unwrapped) {
       final buffer = new StringBuf();
       final precomputedMeta = precomputedMetas[index];
+      final noRealPath = precomputedMeta != null
+        && precomputedMeta.indexOf('@:realPath') < 0;
       final module = switch decl {
         case UDClass(cls):
-          ModuleFingerprint.addClassDeclaration(buffer, cls, parts[index],
-            precomputedMeta, classNamesByRef);
+          final mask = ModuleFingerprint.addClassDeclarationWithMask(buffer,
+            cls, parts[index], precomputedMeta, classNamesByRef);
+          if (noRealPath) {
+            final key = 'class:' + TypeUtil.baseTypeFullName(cls);
+            if (!duplicateDeclarationKeys.exists(key))
+              requestTypeParamMasks.set(key, mask);
+          }
           cls.module;
         case UDEnum(enm):
-          ModuleFingerprint.addEnumDeclaration(buffer, enm, precomputedMeta);
+          final mask = ModuleFingerprint.addEnumDeclarationWithMask(buffer,
+            enm, precomputedMeta);
+          if (noRealPath) {
+            final key = 'enum:' + TypeUtil.baseTypeFullName(enm);
+            if (!duplicateDeclarationKeys.exists(key))
+              requestTypeParamMasks.set(key, mask);
+          }
           enm.module;
         case UDTypedef(def):
-          ModuleFingerprint.addTypedefDeclaration(buffer, def, precomputedMeta);
+          final mask = ModuleFingerprint.addTypedefDeclarationWithMask(buffer,
+            def, precomputedMeta);
+          if (noRealPath) {
+            final key = 'typedef:' + TypeUtil.baseTypeFullName(def);
+            if (!duplicateDeclarationKeys.exists(key))
+              requestTypeParamMasks.set(key, mask);
+          }
           def.module;
         case UDAbstract(abs):
           ModuleFingerprint.addAbstractDeclaration(buffer, abs,

@@ -1,7 +1,6 @@
 package genes.incremental;
 
 #if macro
-import haxe.Json;
 import haxe.io.Path;
 import haxe.macro.Context;
 import haxe.macro.Type;
@@ -2660,7 +2659,7 @@ class IncrementalShadow {
       measure: RequestMeasure.report()
     };
     try {
-      File.saveContent(reportFile, Json.stringify(report, null, '  ') + '\n');
+      File.saveContent(reportFile, JsonWriter.encodeShadowReport(report));
     } catch (error:haxe.Exception) {
       Context.warning('[GENES-INCREMENTAL-REPORT-002] Genes cannot write the '
         + 'generation report $reportFile (${error.message}). The build '

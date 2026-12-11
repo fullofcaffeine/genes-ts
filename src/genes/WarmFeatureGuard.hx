@@ -586,42 +586,60 @@ class WarmFeatureGuard {
         }
       }
     }
+    function applyClassMask(cls: ClassType, mask: Int): Void {
+      if (mask == 0)
+        return;
+      final checkOverloads = (mask & 8) != 0;
+      if ((mask & 1) != 0) {
+        final ctor = cls.constructor;
+        if (ctor != null) {
+          final c = ctor.get();
+          if (c.params.length > 0)
+            clearParams(c.params);
+          if (checkOverloads)
+            for (ov in c.overloads.get())
+              if (ov.params.length > 0)
+                clearParams(ov.params);
+        }
+      }
+      if ((mask & 2) != 0) {
+        for (field in cls.statics.get()) {
+          if (field.params.length > 0)
+            clearParams(field.params);
+          if (checkOverloads && field.kind.match(FMethod(_)))
+            for (ov in field.overloads.get())
+              if (ov.params.length > 0)
+                clearParams(ov.params);
+        }
+      }
+      if ((mask & 4) != 0) {
+        for (field in cls.fields.get()) {
+          if (field.params.length > 0)
+            clearParams(field.params);
+          if (checkOverloads && field.kind.match(FMethod(_)))
+            for (ov in field.overloads.get())
+              if (ov.params.length > 0)
+                clearParams(ov.params);
+        }
+      }
+    }
     function clearClass(cls: ClassType): Void {
-      clearParams(cls.params);
-      final declKey = 'class:' + TypeUtil.baseTypeFullName(cls);
-      final stamp = typeParamStamp(declKey);
+      if (cls.params.length > 0)
+        clearParams(cls.params);
+      final hasRealPath = cls.meta.has(':realPath');
+      final declKey = hasRealPath ? '' : 'class:'
+        + TypeUtil.baseTypeFullName(cls);
+      if (!hasRealPath) {
+        final reqMask = genes.incremental.GenerationChangeSet.requestTypeParamMask(declKey);
+        if (reqMask != null) {
+          applyClassMask(cls, reqMask);
+          return;
+        }
+      }
+      final stamp = hasRealPath ? null : typeParamStamp(declKey);
       final cached = stamp != null ? typeParamMaskCache.get(declKey) : null;
       if (cached != null && cached.stamp == stamp) {
-        final mask = cached.mask;
-        if (mask == 0)
-          return;
-        final checkOverloads = (mask & 8) != 0;
-        if ((mask & 1) != 0) {
-          final ctor = cls.constructor;
-          if (ctor != null) {
-            final c = ctor.get();
-            clearParams(c.params);
-            if (checkOverloads)
-              for (ov in c.overloads.get())
-                clearParams(ov.params);
-          }
-        }
-        if ((mask & 2) != 0) {
-          for (field in cls.statics.get()) {
-            clearParams(field.params);
-            if (checkOverloads && field.kind.match(FMethod(_)))
-              for (ov in field.overloads.get())
-                clearParams(ov.params);
-          }
-        }
-        if ((mask & 4) != 0) {
-          for (field in cls.fields.get()) {
-            clearParams(field.params);
-            if (checkOverloads && field.kind.match(FMethod(_)))
-              for (ov in field.overloads.get())
-                clearParams(ov.params);
-          }
-        }
+        applyClassMask(cls, cached.mask);
         return;
       }
       var mask = 0;
@@ -666,15 +684,30 @@ class WarmFeatureGuard {
         typeParamMaskCache.set(declKey, {stamp: stamp, mask: mask});
     }
     function clearEnum(enm: EnumType): Void {
-      clearParams(enm.params);
-      final declKey = 'enum:' + TypeUtil.baseTypeFullName(enm);
-      final stamp = typeParamStamp(declKey);
+      if (enm.params.length > 0)
+        clearParams(enm.params);
+      final hasRealPath = enm.meta.has(':realPath');
+      final declKey = hasRealPath ? '' : 'enum:'
+        + TypeUtil.baseTypeFullName(enm);
+      if (!hasRealPath) {
+        final reqMask = genes.incremental.GenerationChangeSet.requestTypeParamMask(declKey);
+        if (reqMask != null) {
+          if (reqMask == 0)
+            return;
+          for (construct in enm.constructs)
+            if (construct.params.length > 0)
+              clearParams(construct.params);
+          return;
+        }
+      }
+      final stamp = hasRealPath ? null : typeParamStamp(declKey);
       final cached = stamp != null ? typeParamMaskCache.get(declKey) : null;
       if (cached != null && cached.stamp == stamp) {
         if (cached.mask == 0)
           return;
         for (construct in enm.constructs)
-          clearParams(construct.params);
+          if (construct.params.length > 0)
+            clearParams(construct.params);
         return;
       }
       var mask = 0;
@@ -687,17 +720,32 @@ class WarmFeatureGuard {
         typeParamMaskCache.set(declKey, {stamp: stamp, mask: mask});
     }
     function clearTypedef(def: DefType): Void {
-      clearParams(def.params);
+      if (def.params.length > 0)
+        clearParams(def.params);
       switch def.type {
         case TAnonymous(anonRef):
-          final declKey = 'typedef:' + TypeUtil.baseTypeFullName(def);
-          final stamp = typeParamStamp(declKey);
+          final hasRealPath = def.meta.has(':realPath');
+          final declKey = hasRealPath ? '' : 'typedef:'
+            + TypeUtil.baseTypeFullName(def);
+          if (!hasRealPath) {
+            final reqMask = genes.incremental.GenerationChangeSet.requestTypeParamMask(declKey);
+            if (reqMask != null) {
+              if (reqMask == 0)
+                return;
+              for (field in anonRef.get().fields)
+                if (field.params.length > 0)
+                  clearParams(field.params);
+              return;
+            }
+          }
+          final stamp = hasRealPath ? null : typeParamStamp(declKey);
           final cached = stamp != null ? typeParamMaskCache.get(declKey) : null;
           if (cached != null && cached.stamp == stamp) {
             if (cached.mask == 0)
               return;
             for (field in anonRef.get().fields)
-              clearParams(field.params);
+              if (field.params.length > 0)
+                clearParams(field.params);
             return;
           }
           var mask = 0;
@@ -741,7 +789,8 @@ class WarmFeatureGuard {
           case UDTypedef(def):
             clearTypedef(def);
           case UDAbstract(abs):
-            clearParams(abs.params);
+            if (abs.params.length > 0)
+              clearParams(abs.params);
             final impl = abs.impl;
             if (impl != null)
               abstractImpls.push(impl);
@@ -781,7 +830,8 @@ class WarmFeatureGuard {
           clearTypedef(ref.get());
         case TAbstract(ref, _):
           final abs = ref.get();
-          clearParams(abs.params);
+          if (abs.params.length > 0)
+            clearParams(abs.params);
           final impl = abs.impl;
           if (impl != null)
             abstractImpls.push(impl);
@@ -807,15 +857,17 @@ class WarmFeatureGuard {
    * class before generation.
    */
   static function originalClassFullName(cls: ClassType): String {
-    for (entry in cls.meta.extract(':realPath')) {
-      final params = entry.params;
-      if (params != null && params.length == 1) {
-        switch params[0].expr {
-          case EConst(CString(path, _)):
-            final dot = path.lastIndexOf('.');
-            final declaredName = dot >= 0 ? path.substr(dot + 1) : path;
-            return cls.module + '.' + declaredName;
-          default:
+    if (cls.meta.has(':realPath')) {
+      for (entry in cls.meta.extract(':realPath')) {
+        final params = entry.params;
+        if (params != null && params.length == 1) {
+          switch params[0].expr {
+            case EConst(CString(path, _)):
+              final dot = path.lastIndexOf('.');
+              final declaredName = dot >= 0 ? path.substr(dot + 1) : path;
+              return cls.module + '.' + declaredName;
+            default:
+          }
         }
       }
     }
@@ -823,13 +875,15 @@ class WarmFeatureGuard {
   }
 
   static function realDotPath(cls: ClassType): String {
-    for (entry in cls.meta.extract(':realPath')) {
-      final params = entry.params;
-      if (params != null && params.length == 1) {
-        switch params[0].expr {
-          case EConst(CString(path, _)):
-            return path;
-          default:
+    if (cls.meta.has(':realPath')) {
+      for (entry in cls.meta.extract(':realPath')) {
+        final params = entry.params;
+        if (params != null && params.length == 1) {
+          switch params[0].expr {
+            case EConst(CString(path, _)):
+              return path;
+            default:
+          }
         }
       }
     }

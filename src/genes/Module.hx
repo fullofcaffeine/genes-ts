@@ -609,26 +609,34 @@ class Module {
    */
   public function addTypes(types: Array<Type>): Bool {
     var changed = false;
+    inline function hasMemberFor(base: BaseType): Bool {
+      return getMember(base.name) != null
+        || getMember(TypeUtil.baseTypeName(base)) != null;
+    }
     for (type in types) {
-      final base = TypeUtil.typeToBaseType(type);
-      if (base != null
-        && (getMember(base.name) != null
-          || getMember(TypeUtil.baseTypeName(base)) != null))
-        continue;
       switch type {
-        case TEnum(_.get() => enumType, params):
+        case TEnum(ref, params):
+          final enumType = ref.get();
+          if (hasMemberFor(enumType))
+            continue;
           final name = TypeUtil.baseTypeFullName(enumType);
           if (context.concrete.indexOf(name) == -1)
             context.concrete.push(name);
           members.push(MEnum(enumType, params));
           changed = true;
-        case TInst(_.get() => classType, params):
+        case TInst(ref, params):
+          final classType = ref.get();
+          if (hasMemberFor(classType))
+            continue;
           final name = TypeUtil.baseTypeFullName(classType);
           if (context.concrete.indexOf(name) == -1)
             context.concrete.push(name);
           members.push(MClass(classType, params, fieldsOf(classType)));
           changed = true;
-        case TType(_.get() => definition, params):
+        case TType(ref, params):
+          final definition = ref.get();
+          if (hasMemberFor(definition))
+            continue;
           function addIfConcrete(concreteType: BaseType): Void {
             final name = TypeUtil.baseTypeFullName(concreteType);
             final present = context.concrete.indexOf(name) > -1;
@@ -640,20 +648,28 @@ class Module {
             }
           }
           switch Context.followWithAbstracts(definition.type) {
-            case TEnum(_.get() => followed, _):
-              addIfConcrete(followed);
-            case TInst(ref = _.get() => {
-              kind:KNormal
-              #if (haxe_ver >= 4.2)
-              | KModuleFields(_)
-              #end
-              | KGeneric | KGenericInstance(_, _) | KAbstractImpl(_)
-            }, _):
-              addIfConcrete(ref.get());
+            case TEnum(enumRef, _):
+              addIfConcrete(enumRef.get());
+            case TInst(classRef, _):
+              final followed = classRef.get();
+              switch followed.kind {
+                case KNormal #if (haxe_ver >= 4.2) |
+                  KModuleFields(_) #end
+                  | KGeneric | KGenericInstance(_, _) | KAbstractImpl(_):
+                  addIfConcrete(followed);
+                default:
+                  members.push(MType(definition, params));
+                  changed = true;
+              }
             default:
               members.push(MType(definition, params));
               changed = true;
           }
+        case TAbstract(ref, _):
+          final absType = ref.get();
+          if (hasMemberFor(absType))
+            continue;
+          throw 'DependencyPlan attempted to materialize a non-module type';
         default:
           throw 'DependencyPlan attempted to materialize a non-module type';
       }
@@ -978,28 +994,44 @@ class Module {
     }
     final classDisableNativeAccessors = haxe.macro.Context.defined('genes.disable_native_accessors')
       || cl.meta.has(':genes.disableNativeAccessors');
+    final abstractParams: Null<Array<TypeParameter>> = switch cl.kind {
+      case KAbstractImpl(absRef): absRef.get().params;
+      default: null;
+    };
+    inline function hasTypeParamNamed(params: Array<TypeParameter>,
+        name: String): Bool {
+      var found = false;
+      for (existing in params)
+        if (existing.name == name) {
+          found = true;
+          break;
+        }
+      return found;
+    }
     inline function extractTsType(meta: MetaAccess): Null<String> {
-      return switch meta.extract(':ts.type') {
-        case [{params: [{expr: EConst(CString(type))}]}]: type;
-        default:
-          switch meta.extract(':genes.type') {
-            case [{params: [{expr: EConst(CString(type))}]}]: type;
-            default: null;
-          }
+      var extracted: Null<String> = null;
+      if (meta.has(':ts.type')) {
+        switch meta.extract(':ts.type') {
+          case [{params: [{expr: EConst(CString(type))}]}]:
+            extracted = type;
+          default:
+        }
       }
+      if (extracted == null && meta.has(':genes.type')) {
+        switch meta.extract(':genes.type') {
+          case [{params: [{expr: EConst(CString(type))}]}]:
+            extracted = type;
+          default:
+        }
+      }
+      return extracted;
     }
     function paramsFor(member: PublicMember): Array<TypeParameter> {
-      final params = switch cl.kind {
-        case KAbstractImpl(_.get().params => params)
-          if (member.ownership == AbstractInstance
-            || member.ownership == AbstractConstructor):
-          params.copy();
-        default:
-          [];
-      }
+      final params = abstractParams != null
+        && (member.ownership == AbstractInstance
+          || member.ownership == AbstractConstructor) ? abstractParams.copy() : [];
       for (parameter in member.parameters) {
-        if (params.filter(existing -> existing.name == parameter.name)
-          .length == 0)
+        if (!hasTypeParamNamed(params, parameter.name))
           params.push(parameter);
       }
       return params;
@@ -1034,9 +1066,12 @@ class Module {
           ]
         };
       }
-      final isVar = member.meta.has(':isVar');
-      final disableNativeAccessors = member.meta.has(':genes.disableNativeAccessors')
-        || classDisableNativeAccessors;
+      final maybeGetter = member.kind.match(FVar(AccCall, AccCall | AccNever));
+      final maybeSetter = member.kind.match(FVar(AccCall | AccNever, AccCall));
+      final allowAccessors = (maybeGetter || maybeSetter)
+        && !classDisableNativeAccessors
+        && !member.meta.has(':isVar')
+        && !member.meta.has(':genes.disableNativeAccessors');
       final memberParameters = paramsFor(member);
       return {
         kind: switch member.kind {
@@ -1062,10 +1097,8 @@ class Module {
         callableSignature: CallableSignaturePlan.build(cl, member.type,
           memberParameters, member.isStatic && member.kind.match(FMethod(_))),
         doc: member.doc,
-        getter: !disableNativeAccessors && !isVar
-        && member.kind.match(FVar(AccCall, AccCall | AccNever)),
-        setter: !disableNativeAccessors && !isVar
-        && member.kind.match(FVar(AccCall | AccNever, AccCall)),
+        getter: allowAccessors && maybeGetter,
+        setter: allowAccessors && maybeSetter,
         tsType: extractTsType(member.meta),
         overloads: [
           for (signature in member.overloads)
@@ -1110,9 +1143,10 @@ class Module {
     switch cl.constructor {
       case null:
       case ctor:
+        final ctorField = ctor.get();
         if (genes.incremental.RequestMeasure.active)
-          genes.incremental.RequestMeasure.bodyRead(ctor.get());
-        final e = ctor.get().expr();
+          genes.incremental.RequestMeasure.bodyRead(ctorField);
+        final e = ctorField.expr();
         fields.push({
           kind: Constructor,
           methodKind: null,
@@ -1126,7 +1160,7 @@ class Module {
           #if (haxe_ver >= 4.2)
           isAbstract: false,
           #end
-          isPublic: ctor.get().isPublic,
+          isPublic: ctorField.isPublic,
           params: [],
           callableSignature: CallableSignaturePlan.build(cl, e.t, [], false),
           doc: null,
@@ -1134,21 +1168,24 @@ class Module {
           setter: false,
           tsType: null,
           overloads: [
-            for (signature in ctor.get().overloads.get())
+            for (signature in ctorField.overloads.get())
               fieldFromPublicMember(PublicMember.capture(signature, false,
                 true, false))
           ]
         });
     }
     for (field in cl.fields.get()) {
-      final isVar = field.meta.has(':isVar');
-      final disableNativeAccessors = field.meta.has(':genes.disableNativeAccessors')
-        || classDisableNativeAccessors;
+      final isMethod = field.kind.match(FMethod(_));
+      final maybeGetter = !isMethod
+        && field.kind.match(FVar(AccCall, AccCall | AccNever));
+      final maybeSetter = !isMethod
+        && field.kind.match(FVar(AccCall | AccNever, AccCall));
+      final allowAccessors = (maybeGetter || maybeSetter)
+        && !classDisableNativeAccessors
+        && !field.meta.has(':isVar')
+        && !field.meta.has(':genes.disableNativeAccessors');
       fields.push({
-        kind: switch field.kind {
-          case FVar(_, _): Property;
-          case FMethod(_): Method;
-        },
+        kind: isMethod ? Method : Property,
         methodKind: switch field.kind {
           case FMethod(kind): kind;
           case FVar(_, _): null;
@@ -1168,41 +1205,37 @@ class Module {
         callableSignature: CallableSignaturePlan.build(cl, field.type,
           field.params, false),
         doc: field.doc,
-        getter: !disableNativeAccessors && !isVar
-        && field.kind.match(FVar(AccCall, AccCall | AccNever)),
-        setter: !disableNativeAccessors && !isVar
-        && field.kind.match(FVar(AccCall | AccNever, AccCall)),
+        getter: allowAccessors && maybeGetter,
+        setter: allowAccessors && maybeSetter,
         tsType: extractTsType(field.meta),
-        overloads: [
+        overloads: isMethod ? [
           for (signature in field.overloads.get())
             fieldFromPublicMember(PublicMember.capture(signature, false,
               false, false))
-        ]
+        ] : []
       });
     }
     final statics = cl.statics.get();
     for (field in statics) {
-      final isVar = field.meta.has(':isVar');
-      final disableNativeAccessors = field.meta.has(':genes.disableNativeAccessors')
-        || classDisableNativeAccessors;
+      final isMethod = field.kind.match(FMethod(_));
+      final maybeGetter = !isMethod
+        && field.kind.match(FVar(AccCall, AccCall | AccNever));
+      final maybeSetter = !isMethod
+        && field.kind.match(FVar(AccCall | AccNever, AccCall));
+      final allowAccessors = (maybeGetter || maybeSetter)
+        && !classDisableNativeAccessors
+        && !field.meta.has(':isVar')
+        && !field.meta.has(':genes.disableNativeAccessors');
       final ownership = PublicSurface.ownershipFor(cl, field, true, statics);
-      final fieldParams = switch cl.kind {
-        case KAbstractImpl(_.get().params => params)
-          if (ownership == AbstractInstance || ownership == AbstractConstructor):
-          params.copy();
-        default: [];
-      }
+      final fieldParams = abstractParams != null
+        && (ownership == AbstractInstance || ownership == AbstractConstructor) ? abstractParams.copy() : [];
       for (param in field.params) {
-        if (fieldParams.filter(existing -> existing.name == param.name)
-          .length > 0)
+        if (hasTypeParamNamed(fieldParams, param.name))
           continue;
         fieldParams.push(param);
       }
       fields.push({
-        kind: switch field.kind {
-          case FVar(_, _): Property;
-          case FMethod(_): Method;
-        },
+        kind: isMethod ? Method : Property,
         methodKind: switch field.kind {
           case FMethod(kind): kind;
           case FVar(_, _): null;
@@ -1220,18 +1253,16 @@ class Module {
         isPublic: field.isPublic,
         params: fieldParams,
         callableSignature: CallableSignaturePlan.build(cl, field.type,
-          fieldParams, field.kind.match(FMethod(_))),
+          fieldParams, isMethod),
         doc: field.doc,
-        getter: !disableNativeAccessors && !isVar
-        && field.kind.match(FVar(AccCall, AccCall | AccNever)),
-        setter: !disableNativeAccessors && !isVar
-        && field.kind.match(FVar(AccCall | AccNever, AccCall)),
+        getter: allowAccessors && maybeGetter,
+        setter: allowAccessors && maybeSetter,
         tsType: extractTsType(field.meta),
-        overloads: [
+        overloads: isMethod ? [
           for (signature in field.overloads.get())
             fieldFromPublicMember(PublicMember.capture(signature, true, false,
               false, PublicSurface.ownershipFor(cl, signature, true, statics)))
-        ]
+        ] : []
       });
     }
     return fields;
