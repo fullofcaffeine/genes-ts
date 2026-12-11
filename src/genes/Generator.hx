@@ -106,6 +106,7 @@ class Generator {
   static inline final OUTPUT_DESCRIPTOR_HEADER = 'genes.output-descriptor-v1';
 
   @:persistent static var generation = 0;
+  @:persistent static var generationNonceValue: Null<String> = null;
   static var warmServerRequest = false;
   static var configuredOutputFile: Null<String>;
   static var compilerSentinelFile: Null<String>;
@@ -1157,7 +1158,8 @@ class Generator {
     // With `"moduleRecords": true`, keep the facts that a later module
     // request checks (G3); otherwise this returns at once.
     final endRecordsTimer = timer('genes.records.store');
-    ModuleRequest.programCommitted(api.types, api.main, outputFile);
+    ModuleRequest.programCommitted(api.types, api.main, outputFile,
+      unwrappedApi);
     endRecordsTimer();
   }
 
@@ -1274,10 +1276,11 @@ class Generator {
     final outputDir = Path.directory(outputFile);
     Genes.outExtension = extension.length > 0 ? '.$extension' : extension;
     final concrete = [];
-    for (type in api.types)
-      switch type {
-        case TEnum((_.get() : BaseType) => t, _) |
-          TInst((_.get() : BaseType) => t, _):
+    for (decl in unwrappedApi)
+      switch decl {
+        case UDEnum(t):
+          concrete.push(TypeUtil.baseTypeFullName(t));
+        case UDClass(t):
           concrete.push(TypeUtil.baseTypeFullName(t));
         default:
       }
@@ -1541,7 +1544,7 @@ class Generator {
     // made while the shadow still holds what this request recorded.
     final endRecordsTimer = timer('genes.records.advance');
     final entry = IncrementalShadow.previewEntry(target, api.types,
-      facts.members, facts.rootFlags);
+      facts.members, facts.rootFlags, unwrappedApi);
     IncrementalShadow.committed();
     ModuleRequest.previewCommitted(facts, entry);
     endRecordsTimer();
@@ -1565,31 +1568,57 @@ class Generator {
   }
 
   /**
+   * Returns a 16-hex identifier unique to this macro-interpreter life so
+   * `:genes.generate(N, nonce, key)` stamps left on cached declarations from
+   * an earlier macro interpreter never collide after a restart.
+   */
+  public static function generatorNonce(): String {
+    final known = generationNonceValue;
+    if (known != null)
+      return known;
+    final created = Sha256.encode(Std.string(Sys.time())
+      + ':'
+      + Std.string(Std.random(0x3FFFFFFF))
+      + ':'
+      + Std.string(Std.random(0x3FFFFFFF)))
+      .substr(0, 16);
+    generationNonceValue = created;
+    return created;
+  }
+
+  /**
    * Returns whether one module belongs in the current generated output tree.
    *
    * Why: a warm Haxe compilation server may reuse typed declarations and their
    * metadata across requests. `onGenerate` stamps every type with this
-   * generator's current request number, but older stamps can remain attached
-   * to a cached type. Requiring exactly one stamp caused later builds to omit
-   * otherwise current modules such as dynamic-import chunks and standard
-   * library support.
+   * generator's current request number and interpreter nonce, but older stamps
+   * can remain attached to a cached type. Requiring exactly one stamp caused
+   * later builds to omit otherwise current modules such as dynamic-import
+   * chunks and standard library support.
    *
    * What/How: exposed and main modules remain direct roots. Other declarations
    * qualify when any `@:genes.generate` entry matches the current `generation`
-   * number. Old request stamps are ignored; they neither retain stale modules
-   * nor hide a type that was visited again in this request.
+   * number and `generatorNonce()`. Old request or prior-interpreter stamps are
+   * ignored; they neither retain stale modules nor hide a type that was visited
+   * again in this request.
    */
   static function needsGen(module: Module) {
     if (module.expose.length > 0)
       return true;
+    final currentGeneration = Std.string(generation);
+    final currentNonce = generatorNonce();
     for (member in module.members) {
       switch member {
         case MClass({meta: meta}, _, _) | MEnum({meta: meta}, _) |
           MType({meta: meta}, _):
           for (entry in meta.extract(':genes.generate')) {
             switch entry.params {
-              case [{expr: EConst(CInt(stampedGeneration))}]
-                if (stampedGeneration == Std.string(generation)):
+              case [
+                {expr: EConst(CInt(stampedGeneration))},
+                {expr: EConst(CString(stampedNonce, _))},
+                _
+              ] if (stampedGeneration == currentGeneration
+                && stampedNonce == currentNonce):
                 return true;
               default:
             }
@@ -1612,8 +1641,9 @@ class Generator {
    * number on a warm compilation server. The same source then gave different
    * output on a warm server.
    *
-   * What/How: the TypeScript profile never reads the stamp (its roots come
-   * from `isTypedImplementationRoot`), so it does not stamp such a class.
+   * What/How: on the TypeScript profile, only `WarmFeatureGuard` reads
+   * `:genes.generate` (for non-extern, non-interface classes; its roots come
+   * from `isTypedImplementationRoot`), so it does not stamp `@:rtti` classes.
    * Removing the stamp later is not possible: Haxe prints `__rtti` after
    * dead-code elimination and before the custom generator runs, and the
    * classic profile reads the stamp in that generator (`needsGen`). The
@@ -1918,13 +1948,27 @@ class Generator {
       // capture: each module list would then hold every declaration twice.
       if (!alreadyInstalled) {
         TypedModuleInventory.install();
-        WarmMonomorphGuard.install();
-        WarmMacroDefinerGuard.install();
+        WarmMonomorphGuard.installCommitOnly();
+        WarmMacroDefinerGuard.installCommitOnly();
+        // Share one `ref.get()` pass across `WarmMacroDefinerGuard` and
+        // `WarmMonomorphGuard` in their exact original order; neither calls
+        // `Context.error` or relies on duplicate registration.
+        Context.onAfterTyping(types -> {
+          if (!WarmMacroDefinerGuard.isEnabled()
+            && !WarmMonomorphGuard.isEnabled())
+            return;
+          final unwrapped = genes.incremental.ModuleFingerprint.unwrapModuleTypes(types);
+          WarmMacroDefinerGuard.onAfterTypingUnwrapped(types, unwrapped);
+          WarmMonomorphGuard.onAfterTypingUnwrapped(unwrapped);
+        });
         // Module requests (G3) only; without the incremental define this
         // registers nothing. Registered here, after the other installers,
         // as before; `ModuleRequest.begin` above only read the files.
         ModuleRequest.install();
       }
+      // Kept outside `if (!alreadyInstalled)` with its own `onAfterTyping`
+      // callback so `Context.error` on invalid directives stays isolated from
+      // other guards and double `Generator.use()` keeps its diagnostic order.
       ModuleDirectivePlan.install();
       // TypeScript implementation output and classic declaration output both
       // need source-level signatures captured before runtime-oriented DCE.
@@ -1937,33 +1981,95 @@ class Generator {
       final typeScriptProfile = Context.defined('genes.ts');
       Context.onGenerate(types -> {
         generation++;
-        WarmFeatureGuard.onGenerateTypes(types);
-        genes.ts.SignatureCache.onGenerateTypes();
-        // A module request (G3) runs only on the TypeScript profile, which
-        // never reads the stamp; skip the loop over every declaration.
-        if (ModuleRequest.skipsGenerationStamps())
+        final skipStamps = ModuleRequest.skipsGenerationStamps();
+        if (skipStamps && WarmFeatureGuard.hasRunOnGenerate()) {
+          genes.ts.SignatureCache.onGenerateTypes();
           return;
-        final pos = Context.currentPos();
-        final endStamps = RequestMeasure.open('genes.on-generate.stamps');
-        for (type in types) {
-          RequestMeasure.generateDeclaration();
-          switch type {
-            case TInst(_.get() => cls, _)
-              if (typeScriptProfile && hasRuntimeTypeInfo(cls)):
-              // See `hasRuntimeTypeInfo`: the stamp would reach `__rtti`.
-            case TEnum((_.get() : BaseType) => base, _) |
-              TInst((_.get() : BaseType) => base, _) |
-              TType((_.get() : BaseType) => base, _):
-              base.meta.add(':genes.generate', [
-                {
-                  expr: ExprDef.EConst(CInt(Std.string(generation))),
-                  pos: pos
-                }
-              ], pos);
-            default:
-          }
         }
-        endStamps();
+        final unwrapped = genes.incremental.ModuleFingerprint.unwrapTypes(types);
+        // A module request (G3) runs on the TypeScript profile with
+        // `WarmFeatureGuard.moduleCache` disabled (`isModuleRequest`), so no
+        // consumer reads `:genes.generate`; skip the stamp loop.
+        if (!skipStamps) {
+          final pos = Context.currentPos();
+          final currentNonce = generatorNonce();
+          final genExpr = {
+            expr: ExprDef.EConst(CInt(Std.string(generation))),
+            pos: pos
+          };
+          final nonceExpr = {
+            expr: ExprDef.EConst(CString(currentNonce, DoubleQuotes)),
+            pos: pos
+          };
+          final endStamps = RequestMeasure.open('genes.on-generate.stamps');
+          if (typeScriptProfile) {
+            // On the TypeScript profile, only `WarmFeatureGuard`
+            // (`moduleStampKey`, `hasValidGenerationStamp`) reads
+            // `:genes.generate`, and only on non-extern, non-interface,
+            // non-`@:rtti` classes. Including `(nonce, declKey)` rejects
+            // stamps left from an earlier macro interpreter or copied from
+            // another declaration.
+            for (decl in unwrapped) {
+              RequestMeasure.generateDeclaration();
+              switch decl {
+                case UDClass(cls)
+                  if (!cls.isExtern && !cls.isInterface
+                    && !hasRuntimeTypeInfo(cls)):
+                  final declKey = 'class:' + TypeUtil.baseTypeFullName(cls);
+                  if (!WarmFeatureGuard.hasValidGenerationStamp(cls.meta,
+                    currentNonce, declKey)) cls.meta.add(':genes.generate', [
+                      genExpr,
+                      nonceExpr,
+                      {
+                        expr: ExprDef.EConst(CString(declKey, DoubleQuotes)),
+                        pos: pos
+                      }
+                    ], pos);
+                default:
+              }
+            }
+          } else {
+            for (decl in unwrapped) {
+              RequestMeasure.generateDeclaration();
+              switch decl {
+                case UDClass(cls):
+                  final declKey = 'class:' + TypeUtil.baseTypeFullName(cls);
+                  cls.meta.add(':genes.generate', [
+                    genExpr,
+                    nonceExpr,
+                    {
+                      expr: ExprDef.EConst(CString(declKey, DoubleQuotes)),
+                      pos: pos
+                    }
+                  ], pos);
+                case UDEnum(enm):
+                  final declKey = 'enum:' + TypeUtil.baseTypeFullName(enm);
+                  enm.meta.add(':genes.generate', [
+                    genExpr,
+                    nonceExpr,
+                    {
+                      expr: ExprDef.EConst(CString(declKey, DoubleQuotes)),
+                      pos: pos
+                    }
+                  ], pos);
+                case UDTypedef(def):
+                  final declKey = 'typedef:' + TypeUtil.baseTypeFullName(def);
+                  def.meta.add(':genes.generate', [
+                    genExpr,
+                    nonceExpr,
+                    {
+                      expr: ExprDef.EConst(CString(declKey, DoubleQuotes)),
+                      pos: pos
+                    }
+                  ], pos);
+                default:
+              }
+            }
+          }
+          endStamps();
+        }
+        WarmFeatureGuard.onGenerateTypes(types, unwrapped);
+        genes.ts.SignatureCache.onGenerateTypes();
       });
       Context.onAfterGenerate(removeCompilerSentinel);
       Compiler.setCustomJSGenerator(Generator.generate);

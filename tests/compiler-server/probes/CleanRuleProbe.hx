@@ -64,6 +64,7 @@ class CleanRuleProbe {
     checkDeclarationOrder();
     checkS3Helpers();
     checkStepInputs();
+    checkWarmGuardStamps();
     Sys.println('clean-rule-probe:ok ($cases cases)');
   }
 
@@ -1386,6 +1387,123 @@ class CleanRuleProbe {
     cases++;
     if (actual == other)
       fail(name, 'a text other than ${other}', actual);
+  }
+
+  /**
+   * Verifies that `WarmFeatureGuard`'s `:genes.generate(N, nonce, key)`
+   * validator rejects copied foreign-declaration stamps and old
+   * macro-interpreter nonces, picks the oldest valid stamp regardless of
+   * prepend order, and that `GenerationChangeSet.provenDeclarationStamp`
+   * rejects `Twin`-style same-object failures, duplicate keys, and `@:rtti`
+   * aborts.
+   */
+  static function checkWarmGuardStamps(): Void {
+    final pos = Context.currentPos();
+    function makeMeta(entries: Array<haxe.macro.Expr.MetadataEntry>): haxe.macro.Type.MetaAccess {
+      return {
+        get: () -> entries,
+        extract: name -> [for (e in entries) if (e.name == name) e],
+        add: (_, _, _) -> {},
+        remove: _ -> {},
+        has: name -> {
+          for (e in entries)
+            if (e.name == name)
+              return true;
+          false;
+        }
+      };
+    }
+    function genEntry(gen: Int, nonce: String,
+        key: String): haxe.macro.Expr.MetadataEntry {
+      return {
+        name: ':genes.generate',
+        params: [
+          {expr: EConst(CInt(Std.string(gen))), pos: pos},
+          {expr: EConst(CString(nonce, DoubleQuotes)), pos: pos},
+          {expr: EConst(CString(key, DoubleQuotes)), pos: pos}
+        ],
+        pos: pos
+      };
+    }
+    final legacyOnly = makeMeta([
+      {
+        name: ':genes.generate',
+        params: [{expr: EConst(CInt('3')), pos: pos}],
+        pos: pos
+      }
+    ]);
+    expectBool('legacy 1-arg stamp is rejected', false,
+      genes.WarmFeatureGuard.hasValidGenerationStamp(legacyOnly, 'nonce-new',
+        'class:app.Clone'));
+    final copiedFromOwner = makeMeta([genEntry(1, 'nonce-new',
+      'class:app.Owner')]);
+    expectBool('foreign declKey stamp (Clone pattern) is rejected', false,
+      genes.WarmFeatureGuard.hasValidGenerationStamp(copiedFromOwner,
+        'nonce-new', 'class:app.Clone'));
+    final oldInterpreter = makeMeta([genEntry(3, 'nonce-old', 'class:app.A')]);
+    expectBool('old interpreter nonce collision at same generation is rejected',
+      false,
+      genes.WarmFeatureGuard.hasValidGenerationStamp(oldInterpreter,
+        'nonce-new', 'class:app.A'));
+    final mixedAndPrepended = makeMeta([
+      genEntry(5, 'nonce-new', 'class:app.A'),
+      genEntry(1, 'nonce-old', 'class:app.A'),
+      genEntry(2, 'nonce-new', 'class:app.Other'),
+      genEntry(3, 'nonce-new', 'class:app.A')
+    ]);
+    expectBool('valid current-nonce matching-key stamp is accepted', true,
+      genes.WarmFeatureGuard.hasValidGenerationStamp(mixedAndPrepended,
+        'nonce-new', 'class:app.A'));
+    expectText('oldest valid stamp selects minimum generation ignoring foreign/old',
+      'nonce-new:3', @:privateAccess
+      genes.WarmFeatureGuard.oldestGenerationStamp(mixedAndPrepended,
+        'nonce-new', 'class:app.A') ?? 'null');
+
+    final prevRequest = @:privateAccess GenerationChangeSet.requestNumber;
+    final prevRtti = @:privateAccess GenerationChangeSet.rttiAborted;
+    final prevStamps = @:privateAccess GenerationChangeSet.declarationStamps;
+    final prevDups = @:privateAccess GenerationChangeSet.duplicateDeclarationKeys;
+    final prevProofs = @:privateAccess GenerationChangeSet.objectProofs;
+    final prevFailures = @:privateAccess GenerationChangeSet.objectFailures;
+    try {
+      @:privateAccess GenerationChangeSet.requestNumber = 2;
+      @:privateAccess GenerationChangeSet.rttiAborted = false;
+      @:privateAccess GenerationChangeSet.declarationStamps = ['class:app.Twin' => 'n:1'];
+      @:privateAccess GenerationChangeSet.duplicateDeclarationKeys = new Map();
+      @:privateAccess GenerationChangeSet.objectProofs = ['class:app.Twin' => '1'];
+      @:privateAccess GenerationChangeSet.objectFailures = new Map();
+      expectText('provenDeclarationStamp returns epoch@proof when proven',
+        'n:1@1',
+        GenerationChangeSet.provenDeclarationStamp('class:app.Twin') ?? 'null');
+      GenerationChangeSet.recordSameObject('class:app.Twin', false, 1);
+      expectText('provenDeclarationStamp rejects Twin sameObject failure',
+        'null',
+        GenerationChangeSet.provenDeclarationStamp('class:app.Twin') ?? 'null');
+      @:privateAccess GenerationChangeSet.objectProofs = ['class:app.Twin' => '1'];
+      @:privateAccess GenerationChangeSet.objectFailures = new Map();
+      @:privateAccess GenerationChangeSet.duplicateDeclarationKeys = ['class:app.Twin' => true];
+      expectText('provenDeclarationStamp rejects duplicate key', 'null',
+        GenerationChangeSet.provenDeclarationStamp('class:app.Twin') ?? 'null');
+      @:privateAccess GenerationChangeSet.duplicateDeclarationKeys = new Map();
+      @:privateAccess GenerationChangeSet.rttiAborted = true;
+      expectText('provenDeclarationStamp rejects after wave-2 @:rtti abort',
+        'null',
+        GenerationChangeSet.provenDeclarationStamp('class:app.Twin') ?? 'null');
+    } catch (error:haxe.Exception) {
+      @:privateAccess GenerationChangeSet.requestNumber = prevRequest;
+      @:privateAccess GenerationChangeSet.rttiAborted = prevRtti;
+      @:privateAccess GenerationChangeSet.declarationStamps = prevStamps;
+      @:privateAccess GenerationChangeSet.duplicateDeclarationKeys = prevDups;
+      @:privateAccess GenerationChangeSet.objectProofs = prevProofs;
+      @:privateAccess GenerationChangeSet.objectFailures = prevFailures;
+      throw error;
+    }
+    @:privateAccess GenerationChangeSet.requestNumber = prevRequest;
+    @:privateAccess GenerationChangeSet.rttiAborted = prevRtti;
+    @:privateAccess GenerationChangeSet.declarationStamps = prevStamps;
+    @:privateAccess GenerationChangeSet.duplicateDeclarationKeys = prevDups;
+    @:privateAccess GenerationChangeSet.objectProofs = prevProofs;
+    @:privateAccess GenerationChangeSet.objectFailures = prevFailures;
   }
 
   static function fail(name: String, wanted: String, actual: String): Void {

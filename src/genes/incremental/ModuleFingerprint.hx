@@ -166,13 +166,18 @@ class ModuleFingerprint {
    * reason names.
    */
   public static final EXCLUDED_META: Map<String,
-    String> = [':genes.generate' => 'the request number of `Generator.use()` '
+    String> = [':genes.generate' =>
+    'the request stamp `(N, nonce, key)` of `Generator.use()` '
     + '(`onGenerate`); read only by `Generator.needsGen`, which the classic '
     + 'profile uses and the TypeScript profile does not, and by '
-    + '`WarmFeatureGuard.moduleStampKey` as a cache-validity key for '
-    + '`__define_feature__` scans (never alters emitted output)',
-    GenerationChangeSet.EPOCH_META => 'the declaration stamp of ' +
-      '`GenerationChangeSet`; the epochs compare it already',
+    + '`WarmFeatureGuard` (`moduleStampKey`, `hasValidGenerationStamp`) as a '
+    +
+    'cache-validity key for `__define_feature__` scans (never alters emitted output)',
+    GenerationChangeSet.EPOCH_META => 'the declaration stamp of '
+      + '`GenerationChangeSet`; the epochs compare it already, and '
+      + '`WarmFeatureGuard.typeParamMaskCache` and `moduleStampKey` read the '
+      +
+      '`sameObject`-proven stamp through `GenerationChangeSet.provenDeclarationStamp`',
     GenerationChangeSet.SAME_OBJECT_META =>
       'a token that the same-object test ' +
       'adds and removes within one call',
@@ -231,22 +236,7 @@ class ModuleFingerprint {
    */
   public static function of(types: Array<Type>, directives: Array<String>,
       exposed: Array<String>): String {
-    final declarations: Array<UnwrappedDeclaration> = [
-      for (type in types)
-        switch type {
-          case TInst(ref, _):
-            UDClass(ref.get());
-          case TEnum(ref, _):
-            UDEnum(ref.get());
-          case TType(ref, _):
-            UDTypedef(ref.get());
-          case TAbstract(ref, _):
-            UDAbstract(ref.get());
-          default:
-            UDOther;
-        }
-    ];
-    return ofDeclarations(declarations, directives, exposed);
+    return ofDeclarations(unwrapTypes(types), directives, exposed);
   }
 
   /**
@@ -450,6 +440,23 @@ class ModuleFingerprint {
     ];
   }
 
+  /** Unwraps each `ModuleType` in `types` once (`ref.get()`). */
+  public static function unwrapModuleTypes(types: Array<ModuleType>): Array<UnwrappedDeclaration> {
+    return [
+      for (type in types)
+        switch type {
+          case TClassDecl(ref):
+            UDClass(ref.get());
+          case TEnumDecl(ref):
+            UDEnum(ref.get());
+          case TTypeDecl(ref):
+            UDTypedef(ref.get());
+          case TAbstract(ref):
+            UDAbstract(ref.get());
+        }
+    ];
+  }
+
   /**
    * Returns the fingerprint part for the declarations of one module that
    * are in no generator list, or an empty text when there is none: one line,
@@ -484,42 +491,48 @@ class ModuleFingerprint {
    */
   public static function unlisted(types: Array<Type>,
       listed: BaseType->Bool): String {
+    return unlistedDeclarations(unwrapTypes(types), listed);
+  }
+
+  /**
+   * Same fingerprint part as `unlisted`, using already-unwrapped declarations
+   * so callers that already called `ref.get()` once do not copy compiler
+   * records a second time.
+   */
+  public static function unlistedDeclarations(declarations: Array<UnwrappedDeclaration>,
+      listed: BaseType->Bool): String {
     final texts = [];
-    for (type in types) {
-      switch type {
-        case TInst(ref, _):
-          final cls = ref.get();
+    for (decl in declarations) {
+      switch decl {
+        case UDClass(cls):
           if (listed(cls))
             continue;
           final buffer = new StringBuf();
           addClass(buffer, cls);
           buffer.add('\n');
           texts.push(buffer.toString());
-        case TEnum(ref, _):
-          final enm = ref.get();
+        case UDEnum(enm):
           if (listed(enm))
             continue;
           final buffer = new StringBuf();
           addEnum(buffer, enm);
           buffer.add('\n');
           texts.push(buffer.toString());
-        case TType(ref, _):
-          final def = ref.get();
+        case UDTypedef(def):
           if (listed(def))
             continue;
           final buffer = new StringBuf();
           addTypedef(buffer, def);
           buffer.add('\n');
           texts.push(buffer.toString());
-        case TAbstract(ref, _):
-          final abs = ref.get();
+        case UDAbstract(abs):
           if (listed(abs))
             continue;
           final buffer = new StringBuf();
           addAbstract(buffer, abs);
           buffer.add('\n');
           texts.push(buffer.toString());
-        default:
+        case UDOther:
       }
     }
     final text = sortedText(texts);
