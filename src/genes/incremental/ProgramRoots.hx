@@ -347,6 +347,11 @@ class ProgramRoots {
     return {classNames: classNames, includes: includes, unknown: unknown};
   }
 
+  /** True when `beginRequest` listed at least one file from `--macro include(...)`. */
+  public static function hasBeginListed(): Bool {
+    return beginListed.keys().hasNext();
+  }
+
   /**
    * Returns each file that the `include` lines listed when
    * `genes.Generator.use()` ran (`beginRequest`) and whose module has no
@@ -368,6 +373,8 @@ class ProgramRoots {
     module: String,
     again: Bool
   }> {
+    if (!beginListed.keys().hasNext())
+      return [];
     final inProgram = new Map<String, Bool>();
     for (name in observed)
       inProgram.set(name, true);

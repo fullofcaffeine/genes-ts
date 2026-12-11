@@ -609,7 +609,7 @@ class WarmFeatureGuard {
         if ((mask & 2) != 0) {
           for (field in cls.statics.get()) {
             clearParams(field.params);
-            if (checkOverloads)
+            if (checkOverloads && field.kind.match(FMethod(_)))
               for (ov in field.overloads.get())
                 clearParams(ov.params);
           }
@@ -617,7 +617,7 @@ class WarmFeatureGuard {
         if ((mask & 4) != 0) {
           for (field in cls.fields.get()) {
             clearParams(field.params);
-            if (checkOverloads)
+            if (checkOverloads && field.kind.match(FMethod(_)))
               for (ov in field.overloads.get())
                 clearParams(ov.params);
           }
@@ -643,22 +643,24 @@ class WarmFeatureGuard {
           mask |= 2;
           clearParams(field.params);
         }
-        for (ov in field.overloads.get())
-          if (ov.params.length > 0) {
-            mask |= 2 | 8;
-            clearParams(ov.params);
-          }
+        if (field.kind.match(FMethod(_)))
+          for (ov in field.overloads.get())
+            if (ov.params.length > 0) {
+              mask |= 2 | 8;
+              clearParams(ov.params);
+            }
       }
       for (field in cls.fields.get()) {
         if (field.params.length > 0) {
           mask |= 4;
           clearParams(field.params);
         }
-        for (ov in field.overloads.get())
-          if (ov.params.length > 0) {
-            mask |= 4 | 8;
-            clearParams(ov.params);
-          }
+        if (field.kind.match(FMethod(_)))
+          for (ov in field.overloads.get())
+            if (ov.params.length > 0) {
+              mask |= 4 | 8;
+              clearParams(ov.params);
+            }
       }
       if (stamp != null)
         typeParamMaskCache.set(declKey, {stamp: stamp, mask: mask});
