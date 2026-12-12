@@ -53,7 +53,10 @@ those intrinsic differences as part of the opt-in contract. It verifies calls,
 extraction, reassignment-aware recursion, descriptor/order, static and class
 initialization, registration, cycles, strict TypeScript/TSX, classic
 declarations, DCE/import neutrality, source maps, deterministic output, exact
-collision diagnostics, and transaction rollback instead.
+collision diagnostics, and transaction rollback instead. Three negative builds
+add their request with a macro at Haxe's empty position
+(`module_function_invalid/EmptyPositionRequest.hx`). Their errors must still
+name the line of the field, or of the class when the field has no position.
 
 It also proves that `@:genes.moduleValue` fails explicitly with
 `GENES-MODULE-VALUE-DEFERRED-001` in both output profiles. Direct values are a
