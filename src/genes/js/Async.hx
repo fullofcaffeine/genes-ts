@@ -78,6 +78,16 @@ class Async {
    * The returned fields retain ordinary Haxe expressions and private metadata;
    * no process-global occurrence table is used, so compile-server reuse cannot
    * leak async ownership between compilations.
+   *
+   * Each field is changed in place, never rebuilt as a new object. A field
+   * from `Context.getBuildFields()` also carries the position of its name,
+   * which the `Field` typedef does not declare. Haxe gives a new field object
+   * the position of the whole field as its name position. A warm compiler
+   * server finds the declaration of a cached field through its name position,
+   * so inside a rebuilt field it answered hover and go-to-definition with
+   * `null`, and go-to-definition on a use of the field selected the whole
+   * field instead of its name. `assertWarmDisplayAnswers` in
+   * `scripts/test-async-await-evidence.ts` protects this.
    */
   public static macro function build(): Array<Field> {
     final fields = Context.getBuildFields();
@@ -88,7 +98,6 @@ class Async {
     // semantics never belong to the helper implementation itself.
     if (localClass != null && localClass.get().module == 'genes.js.Async')
       return fields;
-    final transformed: Array<Field> = [];
 
     for (field in fields) {
       var isMacroField = false;
@@ -103,62 +112,35 @@ class Async {
       // Macro functions execute in a separate compiler context and cannot be
       // native JavaScript async functions. Returning a rewritten macro field
       // after its owner was loaded by another macro is also rejected by Haxe.
-      if (isMacroField) {
-        transformed.push(field);
+      if (isMacroField)
         continue;
-      }
       final asyncRanges: Array<FunctionContextRange> = [];
       switch field.kind {
         case FFun(fn):
-          if (fn == null) {
-            transformed.push(field);
+          if (fn == null)
             continue;
-          }
 
           if (hasAsyncMeta(field.meta)) {
-            transformed.push(withAsyncContextRanges(transformAsyncField(field,
-              fn, asyncRanges), asyncRanges));
+            transformAsyncField(field, fn, asyncRanges);
           } else {
             fn.args = processFunctionArgs(fn.args, asyncRanges);
             if (fn.expr != null)
               fn.expr = processExpression(fn.expr, false, asyncRanges);
-            transformed.push(withAsyncContextRanges(field, asyncRanges));
           }
 
-        case FVar(t, e):
-          if (e != null) {
-            final newExpr = processExpression(e, false, asyncRanges);
-            transformed.push(withAsyncContextRanges({
-              name: field.name,
-              doc: field.doc,
-              access: field.access,
-              kind: FVar(t, newExpr),
-              pos: field.pos,
-              meta: field.meta
-            }, asyncRanges));
-          } else
-            transformed.push(field);
+        case FVar(t, e) if (e != null):
+          field.kind = FVar(t, processExpression(e, false, asyncRanges));
 
-        case FProp(get, set, t, e):
-          if (e != null) {
-            final newExpr = processExpression(e, false, asyncRanges);
-            transformed.push(withAsyncContextRanges({
-              name: field.name,
-              doc: field.doc,
-              access: field.access,
-              kind: FProp(get, set, t, newExpr),
-              pos: field.pos,
-              meta: field.meta
-            }, asyncRanges));
-          } else
-            transformed.push(field);
+        case FProp(get, set, t, e) if (e != null):
+          field.kind = FProp(get, set, t,
+            processExpression(e, false, asyncRanges));
 
         default:
-          transformed.push(field);
       }
+      addAsyncContextRanges(field, asyncRanges);
     }
 
-    return transformed;
+    return fields;
   }
 
   /** Unwraps one Promise only after validating target and lexical ownership. */
@@ -582,13 +564,15 @@ class Async {
    * How: the fact travels on the field that Haxe is already typing. It has no
    * runtime representation, is ignored by both emitters, and is recreated for
    * each compilation, so nested anonymous functions work without mutable
-   * compiler-global state.
+   * compiler-global state. The metadata is added to the field in place, so the
+   * field keeps the position of its name (see `build`).
    */
-  static function withAsyncContextRanges(field: Field,
-      ranges: Array<FunctionContextRange>): Field {
+  static function addAsyncContextRanges(field: Field,
+      ranges: Array<FunctionContextRange>): Void {
     if (ranges.length == 0)
-      return field;
-    final meta = field.meta == null ? [] : field.meta.copy();
+      return;
+    final meta = field.meta == null ? [] : field.meta;
+    field.meta = meta;
     for (range in ranges) {
       meta.push({
         name: ASYNC_CONTEXT_METADATA,
@@ -601,14 +585,6 @@ class Async {
         pos: field.pos
       });
     }
-    return {
-      name: field.name,
-      doc: field.doc,
-      access: field.access,
-      kind: field.kind,
-      pos: field.pos,
-      meta: meta
-    };
   }
 
   static function addFunctionSourceRange(ranges: Array<FunctionContextRange>,
@@ -906,8 +882,12 @@ class Async {
     return out;
   }
 
+  /**
+   * Rewrites one `@:async` method in place: it returns `Promise<T>`, its
+   * returns carry the typed value, and `:jsAsync` replaces `@:async`.
+   */
   static function transformAsyncField(field: Field, fn: Function,
-      ranges: Array<FunctionContextRange>): Field {
+      ranges: Array<FunctionContextRange>): Void {
     if (field.name == 'new')
       Context.error('[GENES-ASYNC-CONSTRUCTOR-001] @:async is not supported on constructors',
         field.pos);
@@ -943,16 +923,8 @@ class Async {
       params: fn.params
     };
 
-    final newMeta = addJsAsyncMeta(removeAsyncMeta(field.meta), field.pos);
-
-    return {
-      name: field.name,
-      doc: field.doc,
-      access: field.access,
-      kind: FFun(newFunc),
-      pos: field.pos,
-      meta: newMeta
-    };
+    field.kind = FFun(newFunc);
+    field.meta = addJsAsyncMeta(removeAsyncMeta(field.meta), field.pos);
   }
 
   static function processExpression(expr: Expr, insideAsync: Bool,

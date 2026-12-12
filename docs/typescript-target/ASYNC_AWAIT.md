@@ -136,6 +136,15 @@ Stable diagnostics cover the first supported boundary:
 These errors happen during typing. Compiler output is therefore not opened or
 replaced for an invalid async program.
 
+## Editor requests
+
+The build macro changes each field in place; it never replaces a field with a
+new one. So each field keeps the position of its name. A warm Haxe compiler
+server (`haxe --wait`, which editors use) needs that position to answer a
+request in a module that it has already typed. Hover and go-to-definition
+therefore work on a warm server inside `@:async` methods and inside fields
+that hold a function, the same as in a cold compile.
+
 ## Evidence boundary
 
 `yarn test:async-await:evidence` runs one source through classic Genes,
@@ -145,7 +154,9 @@ static and instance methods, anonymous and nested functions, parameter
 defaults, authored casts, copied-name and raw-string controls, value and
 `Void` promises, exception propagation, and evaluation order. It also checks
 declarations, source maps, DCE containment, cold/warm compiler-server equality,
-failed-request rollback, recovery, and source-positioned negative builds. Its
+warm hover and go-to-definition inside each kind of field that the macro
+changes, failed-request rollback, recovery, and source-positioned negative
+builds. Its
 stock-Haxe lanes execute the anonymous syntax fallback and prove the named
 method capability guard. The ts2hx async snapshot independently runs its
 generated anonymous carrier through stock Haxe.
