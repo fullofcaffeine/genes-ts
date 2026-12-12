@@ -218,6 +218,51 @@ To see which modules of a build used Haxe's printer, add this to the build:
 `yarn test:syntax-code-forms` owns these rules; its fixture README lists
 every form with its expected output.
 
+### Leading comments
+
+Some tools read the generated JavaScript and attach a block comment to the
+expression right after it. A gettext extractor such as WordPress's
+`wp i18n make-pot` reads a `translators:` comment just before a translation
+call; bundlers read `@__PURE__` just before a call. Haxe has no expression
+comments, and writing one with `js.Syntax.code` bypasses typing for the whole
+expression. `genes.LeadingComment.value` prints the comment and keeps the
+value typed:
+
+```haxe
+import genes.LeadingComment;
+
+function greeting(name:String):String {
+  return LeadingComment.value("translators: %1$s: a person's name", greet(name));
+}
+```
+
+Both profiles print the comment, a space, and the value in place of the call:
+
+```ts
+return /* translators: %1$s: a person's name */ Main.greet(name);
+```
+
+The value keeps its Haxe type and runs once, where it was written; no helper
+call, import, or runtime value exists. A value that is not a primary
+expression is printed in parentheses so it stays one operand:
+`2 * LeadingComment.value("sum", a + b)` prints `2 * /* sum */ (a + b)`, and
+a native await, `LeadingComment.value("c", await(p)).length`, prints
+`/* c */ (await p).length`. When Haxe lowers the value first, as it does for
+a block or a `switch` used as a value, the comment leads the lowered result
+(the temporary that holds it), not the original call; an extractor then
+sees no call after the comment, so mark the call itself.
+
+The comment must be a string literal on one line that holds text and does not
+contain the characters that end a block comment. A computed or interpolated
+comment, an empty or blank one, a line break (including U+2028 and U+2029,
+which JavaScript also ends a line at), or the closing characters are
+source-positioned errors (`GENES-LEADING-COMMENT-AUTHORING-001` and `-002`),
+and so is a call without the active Genes generator (`-TARGET-001`). A comment
+can only lead an expression; comments inside a call's parentheses (such as
+webpack's `webpackChunkName`) and trailing comments are not supported.
+`yarn test:leading-comments` owns these rules; its fixture README lists the
+cases.
+
 Older Haxe JavaScript externs sometimes combine `@:native` and `@:jsRequire`:
 
 ```haxe

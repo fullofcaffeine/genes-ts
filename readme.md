@@ -227,6 +227,9 @@ Examples of these helpers:
 - `genes.js.ArrayCallbacks` as a Haxe static extension for native JavaScript
   Array operations such as `findIndex` that Haxe 4.3 does not expose.
 - `genes.TemplateLiteral` when a string's template shape is part of its TypeScript type.
+- `genes.LeadingComment` to print a block comment, such as a gettext `translators:`
+  comment, directly before one expression in both output profiles
+  ([Leading comments](docs/typescript-target/INTEROP.md#leading-comments)).
 - `@:ts.instanceType` for CommonJS `export =` constructor values whose `@types`
   declaration exposes the instance through a merged namespace, and for package
   constructors whose native `String` or `RegExp` name would otherwise be
@@ -692,6 +695,7 @@ Classic Genes mode (JS output) also supports:
 - `npm run test:matrix:api` (TS6 Program/TypeChecker bridge)
 - `npm run test:matrix:generated` (curated generated output on TS5/TS6/TS7)
 - `npm run test:template-literals` (native TS inference + classic runtime parity)
+- `npm run test:leading-comments` (leading block comments in TS and classic output)
 - `npm run test:interop:module-shapes` (strict npm declaration/runtime shapes)
 - `npm run test:library-profile` (default DCE vs matched TS/classic library APIs)
 - `npm run test:genes-ts`
