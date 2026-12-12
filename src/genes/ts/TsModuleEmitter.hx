@@ -722,8 +722,8 @@ class TsModuleEmitter extends JsModuleEmitter {
         for (def in join(defs, write.bind(', '))) {
           emitPos(def.pos);
           write(def.name
-            + if (def.alias != null && def.alias != def.name)
-              ' as ${def.alias}' else '');
+            + if (def.alias != null && def.alias != def.name) ' as '
+              + def.alias else '');
         }
         write('}');
     }
@@ -2753,7 +2753,7 @@ class TsModuleEmitter extends JsModuleEmitter {
       // The linked HXX carrier is compiler-owned scaffolding, not a public
       // application value. Let TypeScript infer its exact recursive object
       // shape instead of widening a synthetic anonymous carrier to `any`.
-      write('${localDeclaration(v, true)} ');
+      write('' + localDeclaration(v, true) + ' ');
       emitLocalVar(v);
       write(' = ');
       final previousCarrier = inJsxCarrierLiteral;
@@ -2800,7 +2800,7 @@ class TsModuleEmitter extends JsModuleEmitter {
       || narrowedNonNullInit || inferExplicitCallType) ? null : (projectedStateDomain ?? localTsTypeOverride(eo));
     rememberEmittedLocalType(v, emittedType, emittedTypeOverride,
       capturedLocalSourceType != null);
-    write('${localDeclaration(v, eo != null)} ');
+    write('' + localDeclaration(v, eo != null) + ' ');
     emitLocalVar(v);
     if (!inferExplicitCallType) {
       write(': ');
@@ -3925,7 +3925,7 @@ class TsModuleEmitter extends JsModuleEmitter {
             localIt = iteratorLocal;
           case TemporaryIterator(temp):
             tempIt = temp.name;
-            write('$declare ${getLocalIdent(temp.name)} = ');
+            write('$declare ' + getLocalIdent(temp.name) + ' = ');
             emitValue(temp.initializer);
             writeNewline();
         }
@@ -3942,7 +3942,7 @@ class TsModuleEmitter extends JsModuleEmitter {
         write('.hasNext()) {');
         increaseIndent();
         writeNewline();
-        write('${localDeclaration(v, true)} ');
+        write('' + localDeclaration(v, true) + ' ');
         emitLocalVar(v);
         write(' = ');
         emitIterator();
@@ -5063,7 +5063,7 @@ class TsModuleEmitter extends JsModuleEmitter {
         emitString(ctorName);
         write(', ');
       }
-      write('_hx_index: ${c.index}');
+      write('_hx_index: ' + c.index);
       switch constructorType {
         case TFun(args, _):
           for (arg in args) {
@@ -5237,7 +5237,7 @@ class TsModuleEmitter extends JsModuleEmitter {
             write(': ');
             emitType(param.t);
           }
-          write(') => ({_hx_index: ${c.index}, __enum__: ');
+          write(') => ({_hx_index: ' + c.index + ', __enum__: ');
           emitString(id);
           write(', ');
           for (param in join(args, write.bind(', '))) {
@@ -5260,7 +5260,7 @@ class TsModuleEmitter extends JsModuleEmitter {
         default:
           write('{_hx_name: ');
           emitString(ctorName);
-          write(', _hx_index: ${c.index}, __enum__: ');
+          write(', _hx_index: ' + c.index + ', __enum__: ');
           emitString(id);
           if (discriminator != null) {
             write(', ');

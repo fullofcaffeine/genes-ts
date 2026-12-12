@@ -524,7 +524,9 @@ class JsxCapabilityPolicy {
   public function validate(plan: JsxPlan): Void {
     if (!requiresRuntimeNamespace(plan) || runtimeModule != null)
       return;
-    CompilerDiagnostic.fail('[GTS-JSX-CAPABILITY-001] JSX profile `${profile}` requires '
+    CompilerDiagnostic.fail('[GTS-JSX-CAPABILITY-001] JSX profile `'
+      + profile
+      + '` requires '
       + 'a React-compatible namespace exposing createElement and Fragment. '
       + 'Remove `-D genes.react.jsx_runtime_module=none` or configure that '
       + 'define with a compatible module specifier.',
@@ -555,9 +557,9 @@ class JsxCapabilityPolicy {
       return binding;
     }
     return
-      CompilerDiagnostic.fail('[GTS-JSX-CAPABILITY-002] JSX runtime dependency was not '
-      +
-        'projected for profile `${profile}`. This is a compiler planning error.',
+      CompilerDiagnostic.fail('[GTS-JSX-CAPABILITY-002] JSX runtime dependency was not projected for profile `'
+      + profile
+      + '`. This is a compiler planning error.',
       plan.firstPosition);
   }
 }

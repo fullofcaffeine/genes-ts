@@ -481,7 +481,7 @@ class DependencyPlan {
       case TTypeDecl(_): 'typedef';
       case TAbstract(_): 'abstract';
     }
-    return '$kind:${TypeUtil.baseTypeFullName(base)}';
+    return '$kind:' + TypeUtil.baseTypeFullName(base);
   }
 
   /** Converts a declaration ref back to the applied `Type` Module consumes. */

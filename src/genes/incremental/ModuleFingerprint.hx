@@ -630,7 +630,7 @@ class ModuleFingerprint {
       }
     }
     final text = sortedText(texts);
-    return text.length == 0 ? '' : 'unlisted ${Context.signature(text)}\n';
+    return text.length == 0 ? '' : 'unlisted ' + Context.signature(text) + '\n';
   }
 
   /**
@@ -814,9 +814,15 @@ class ModuleFingerprint {
     for (member in members) {
       switch member {
         case MClass(type, params, fields):
-          buffer.add('class ${TypeUtil.baseTypeFullName(type)} ${params.length}');
+          buffer.add('class '
+            + TypeUtil.baseTypeFullName(type)
+            + ' '
+            + params.length);
           for (field in fields)
-            buffer.add(' ${field.isStatic ? 's' : 'i'}:${field.name}'
+            buffer.add(' '
+              + (field.isStatic ? 's' : 'i')
+              + ':'
+              + field.name
               + (field.getter ? '+get' : '')
               + (field.setter ? '+set' : ''));
           if (!listed(type)) {
@@ -824,13 +830,19 @@ class ModuleFingerprint {
             addClass(buffer, type);
           }
         case MEnum(type, params):
-          buffer.add('enum ${TypeUtil.baseTypeFullName(type)} ${params.length}');
+          buffer.add('enum '
+            + TypeUtil.baseTypeFullName(type)
+            + ' '
+            + params.length);
           if (!listed(type)) {
             buffer.add(' late ');
             addEnum(buffer, type);
           }
         case MType(type, params):
-          buffer.add('typedef ${TypeUtil.baseTypeFullName(type)} ${params.length}');
+          buffer.add('typedef '
+            + TypeUtil.baseTypeFullName(type)
+            + ' '
+            + params.length);
           if (!listed(type)) {
             buffer.add(' late ');
             addTypedef(buffer, type);

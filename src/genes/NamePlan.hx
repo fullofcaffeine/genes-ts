@@ -71,9 +71,11 @@ class NamePlan {
     final planned = names.get(local.id);
     if (planned != null)
       return planned;
-    throw '[GTS-NAME-PLAN-001] Missing emitted name for TVar ${local.id} '
-      +
-      '(${local.name}). The typed expression must be added to NamePlan traversal.';
+    throw '[GTS-NAME-PLAN-001] Missing emitted name for TVar '
+      + local.id
+      + ' ('
+      + local.name
+      + '). The typed expression must be added to NamePlan traversal.';
   }
 
   /** Returns locals emitted outside a function in deterministic order. */
@@ -87,7 +89,10 @@ class NamePlan {
     if (planned != null)
       return planned;
     throw '[GTS-NAME-PLAN-003] Missing React dispatcher name for TVar '
-      + '${local.id} (${local.name}).';
+      + local.id
+      + ' ('
+      + local.name
+      + ').';
   }
 }
 
@@ -340,7 +345,7 @@ private class NamePlanBuilder {
   }
 
   static inline function suffix(name: String, count: Int): String {
-    return count == 0 ? name : '${name}_${count}';
+    return count == 0 ? name : '' + name + '_' + count;
   }
 
   static function allocationScope(?reserved: Map<String,

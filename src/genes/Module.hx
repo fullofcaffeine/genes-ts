@@ -445,17 +445,21 @@ class Module {
       #if genes.lexical_binding_inventory
       final counts = lexicalBindingUsePlanCache.counts();
       Sys.println('[GTS-LEXICAL-INVENTORY] $module:counts:'
-        + '${counts.expressions}:${counts.scopes}:'
-        + '${counts.runtimeAuthorities}:${counts.fixedBindings}:'
+        + counts.expressions + ':' + counts.scopes + ':'
+        + counts.runtimeAuthorities + ':' + counts.fixedBindings + ':'
         + counts.opaqueScopes);
       for (profile in [
         LexicalBindingUsePlan.LexicalBindingProfile.ClassicLexicalBindings,
         LexicalBindingUsePlan.LexicalBindingProfile.TypeScriptLexicalBindings
       ]) {
         for (description in lexicalBindingUsePlanCache.inventoryDescriptions(profile))
-          Sys.println('[GTS-LEXICAL-INVENTORY] $module:${Std.string(profile)}:$description');
+          Sys.println('[GTS-LEXICAL-INVENTORY] $module:'
+            + Std.string(profile)
+            + ':$description');
         for (description in lexicalBindingUsePlanCache.queryInventoryDescriptions(profile))
-          Sys.println('[GTS-LEXICAL-INVENTORY] $module:${Std.string(profile)}:$description');
+          Sys.println('[GTS-LEXICAL-INVENTORY] $module:'
+            + Std.string(profile)
+            + ':$description');
       }
       #end
     }
@@ -524,8 +528,12 @@ class Module {
       field.name);
     final entry = target.moduleFunctionRequestPlan.entryForOrigin(origin);
     if (entry == null) {
-      return CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-OWNER-007: '
-        + '@:genes.moduleFunction on ${owner.name}.${field.name} did not '
+      return
+        CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-OWNER-007: @:genes.moduleFunction on '
+        + owner.name
+        + '.'
+        + field.name
+        + ' did not '
         + 'resolve to a retained generated function in this compilation',
         field.pos);
     }

@@ -103,7 +103,8 @@ class ModuleDirectivePlan {
       if (cl != null && cl.kind.match(KModuleFields(_))) {
         for (field in cl.statics.get()) {
           if (field.meta.has(METADATA))
-            captureOwner(base.module, 'field:${base.module}.${field.name}',
+            captureOwner(base.module,
+              'field:' + base.module + '.' + field.name,
               field.meta.extract(METADATA));
         }
       }
@@ -197,9 +198,11 @@ class ModuleDirectivePlan {
           right.key);
       });
       if (owners.length > 1) {
-        CompilerDiagnostic.fail('GENES-MODULE-DIRECTIVE-CONFLICT-001: module $module declares '
-          + '@:genes.moduleDirective on both ${owners[0].key} and '
-          + '${owners[1].key}; select one top-level declaration',
+        CompilerDiagnostic.fail('GENES-MODULE-DIRECTIVE-CONFLICT-001: module $module declares @:genes.moduleDirective on both '
+          + owners[0].key
+            + ' and '
+            + owners[1].key
+              + '; select one top-level declaration',
           owners[1].pos);
       }
 

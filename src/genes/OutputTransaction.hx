@@ -324,7 +324,9 @@ class OutputTransaction {
     }
 
     if (rollbackError != null)
-      throw new haxe.Exception('Genes output rollback failed after "${originalError.message}": '
+      throw new haxe.Exception('Genes output rollback failed after "'
+        + originalError.message
+        + '": '
         + rollbackError.message,
         rollbackError);
     throw originalError;

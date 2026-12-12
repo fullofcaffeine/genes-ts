@@ -108,16 +108,16 @@ class ModuleFunctionPlan {
       for (binding in bindings) {
         if (binding.name != entry.requestedName)
           continue;
-        CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-COLLISION-005: "${entry.requestedName}" requested '
-          +
-          'by ${entry.owner.name}.${entry.field.name} collides with an existing '
-          + '${binding.kind}; choose another exact module binding',
+        CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-COLLISION-005: "'
+          + entry.requestedName + '" requested by ' + entry.owner.name + '.'
+          + entry.field.name + ' collides with an existing ' + binding.kind
+          + '; choose another exact module binding',
           entry.requestedPos);
       }
       entries.push(entry);
       bindings.push({
         name: entry.requestedName,
-        kind: 'module function ${entry.owner.name}.${entry.field.name}',
+        kind: 'module function ' + entry.owner.name + '.' + entry.field.name,
         pos: entry.requestedPos
       });
     }
@@ -200,14 +200,17 @@ class ModuleFunctionPlan {
       && field.meta.has(DirectModuleBinding.VALUE_METADATA)) {
       return
         CompilerDiagnostic.fail('GENES-DIRECT-MODULE-BINDING-CONFLICT-001: '
-        + '${owner.name}.${field.name} cannot be both '
+        + owner.name + '.' + field.name + ' cannot be both '
         + '@:genes.moduleFunction and @:genes.moduleValue',
         first.pos);
     }
     if (metadata.length != 1 || first.params.length != 1) {
       return
         CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-ARITY-001: @:genes.moduleFunction on '
-        + '${owner.name}.${field.name} must appear once with exactly one '
+        + owner.name
+        + '.'
+        + field.name
+        + ' must appear once with exactly one '
         + 'string-literal binding name',
         first.pos);
     }
@@ -217,31 +220,43 @@ class ModuleFunctionPlan {
       default:
         return
           CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-LITERAL-002: @:genes.moduleFunction on '
-          + '${owner.name}.${field.name} requires a direct string literal; '
+          + owner.name
+          + '.'
+          + field.name
+          + ' requires a direct string literal; '
           + 'computed binding names are not supported',
           parameter.pos);
     };
     if (requestedName.length == 0) {
       return
         CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-EMPTY-003: @:genes.moduleFunction on '
-        + '${owner.name}.${field.name} requires a non-empty binding name',
+        + owner.name
+        + '.'
+        + field.name
+        + ' requires a non-empty binding name',
         parameter.pos);
     }
     if (!IdentifierPolicy.isValidModuleBinding(requestedName)) {
-      return
-        CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-IDENTIFIER-004: "${requestedName}" requested '
-        + 'by ${owner.name}.${field.name} is not a valid non-reserved ASCII '
+      return CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-IDENTIFIER-004: "'
+        + requestedName + '" requested by ' + owner.name + '.' + field.name
+        + ' is not a valid non-reserved ASCII '
         + 'ES-module binding; use [A-Za-z_$][A-Za-z0-9_$]*',
         parameter.pos);
     }
     final publicExportName = parsePublicExport(owner, field, exposeMetadata);
     if (publicExportName != null && publicExportName != requestedName) {
-      final mismatchDescription = exposeMetadata.length > 0 ? '@:expose on ${owner.name}.${field.name} requests "${publicExportName}"' : 'the public module-level function ${owner.name}.${field.name} '
-        + 'already exports as "${publicExportName}"';
+      final mismatchDescription = exposeMetadata.length > 0 ? '@:expose on '
+        + owner.name + '.' + field.name + ' requests "' + publicExportName
+        + '"' : 'the public module-level function '
+        + owner.name
+        + '.'
+        + field.name
+        + ' already exports as "'
+        + publicExportName
+        + '"';
       CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-EXPOSE-NAME-016: '
-        + mismatchDescription
-        + ', but @:genes.moduleFunction requests '
-        + '"${requestedName}"; v1 requires one exact name for the local and '
+        + mismatchDescription + ', but @:genes.moduleFunction requests "'
+        + requestedName + '"; v1 requires one exact name for the local and '
         + 'public ESM binding',
         exposeMetadata.length > 0 ? exposeMetadata[0].pos : parameter.pos);
     }
@@ -250,10 +265,10 @@ class ModuleFunctionPlan {
     final classPropertyName = EmittedMemberName.staticField(owner, field);
     if (!IdentifierPolicy.isAsciiIdentifier(classPropertyName)
       || classPropertyName == 'prototype') {
-      return
-        CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-SHAPE-006: ${owner.name}.${field.name} emits '
-        + 'the unsupported class property "${classPropertyName}"; v1 requires '
-        + 'a non-prototype ASCII member name',
+      return CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-SHAPE-006: '
+        + owner.name + '.' + field.name
+        + ' emits the unsupported class property "' + classPropertyName
+        + '"; v1 requires a non-prototype ASCII member name',
         field.pos);
     }
     for (other in Module.emittableFields(ownerFields)) {
@@ -262,19 +277,28 @@ class ModuleFunctionPlan {
       final otherPropertyName = EmittedMemberName.staticField(owner, other);
       if (otherPropertyName != classPropertyName)
         continue;
-      return
-        CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-SHAPE-006: ${owner.name}.${field.name} and '
-        + '${owner.name}.${other.name} both emit the static class property '
-        + '"${classPropertyName}"; give them distinct @:native names before '
-        + 'moving either body to "${requestedName}"',
+      return CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-SHAPE-006: '
+        + owner.name
+        + '.'
+        + field.name
+        + ' and '
+        + owner.name
+        + '.'
+        + other.name
+        + ' both emit the static class property "'
+        + classPropertyName
+        + '"; give them distinct @:native names before moving either body to "'
+        + requestedName
+        + '"',
         field.pos);
     }
 
     final rejection = lexicalRejection(field.expr);
     if (rejection != null) {
-      return
-        CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-LEXICAL-010: ${owner.name}.${field.name} '
-        + 'cannot move to module scope because ${rejection.reason}; keep it '
+      return CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-LEXICAL-010: '
+        + owner.name + '.' + field.name
+        + ' cannot move to module scope because ' + rejection.reason
+        + '; keep it '
         + 'as a class method or remove the class-lexical dependency',
         rejection.pos);
     }
@@ -298,7 +322,8 @@ class ModuleFunctionPlan {
     final first = metadata[0];
     if (metadata.length != 1 || first.params.length > 1) {
       CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-EXPOSE-ARITY-011: @:expose on '
-        + '${owner.name}.${field.name} must appear once with zero arguments '
+        + owner.name + '.' + field.name
+        + ' must appear once with zero arguments '
         + 'or one direct string-literal ESM name',
         first.pos);
     }
@@ -308,19 +333,23 @@ class ModuleFunctionPlan {
       default:
         return
             CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-EXPOSE-LITERAL-012: @:expose on '
-          + '${owner.name}.${field.name} requires a direct string literal; '
+          + owner.name + '.' + field.name
+          + ' requires a direct string literal; '
           + 'computed public names are not supported',
           first.params[0].pos);
     };
     if (name.length == 0) {
       CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-EXPOSE-EMPTY-013: @:expose on '
-        + '${owner.name}.${field.name} requires a non-empty ESM name',
+        + owner.name
+        + '.'
+        + field.name
+        + ' requires a non-empty ESM name',
         first.pos);
     }
     if (!IdentifierPolicy.isValidModuleBinding(name)) {
-      CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-EXPOSE-IDENTIFIER-014: "${name}" requested '
-        + 'by @:expose on ${owner.name}.${field.name} is not a valid '
-        + 'non-reserved ASCII ESM binding',
+      CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-EXPOSE-IDENTIFIER-014: "'
+        + name + '" requested by @:expose on ' + owner.name + '.'
+        + field.name + ' is not a valid non-reserved ASCII ESM binding',
         first.pos);
     }
     return name;
@@ -331,14 +360,22 @@ class ModuleFunctionPlan {
     final supportedOwner = owner.kind.match(KNormal) #if (haxe_ver >= 4.2)
       || owner.kind.match(KModuleFields(_)) #end;
     if (owner.isExtern || owner.isInterface || !supportedOwner) {
-      CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-OWNER-007: "${requestedName}" requires a '
-        + 'concrete, non-extern class or module-field owner; ${owner.name} is '
+      CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-OWNER-007: "'
+        + requestedName
+        + '" requires a concrete, non-extern class or module-field owner; '
+        + owner.name
+        + ' is '
         + Std.string(owner.kind),
         owner.pos);
     }
     if (owner.params.length != 0) {
-      CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-OWNER-007: "${requestedName}" cannot lower '
-        + '${owner.name}.${field.name} because generic class owners are not '
+      CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-OWNER-007: "'
+        + requestedName
+        + '" cannot lower '
+        + owner.name
+        + '.'
+        + field.name
+        + ' because generic class owners are not '
         + 'supported in v1; move the type parameter to the method or keep the '
         + 'class-method shape',
         owner.pos);
@@ -350,21 +387,35 @@ class ModuleFunctionPlan {
       || !field.isStatic
       || !field.kind.equals(Method)
       || field.methodKind != MethNormal) {
-      CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-SHAPE-006: "${requestedName}" requires a '
+      CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-SHAPE-006: "'
+        + requestedName
         +
-        'public static normal method or a normal module-level function; ${owner.name}.${field.name} is '
+        '" requires a public static normal method or a normal module-level function; '
+        + owner.name
+        + '.'
+        + field.name
+        + ' is '
         + fieldShape(field),
         field.pos);
     }
     #if (haxe_ver >= 4.2)
     if (field.isAbstract) {
-      CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-BODY-008: ${owner.name}.${field.name} has no '
-        + 'concrete body to move to "${requestedName}"',
+      CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-BODY-008: '
+        + owner.name
+        + '.'
+        + field.name
+        + ' has no concrete body to move to "'
+        + requestedName
+        + '"',
         field.pos);
     }
     #end
     if (field.overloads.length != 0) {
-      CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-OVERLOAD-009: ${owner.name}.${field.name} has '
+      CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-OVERLOAD-009: '
+        + owner.name
+        + '.'
+        + field.name
+        + ' has '
         + 'Haxe overloads, which module-function lowering does not yet '
         + 'support; remove the metadata or expose one non-overloaded adapter',
         field.pos);
@@ -372,11 +423,13 @@ class ModuleFunctionPlan {
     switch field.expr {
       case {expr: TFunction(_)}:
       case null:
-        CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-BODY-008: ${owner.name}.${field.name} has no '
-          + 'retained function body to move to "${requestedName}"',
+        CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-BODY-008: '
+          + owner.name + '.' + field.name
+          + ' has no retained function body to move to "' + requestedName + '"',
           field.pos);
       default:
-        CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-BODY-008: ${owner.name}.${field.name} did not '
+        CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-BODY-008: '
+          + owner.name + '.' + field.name + ' did not '
           + 'type as one function body; keep the ordinary class shape',
           field.pos);
     }
@@ -470,7 +523,7 @@ class ModuleFunctionPlan {
 
   public static function bindingInventory(module: Module): Array<ModuleBindingFact> {
     #if genes.direct_binding_inventory
-    Sys.println('[GTS-DIRECT-BINDING-INVENTORY] ${module.module}');
+    Sys.println('[GTS-DIRECT-BINDING-INVENTORY] ' + module.module);
     #end
     final result: Array<ModuleBindingFact> = [];
     function add(name: String, kind: String, pos: Position): Void {
@@ -483,7 +536,7 @@ class ModuleFunctionPlan {
     for (member in module.members) {
       switch member {
         case MClass(owner, _, fields):
-          add(TypeUtil.className(owner), 'module type ${owner.name}',
+          add(TypeUtil.className(owner), 'module type ' + owner.name,
             owner.pos);
           #if (haxe_ver >= 4.2)
           if (owner.kind.match(KModuleFields(_))) {
@@ -494,47 +547,47 @@ class ModuleFunctionPlan {
                   field) == null
                 && (field.meta == null
                   || ModuleValuePlan.requestedNameFromMetadata(field.meta) == null))
-                add(field.name, 'public module field ${field.name}', field.pos);
+                add(field.name, 'public module field ' + field.name, field.pos);
           }
           #end
           if (Context.defined('genes.ts.lower_private_helpers')) {
             for (field in Module.emittableFields(fields))
               if (isPrivateHelper(field))
                 add(privateHelperName(owner, field.name),
-                  'lowered private helper ${owner.name}.${field.name}',
+                  'lowered private helper ' + owner.name + '.' + field.name,
                   field.pos);
           }
         case MEnum(enumType, _):
-          add(enumType.name, 'enum ${enumType.name}', enumType.pos);
+          add(enumType.name, 'enum ' + enumType.name, enumType.pos);
         // A Haxe enum reserves its own top-level name, but its constructors
         // are properties of that value. For example, `Ready` on `State` is
         // emitted as `State.Ready`; it does not create a standalone `Ready`
         // variable that can collide with a requested module function.
         case MType(definition, _):
-          add(definition.name, 'type ${definition.name}', definition.pos);
+          add(definition.name, 'type ' + definition.name, definition.pos);
         case MMain(_):
       }
     }
 
     for (name in module.runtimeProjection.bindings.localBindingNames())
-      add(name, 'runtime import binding ${name}', Context.currentPos());
+      add(name, 'runtime import binding ' + name, Context.currentPos());
     for (name in module.implementationProjection.bindings.localBindingNames())
-      add(name, 'TypeScript import binding ${name}', Context.currentPos());
+      add(name, 'TypeScript import binding ' + name, Context.currentPos());
     for (name in module.namePlan(ClassicStable).moduleBindingNames())
-      add(name, 'classic module local ${name}', Context.currentPos());
+      add(name, 'classic module local ' + name, Context.currentPos());
     for (name in module.namePlan(TypeScriptReadable).moduleBindingNames())
-      add(name, 'TypeScript module local ${name}', Context.currentPos());
+      add(name, 'TypeScript module local ' + name, Context.currentPos());
     for (name in module.namePlan(TypeScriptReadable, true).moduleBindingNames())
-      add(name, 'TSX module local ${name}', Context.currentPos());
+      add(name, 'TSX module local ' + name, Context.currentPos());
     for (name in module.tempPlan.moduleBindingNames())
-      add(name, 'compiler module temporary ${name}', Context.currentPos());
+      add(name, 'compiler module temporary ' + name, Context.currentPos());
 
     // In a Haxe interpolated string, `$$` emits one literal `$`.
     add('$$global', 'compiler-owned global alias', Context.currentPos());
     if (module.usesJsonTypes
       || JsonTypeSupport.dependenciesUseJsonTypes(module.implementationProjection.bindings)) {
       for (name in ['JsonPrimitive', 'JsonObject', 'JsonArray', 'JsonValue', 'JsonNonNullValue'])
-        add(name, 'generated JSON type alias ${name}', Context.currentPos());
+        add(name, 'generated JSON type alias ' + name, Context.currentPos());
     }
     return result;
   }
