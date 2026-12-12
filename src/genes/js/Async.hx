@@ -6,6 +6,7 @@ import haxe.macro.Context;
 import haxe.macro.Expr;
 import haxe.macro.ExprTools;
 import haxe.macro.Type;
+import genes.util.NamePositions;
 
 using haxe.macro.TypeTools;
 
@@ -126,30 +127,19 @@ class Async {
           }
 
         case FVar(t, e):
+          // The field object is changed, not rebuilt, to keep its name
+          // position (see `withAsyncContextRanges`).
           if (e != null) {
-            final newExpr = processExpression(e, false, asyncRanges);
-            transformed.push(withAsyncContextRanges({
-              name: field.name,
-              doc: field.doc,
-              access: field.access,
-              kind: FVar(t, newExpr),
-              pos: field.pos,
-              meta: field.meta
-            }, asyncRanges));
+            field.kind = FVar(t, processExpression(e, false, asyncRanges));
+            transformed.push(withAsyncContextRanges(field, asyncRanges));
           } else
             transformed.push(field);
 
         case FProp(get, set, t, e):
           if (e != null) {
-            final newExpr = processExpression(e, false, asyncRanges);
-            transformed.push(withAsyncContextRanges({
-              name: field.name,
-              doc: field.doc,
-              access: field.access,
-              kind: FProp(get, set, t, newExpr),
-              pos: field.pos,
-              meta: field.meta
-            }, asyncRanges));
+            field.kind = FProp(get, set, t,
+              processExpression(e, false, asyncRanges));
+            transformed.push(withAsyncContextRanges(field, asyncRanges));
           } else
             transformed.push(field);
 
@@ -601,14 +591,12 @@ class Async {
         pos: field.pos
       });
     }
-    return {
-      name: field.name,
-      doc: field.doc,
-      access: field.access,
-      kind: field.kind,
-      pos: field.pos,
-      meta: meta
-    };
+    // The field object is changed, not rebuilt: Haxe keeps the position of
+    // the field name in a field that `haxe.macro.Expr.Field` does not
+    // declare, and go-to-definition on the method would otherwise select the
+    // whole method instead of its name.
+    field.meta = meta;
+    return field;
   }
 
   static function addFunctionSourceRange(ranges: Array<FunctionContextRange>,
@@ -866,14 +854,9 @@ class Async {
           ct == null ? null : eraseLocalTypeParamRefs(ct, names), e);
       case FFun(fn):
         FFun({
-          args: fn.args.map(arg -> {
-            name: arg.name,
-            opt: arg.opt,
-            type: arg.type == null ? null : eraseLocalTypeParamRefs(arg.type,
-              names),
-            value: arg.value,
-            meta: arg.meta
-          }),
+          args: fn.args.map(arg -> NamePositions.argWithType(arg,
+            arg.type == null ? null : eraseLocalTypeParamRefs(arg.type,
+              names))),
           ret: fn.ret == null ? null : eraseLocalTypeParamRefs(fn.ret, names),
           expr: fn.expr,
           params: fn.params
@@ -943,16 +926,11 @@ class Async {
       params: fn.params
     };
 
-    final newMeta = addJsAsyncMeta(removeAsyncMeta(field.meta), field.pos);
-
-    return {
-      name: field.name,
-      doc: field.doc,
-      access: field.access,
-      kind: FFun(newFunc),
-      pos: field.pos,
-      meta: newMeta
-    };
+    // Changed in place to keep the field's name position (see
+    // `withAsyncContextRanges`).
+    field.kind = FFun(newFunc);
+    field.meta = addJsAsyncMeta(removeAsyncMeta(field.meta), field.pos);
+    return field;
   }
 
   static function processExpression(expr: Expr, insideAsync: Bool,
@@ -992,7 +970,9 @@ class Async {
           pos: expr.pos
         };
       default:
-        ExprTools.map(expr,
+        // `NamePositions.map` keeps the name positions of the local and
+        // catch variables that it rebuilds, so editors find them.
+        NamePositions.map(expr,
           child -> processExpression(child, insideAsync, ranges));
     }
   }
@@ -1004,20 +984,24 @@ class Async {
    * initializer. Recording each default as a synchronous source range also
    * keeps direct `await(...)` macro calls from inheriting the surrounding
    * function's async permission when Haxe types them later.
+   *
+   * An argument without a default value is returned unchanged, and one with
+   * a default value is copied with `NamePositions`. Both keep the
+   * argument's name position, which Haxe stores in a field that
+   * `FunctionArg` does not declare: an object literal here once made
+   * go-to-definition on every parameter answer `[null]`.
    */
   static function processFunctionArgs(args: Array<FunctionArg>,
       ranges: Array<FunctionContextRange>): Array<FunctionArg> {
     return args.map(arg -> {
-      if (arg.value != null)
-        addFunctionSourceRange(ranges, arg.value.pos, SynchronousFunction);
-      {
-        name: arg.name,
-        opt: arg.opt,
-        type: arg.type,
-        value: arg.value == null ? null : processExpression(arg.value, false,
-          ranges),
-        meta: arg.meta
-      };
+      final value = arg.value;
+      if (value == null)
+        arg;
+      else {
+        addFunctionSourceRange(ranges, value.pos, SynchronousFunction);
+        NamePositions.argWithValue(arg,
+          processExpression(value, false, ranges));
+      }
     });
   }
 
@@ -1114,7 +1098,8 @@ class Async {
         bridgedValue.pos = expr.pos;
         {expr: EReturn(bridgedValue), pos: expr.pos};
       default:
-        ExprTools.map(expr, child -> rewriteReturns(child, expectedPromise));
+        NamePositions.map(expr,
+          child -> rewriteReturns(child, expectedPromise));
     }
   }
 

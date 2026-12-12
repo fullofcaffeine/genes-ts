@@ -31,6 +31,7 @@ function expectedLegacySequence(selection: AcceptanceSelection): ReadonlyArray<A
       nodeGate("compiler-server", "scripts/dist/test-compiler-server.js")
     ]),
     nodeGate("genes-tsx", "scripts/dist/test-genes-tsx.js"),
+    nodeGate("display-protocol", "scripts/dist/test-display-protocol.js"),
     nodeGate("package-shapes", "scripts/dist/test-package-shapes.js"),
     nodeGate("binding-identity", "scripts/dist/probe-binding-identity.js"),
     nodeGate("ts-narrowing", "scripts/dist/test-ts-narrowing.js"),

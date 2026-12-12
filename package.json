@@ -47,6 +47,7 @@
     "test:ts-narrowing": "yarn build:scripts && node scripts/dist/test-ts-narrowing.js",
     "test:hxx-carrier-immutability": "yarn build:scripts && node scripts/dist/test-hxx-carrier-immutability.js",
     "test:hxx-event-variance": "yarn build:scripts && node scripts/dist/test-hxx-event-variance.js",
+    "test:display-protocol": "yarn build:scripts && node scripts/dist/test-display-protocol.js",
     "test:react-hooks": "yarn build:scripts && node scripts/dist/test-react-hooks.js",
     "test:react-flight": "yarn build:scripts && node scripts/dist/test-react-flight.js",
     "test:classic:dts": "yarn build:scripts && node scripts/dist/test-classic-dts.js",

@@ -66,7 +66,7 @@
       "kind": "product",
       "owner": "HXX parser, JSX semantic plan, React helpers, and source emitters",
       "claim": "Reviewed HXX and React source shapes compile, type-check, map, and execute consistently across their declared source/createElement profiles.",
-      "gateIds": ["hxx-tsx", "hxx-carrier-immutability", "hxx-event-variance", "react-hooks", "react-flight", "source-maps", "acceptance", "full-ci"],
+      "gateIds": ["hxx-tsx", "hxx-carrier-immutability", "hxx-event-variance", "display-protocol", "react-hooks", "react-flight", "source-maps", "acceptance", "full-ci"],
       "evidenceBucketIds": ["reviewed-generated-shape", "runtime-semantic-differentials"],
       "exampleIds": ["todoapp"],
       "claimCeiling": "Compiler-facing React/HXX behavior; it does not by itself prove a real browser application.",
@@ -2033,6 +2033,58 @@
       ]
     },
     {
+      "id": "display-protocol",
+      "packageScript": "test:display-protocol",
+      "runnerToken": "scripts/dist/test-display-protocol.js",
+      "tier": "focused",
+      "cost": "medium",
+      "axes": [
+        "genes-product"
+      ],
+      "profiles": [
+        "tsx",
+        "classic-esm"
+      ],
+      "evidence": [
+        "haxe-compile",
+        "compiler-server",
+        "policy"
+      ],
+      "ownerPaths": [
+        "scripts/test-display-protocol.ts",
+        "tests/display-protocol"
+      ],
+      "proves": "Haxe editor requests (hover, definition, completion) answer exactly for authored HXX expressions, unfinished tag names, and callbacks, in cold processes and through a compilation server after a build, and go-to-definition returns the declared name range of parameters, local and catch variables, object-literal keys, and methods that Genes build macros process, while normal builds with an unknown tag or an empty section still fail.",
+      "doesNotProve": "Prop-name answers, signature help, intrinsic tag names, markup typed into a file that had none at its last server build, and a real editor client remain outside this fixture.",
+      "owners": [
+        "scripts/test-display-protocol.ts",
+        "tests/display-protocol"
+      ],
+      "families": [
+        "compiler",
+        "compiler-server",
+        "policy"
+      ],
+      "capabilities": [
+        "haxe-compile",
+        "compiler-server",
+        "policy"
+      ],
+      "ring": "R0",
+      "size": "medium",
+      "alwaysRun": false,
+      "timeoutSeconds": 1200,
+      "historicalDurationMs": null,
+      "cacheMode": "cold",
+      "command": "yarn test:display-protocol",
+      "artifacts": [
+        ".tmp/test-evidence/test-plan/display-protocol.log"
+      ],
+      "remoteJobs": [
+        "genes-ts"
+      ]
+    },
+    {
       "id": "react-hooks",
       "packageScript": "test:react-hooks",
       "runnerToken": "scripts/dist/test-react-hooks.js",
@@ -3926,6 +3978,10 @@
           "when": "event callback variance or invalid-handler diagnostics change"
         },
         {
+          "gate": "display-protocol",
+          "when": "editor requests (hover, definition, completion) inside markup, or macro rewrites that keep Haxe name positions, change"
+        },
+        {
           "gate": "react-hooks",
           "when": "React hook semantics, analyzers, placement, or dependency snapshots change"
         },
@@ -4486,6 +4542,7 @@
         "hxx-tsx",
         "hxx-carrier-immutability",
         "hxx-event-variance",
+        "display-protocol",
         "react-hooks",
         "react-flight",
         "examples-dual-profile-e2e",
@@ -4504,6 +4561,7 @@
         "hxx-tsx",
         "hxx-carrier-immutability",
         "hxx-event-variance",
+        "display-protocol",
         "react-hooks",
         "react-flight",
         "examples-dual-profile-e2e",
