@@ -11,6 +11,7 @@ import {
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {SourceMapConsumer, type RawSourceMap} from "source-map";
+import {OwnedHaxeCompilerServer} from "./compiler-server-lifecycle.js";
 import {runGeneratedTypeScriptMatrix} from "./toolchains.js";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -114,6 +115,210 @@ function expectHaxeFailure(
   const output = `${result.stdout}${result.stderr}`;
   ok(output.includes(diagnostic), `fixture reports ${diagnostic}`);
   ok(output.includes(sourceNeedle), `fixture reports authored source`);
+}
+
+/**
+ * One `GTS-REACT-KEY-001` location in Haxe's classic diagnostic format,
+ * `ListKeysNegative.hx:12: characters 5-7 : Warning : [GTS-REACT-KEY-001] ...`.
+ * The start column is one-based and the end column is exclusive.
+ */
+type ListKeyLocation = {
+  readonly line: number;
+  readonly start: number;
+  readonly end: number;
+};
+
+function listKeyLocations(output: string): ListKeyLocation[] {
+  return [...output.matchAll(
+    /ListKeysNegative\.hx:(\d+): characters (\d+)-(\d+) :[^\n]*\[GTS-REACT-KEY-001\]/g
+  )].map((match) => ({
+    line: Number(match[1]),
+    start: Number(match[2]),
+    end: Number(match[3])
+  }));
+}
+
+function haxeResult(arguments_: ReadonlyArray<string>): {
+  readonly status: number | null;
+  readonly output: string;
+} {
+  const result = spawnSync("haxe", [...arguments_], {
+    cwd: repositoryRoot,
+    encoding: "utf8"
+  });
+  return {status: result.status, output: `${result.stdout}${result.stderr}`};
+}
+
+/**
+ * Proves `GTS-REACT-KEY-001` (a list item without a key) in all severities.
+ *
+ * `ListKeysNegative.hx` marks every element or fragment that lacks a key with
+ * a trailing `// expect <tag>` comment. The source is the expected answer:
+ *
+ * - the default severity, `warning`, must compile and warn exactly once for
+ *   each marked line, with the reported range on the marked tag (or on the
+ *   whole `<>...</>`);
+ * - `error` must stop at the first marked item in both the classic and the
+ *   TypeScript profile, and publish no output;
+ * - `off` must compile without the diagnostic. React then renders every
+ *   function that holds a marker and must print its own missing-key warning
+ *   for each one, which shows that the compile-time rule matches React;
+ * - an unknown severity must fail instead of being ignored.
+ */
+type ListKeyExpectation = {
+  readonly line: number;
+  readonly tag: string;
+  readonly owner: string;
+};
+
+const listKeyBuild = "tests/react-hooks/build-list-keys-negative.hxml";
+
+/** Reads the `// expect <tag>` markers of `ListKeysNegative.hx`, in order. */
+function listKeyExpectations(lines: ReadonlyArray<string>): ListKeyExpectation[] {
+  const expected: ListKeyExpectation[] = [];
+  let owner = "";
+  for (const [index, line] of lines.entries()) {
+    const declaration = /public static function (\w+)/.exec(line);
+    if (declaration !== null) owner = declaration[1];
+    const marker = /\/\/ expect (\S+)$/.exec(line);
+    if (marker !== null) expected.push({line: index + 1, tag: marker[1], owner});
+  }
+  ok(expected.length >= 15, "the negative list-key fixture marks its cases");
+  return expected;
+}
+
+function assertListKeyDiagnostics(): void {
+  const lines = source("src/react_hooks/ListKeysNegative.hx").split("\n");
+  const expected = listKeyExpectations(lines);
+  const build = listKeyBuild;
+  const outputRoot = path.join(fixtureRoot, "out/list-keys-negative");
+
+  rmSync(outputRoot, {recursive: true, force: true});
+  // No define: `warning` is the default severity.
+  const warned = haxeResult([build]);
+  strictEqual(warned.status, 0,
+    `list-key warnings must not stop the build:\n${warned.output}`);
+  const reported = listKeyLocations(warned.output)
+    .sort((left, right) => left.line - right.line);
+  deepStrictEqual(reported.map((location) => location.line),
+    expected.map((item) => item.line),
+    `warnings name exactly the marked list items:\n${warned.output}`);
+  for (const location of reported) {
+    const item = expected.find((value) => value.line === location.line);
+    ok(item !== undefined, `line ${location.line} is marked`);
+    const text = lines[location.line - 1].slice(location.start - 1,
+      location.end - 1);
+    if (item.tag === "<>") {
+      ok(text.startsWith("<>") && text.endsWith("</>"),
+        `line ${location.line} points at the whole fragment, not ${text}`);
+    } else {
+      strictEqual(text, item.tag,
+        `line ${location.line} points at the tag of the unkeyed item`);
+    }
+  }
+  ok(warned.output.includes("Warning"), "the warning severity reports warnings");
+
+  for (const profile of [
+    [],
+    [
+      "-D", "genes.ts",
+      "-D", "genes.ts.jsx_import_source=react",
+      "-D", "genes.output=tests/react-hooks/out/list-keys-negative-ts/index.tsx"
+    ]
+  ]) {
+    rmSync(outputRoot, {recursive: true, force: true});
+    rmSync(path.join(fixtureRoot, "out/list-keys-negative-ts"),
+      {recursive: true, force: true});
+    const failed = haxeResult([build, "-D", "genes.react.list_keys=error",
+      ...profile]);
+    strictEqual(failed.status, 1,
+      `-D genes.react.list_keys=error makes a list item without a key an error:\n${failed.output}`);
+    const locations = listKeyLocations(failed.output);
+    strictEqual(locations.length, 1,
+      `the error names one list item:\n${failed.output}`);
+    strictEqual(locations[0].line, expected[0].line,
+      "the error names the first unkeyed item of the module");
+    ok(failed.output.includes("key={item.id}")
+      && failed.output.includes(
+        "-D genes.react.list_keys selects how Genes reports this"),
+    "the error says how to add a key and names the severity define");
+    deepStrictEqual(files(outputRoot), [], "a failed check publishes no classic output");
+    deepStrictEqual(files(path.join(fixtureRoot, "out/list-keys-negative-ts")), [],
+      "a failed check publishes no TypeScript output");
+  }
+
+  rmSync(outputRoot, {recursive: true, force: true});
+  const silent = haxeResult([build, "-D", "genes.react.list_keys=off"]);
+  strictEqual(silent.status, 0, `the off severity compiles:\n${silent.output}`);
+  ok(!silent.output.includes("GTS-REACT-KEY-001"),
+    "the off severity reports nothing");
+  const runtime = execFileSync("node",
+    ["tests/react-hooks/list-keys-runtime.mjs", "negative"],
+    {cwd: repositoryRoot, encoding: "utf8"});
+  process.stdout.write(runtime);
+  const warnedCases = /^cases: (.*)$/m.exec(runtime)?.[1].split(",").sort();
+  deepStrictEqual(warnedCases,
+    [...new Set(expected.map((item) => item.owner))].sort(),
+    "React warns for exactly the functions that the compile-time rule reports");
+
+  const invalid = haxeResult([build, "-D", "genes.react.list_keys=loud"]);
+  strictEqual(invalid.status, 1, "an unknown list-key severity fails");
+  ok(invalid.output.includes("genes.react.list_keys")
+    && invalid.output.includes("warning, error, or off"),
+  `the unknown severity names the accepted values:\n${invalid.output}`);
+}
+
+/**
+ * Proves that a Haxe compilation server reports the same list-key errors as
+ * a cold build.
+ *
+ * Why: for a module that Haxe did not type again, the server hands the
+ * after-typing audit the body that Haxe's analyzer already rewrote, with list
+ * items moved into temporary locals. Checking that body found 16 of the 17
+ * unkeyed items. The check therefore reads only classes whose HXX markup Haxe
+ * expanded in the current request.
+ *
+ * What: the first request types the module and warns for every marked item.
+ * A second request without an edit types nothing, so it reports nothing
+ * rather than a partial answer. A request with `-D genes.react.list_keys=error`
+ * (a new define value, so Haxe types the module again) fails at the first
+ * item, and so does the next request, because a failed module is typed again.
+ */
+async function assertListKeyWarmServer(): Promise<void> {
+  const expected = listKeyExpectations(
+    source("src/react_hooks/ListKeysNegative.hx").split("\n"));
+  const server = await OwnedHaxeCompilerServer.start(repositoryRoot);
+  server.installSignalCleanup();
+  try {
+    const request = async (label: string, defines: ReadonlyArray<string>) => {
+      const result = await server.compile(
+        [listKeyBuild, ...defines.flatMap((define) => ["-D", define])],
+        label, 180_000);
+      return {code: result.code, output: `${result.stdout}${result.stderr}`};
+    };
+    const typed = await request("list keys: request that types the module",
+      ["genes.react.list_keys=warning"]);
+    strictEqual(typed.code, 0, typed.output);
+    deepStrictEqual(listKeyLocations(typed.output).map((item) => item.line)
+      .sort((left, right) => left - right),
+    expected.map((item) => item.line),
+    "the request that types the module warns for every marked item");
+    const unchanged = await request("list keys: warm request without an edit",
+      ["genes.react.list_keys=warning"]);
+    strictEqual(unchanged.code, 0, unchanged.output);
+    deepStrictEqual(listKeyLocations(unchanged.output), [],
+      "a warm request does not check the rewritten body of an unchanged module");
+    for (const label of ["first", "second"]) {
+      const failed = await request(`list keys: ${label} warm error request`,
+        ["genes.react.list_keys=error"]);
+      strictEqual(failed.code, 1, failed.output);
+      deepStrictEqual(listKeyLocations(failed.output).map((item) => item.line),
+        [expected[0].line],
+        `the ${label} warm error request fails at the first item, as cold`);
+    }
+  } finally {
+    await server.stop();
+  }
 }
 
 rmSync(path.join(fixtureRoot, "out"), {recursive: true, force: true});
@@ -497,6 +702,11 @@ for (const [directory, extension] of [["ts/src-gen", "ts"], ["tsx/src-gen", "tsx
   ok(enumState.includes("let label: string = state"), "mutable string locals stay broad");
 }
 run("node", ["tests/react-hooks/runtime.mjs"]);
+// Every profile above compiled ListKeys with -D genes.react.list_keys=error
+// (see the profile hxml files), so its keyed lists and single children
+// raised no diagnostic.
+// React now confirms that it sees no missing key in them either.
+run("node", ["tests/react-hooks/list-keys-runtime.mjs", "positive"]);
 ok(!/\b(?:Dynamic|untyped|any|unknown)\b/.test(typed),
   "typed implementation introduces no broad boundary type");
 
@@ -665,6 +875,9 @@ for (const [define, diagnostic] of [
     "ComponentSignatureNegative.hx"
   );
 }
+
+assertListKeyDiagnostics();
+await assertListKeyWarmServer();
 
 const lintControl = spawnSync(
   path.join(repositoryRoot, "node_modules/.bin/eslint"),

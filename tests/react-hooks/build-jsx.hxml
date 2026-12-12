@@ -7,3 +7,7 @@
 -D js-es=6
 -dce full
 -debug
+
+# Opt into the strict list-key severity, so that a false GTS-REACT-KEY-001 on
+# the keyed ListKeys fixture fails this build instead of only warning.
+-D genes.react.list_keys=error

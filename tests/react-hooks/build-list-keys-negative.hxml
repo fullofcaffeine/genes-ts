@@ -1,0 +1,7 @@
+-lib genes-ts
+-cp tests/react-hooks/src
+-main react_hooks.ListKeysNegative
+-js tests/react-hooks/out/list-keys-negative/index.js
+-D genes.react.inline_markup
+-D js-es=6
+-dce full
