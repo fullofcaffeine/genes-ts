@@ -60,6 +60,49 @@ macro function useRef(initial: Expr): Expr {
 }
 
 /**
+ * Returns a unique `String` identifier that is the same on the server and in
+ * the browser, for example to connect a `<label htmlFor>` to an `<input id>`.
+ *
+ * Do not use it as a list `key`; keys come from your data.
+ */
+macro function useId(): Expr {
+  return ReactHooksMacro.useId();
+}
+
+/**
+ * Reads a value from a store that lives outside React, such as a browser API
+ * or a shared cache, and renders again when the store changes.
+ *
+ * - `subscribe(onChange)` must call `onChange` after each change and return
+ *   a function that stops the subscription.
+ * - `getSnapshot()` returns the current value. It must return the same value
+ *   until the store changes; a new object on every call makes React render
+ *   again and again.
+ * - `getServerSnapshot()` returns the value for server rendering and for
+ *   hydration. Leave it out only when the component never renders on a
+ *   server.
+ */
+macro function useSyncExternalStore(subscribe: Expr, getSnapshot: Expr,
+    ?getServerSnapshot: Expr): Expr {
+  return ReactHooksMacro.useSyncExternalStore(subscribe, getSnapshot,
+    getServerSnapshot);
+}
+
+/**
+ * Keeps the result of an action as state, and returns an `ActionState` view
+ * with `state`, `dispatch`, and `pending`.
+ *
+ * `action(previousState, payload)` returns the next state, either at once or
+ * as a `Promise`. Pass `dispatch` to a form's `action` property, or call it
+ * inside a React Transition. `permalink` is the page URL that a form submits
+ * to before JavaScript loads; it matters only with server-rendered actions.
+ */
+macro function useActionState(action: Expr, initialState: Expr,
+    ?permalink: Expr): Expr {
+  return ReactHooksMacro.useActionState(action, initialState, permalink);
+}
+
+/**
  * Packages dependencies for one semantic memo Hook.
  *
  * This marker is compile-time-only and is legal only directly inside

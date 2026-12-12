@@ -496,6 +496,65 @@ for (const [directory, extension] of [["ts/src-gen", "ts"], ["tsx/src-gen", "tsx
   ok(enumState.includes('const mode: "canvas" | "document" = state'), "projected state reads retain the same domain");
   ok(enumState.includes("let label: string = state"), "mutable string locals stay broad");
 }
+// useId, useSyncExternalStore, useActionState, and Suspense (Signup.hx).
+// React's own declarations are the type oracle: the strict TypeScript matrix
+// above checks every call and the named ActionState positions against them.
+for (const [profile, extension, typed] of [
+  ["ts/src-gen", "ts", true],
+  ["tsx/src-gen", "tsx", true],
+  ["classic", "js", false],
+  ["jsx", "jsx", false]
+] as const) {
+  const signup = source(`out/${profile}/react_hooks/Signup.${extension}`);
+  ok(signup.includes(
+    'import {useSyncExternalStore, useActionState, useId, Suspense} from "react"'
+  ), `${profile} imports the four React items directly`);
+  ok(signup.includes(
+    "useSyncExternalStore(Signup_Fields_.subscribeVisitors, " +
+      "Signup_Fields_.readVisitors, Signup_Fields_.readServerVisitors)"
+  ), `${profile} passes the server snapshot when the author gives one`);
+  ok(signup.includes(
+    "useSyncExternalStore(Signup_Fields_.subscribeVisitors, " +
+      "Signup_Fields_.readVisitors);"
+  ), `${profile} leaves out an omitted server snapshot instead of passing null`);
+  ok(signup.includes("useActionState(Signup_Fields_.acceptSignup, initial);"),
+    `${profile} leaves out an omitted permalink`);
+  ok(signup.includes(
+    'useActionState(Signup_Fields_.acceptSignupLater, ' +
+      '{"accepted": 0, "message": props.greeting}, "/signup")'
+  ), `${profile} passes a given permalink`);
+  ok(signup.includes(typed
+    ? "const emailId: string = useId()"
+    : "const emailId = useId()"), `${profile} calls useId directly`);
+  ok(!signup.includes("new ActionState")
+    && !signup.includes("readVisitors, null")
+    && !signup.includes("initial, null"),
+  `${profile} creates no ActionState wrapper and passes no null argument`);
+  if (typed) {
+    ok(signup.includes(
+      "const signup: UseActionStateResult<SignupResult, FormData> = useActionState("
+    ), `${profile} keeps React's positional result type`);
+    ok(!/\b(?:any|unknown)\b/.test(signup),
+      `${profile} Signup output introduces no broad type`);
+  }
+}
+const signupTsx = source("out/tsx/src-gen/react_hooks/Signup.tsx");
+ok(signupTsx.includes(
+  '<form action={signup[1]}><label htmlFor={emailId}>Email</label>' +
+    '<input id={emailId} name="email" /><button disabled={signup[2]}>Join</button>' +
+    "<p>{signup[0].message}, {visitors} visitors</p></form>"
+), "ActionState dispatch, pending, and state read positions 1, 2, and 0");
+ok(signupTsx.includes(
+  '<Suspense fallback={<p>Loading the signup form</p>} name="signup">' +
+    "<SignupForm greeting={props.greeting} />{props.children}</Suspense>"
+), "Suspense emits as React's own component with its checked props");
+ok(source("out/ts/src-gen/genes/react/UseActionStateResult.ts").includes(
+  "export type UseActionStateResult<State, Payload> = " +
+    "[State, Dispatch<Payload>, boolean]"
+), "the useActionState result type is React's three-element tuple");
+ok(source("out/classic/genes/react/Suspense.d.ts").includes(
+  "export type SuspenseProps = import('react').SuspenseProps"
+), "classic declarations name React's own SuspenseProps");
 run("node", ["tests/react-hooks/runtime.mjs"]);
 ok(!/\b(?:Dynamic|untyped|any|unknown)\b/.test(typed),
   "typed implementation introduces no broad boundary type");
@@ -570,6 +629,12 @@ for (const profile of ["ts/src-gen", "classic"] as const) {
     "react_hooks/TypeOnlyComponent",
     "function OptionalIdentity",
     "function OptionalIdentity"
+  );
+  assertMappedFunction(
+    profile,
+    "react_hooks/Signup",
+    "function SignupForm",
+    "function SignupForm"
   );
 }
 for (const profile of [
@@ -664,6 +729,29 @@ for (const [define, diagnostic] of [
     diagnostic,
     "ComponentSignatureNegative.hx"
   );
+}
+
+for (const [define, diagnostic, label] of [
+  [undefined, "GTS-REACT-HOOK-002", "genes.react.React.useId"],
+  ["react_signup_store_outside", "GTS-REACT-HOOK-001",
+    "genes.react.React.useSyncExternalStore"],
+  ["react_signup_action_conditional", "GTS-REACT-HOOK-002",
+    "genes.react.React.useActionState"],
+  ["react_signup_action_state_type", "String should be react_hooks.SignupResult",
+    "useActionState"],
+  ["react_signup_suspense_unknown", "GTS-HXX-PROP-001", "`timeoutMs`"],
+  ["react_signup_suspense_name", "GTS-HXX-PROP-002", "`name`"]
+] as const) {
+  const result = spawnSync("haxe", [
+    "tests/react-hooks/build-signup-negative.hxml",
+    ...(define === undefined ? [] : ["-D", define])
+  ], {cwd: repositoryRoot, encoding: "utf8"});
+  const output = `${result.stdout}${result.stderr}`;
+  const name = define ?? "default signup negative";
+  strictEqual(result.status, 1, `${name} fixture must fail`);
+  ok(output.includes(diagnostic), `${name} reports ${diagnostic}`);
+  ok(output.includes("SignupNegative.hx"), `${name} reports authored source`);
+  ok(output.includes(label), `${name} names ${label}`);
 }
 
 const lintControl = spawnSync(

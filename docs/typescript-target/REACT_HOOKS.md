@@ -137,6 +137,85 @@ functions are also checked before output.
 `useOptimistic` returns an allocation-free `Optimistic<State, Action>`
 view with `value` and `apply(action)`.
 
+## Ids, external stores, action state, and Suspense
+
+These four React items have no ambiguous JavaScript shape to fix, so Genes
+binds them almost directly. They still join the same Hook placement checks,
+and each one has an exact Haxe type:
+
+```haxe
+import genes.react.Element;
+import genes.react.JSX.*;
+import genes.react.React.useActionState;
+import genes.react.React.useId;
+import genes.react.React.useSyncExternalStore;
+import genes.react.Suspense;
+
+typedef Signup = {
+  final message:String;
+}
+
+function save(previous:Signup, form:js.html.FormData):js.lib.Promise<Signup> {
+  return js.lib.Promise.resolve({message: "Welcome"});
+}
+
+@:genes.reactComponent
+function SignupForm():Element {
+  final emailId = useId();
+  final visitors = useSyncExternalStore(subscribe, readCount, readServerCount);
+  final signup = useActionState(save, {message: "Hello"});
+  return <form action={signup.dispatch}>
+    <label htmlFor={emailId}>Email</label>
+    <input id={emailId} name="email" />
+    <button disabled={signup.pending}>Join</button>
+    <p>{signup.state.message}, {visitors} visitors</p>
+  </form>;
+}
+
+@:genes.reactComponent
+function SignupPage():Element {
+  return <Suspense fallback={<p>Loading</p>}><SignupForm /></Suspense>;
+}
+```
+
+- `useId()` returns a `String` that is the same on the server and in the
+  browser. Use it to connect a label to an input, not as a list `key`.
+- `useSyncExternalStore(subscribe, getSnapshot, ?getServerSnapshot)` reads a
+  value that lives outside React and returns the snapshot's exact type.
+  `getSnapshot` must return the same value until the store changes. Leave out
+  `getServerSnapshot` only when the component never renders on a server: Genes
+  then leaves the argument out of the generated call (it never passes `null`),
+  and React reports `Missing getServerSnapshot` if a server renders it anyway.
+- `useActionState(action, initialState, ?permalink)` returns an
+  `ActionState<State, Payload>` view with three named properties: `state`,
+  `dispatch`, and `pending`. The action takes the previous state and one
+  payload, and returns the next state either at once or as a
+  `js.lib.Promise`. Like `State` and `Optimistic`, the view erases to React's
+  own `[state, dispatch, isPending]` array, so it creates no object. Today
+  each property reads its array position (`signup[1]`); unlike `State`, Genes
+  does not yet rewrite the local into a destructuring declaration. An action
+  with no payload (`dispatch()`) is not supported yet.
+- `Suspense` is React's own component. HXX checks its properties against
+  `SuspenseProps`: optional `children` and `fallback` of type `Node` (React's
+  `ReactNode`), and an optional `name` string. Generated TypeScript names
+  React's own `SuspenseProps` type when it needs one.
+
+The generated TypeScript calls React directly:
+
+```ts
+import {useSyncExternalStore, useActionState, useId, Suspense} from "react";
+
+const emailId: string = useId();
+const signup: UseActionStateResult<Signup, FormData> =
+  useActionState(save, {"message": "Hello"});
+```
+
+A Hook call in a callback, a branch, or an ordinary function fails with
+`GTS-REACT-HOOK-001` or `GTS-REACT-HOOK-002`, as for the other Hooks. An
+unknown or wrongly typed `Suspense` property fails with `GTS-HXX-PROP-001` or
+`GTS-HXX-PROP-002`. An initial state whose type differs from the action's
+state type is an ordinary Haxe type error.
+
 ## Components and custom Hooks
 
 Use module-level functions for ordinary components and Hooks. Named imports
@@ -311,4 +390,7 @@ checks strict TypeScript 5, 6, and 7, declarations, direct React imports, React
 server rendering, official Hook lint, deterministic names, and source maps. It
 also checks safe State projections and whole-State fallbacks. The fixture
 includes an ordinary React component and a Gutenberg-shaped block editor with
-no framework-specific compiler knowledge.
+no framework-specific compiler knowledge. `Signup.hx` is a framework-neutral
+signup page for `useId`, `useSyncExternalStore`, `useActionState`, and
+`Suspense`; `runtime.mjs` renders it with `react-dom/server`, including the
+Suspense fallback, and `SignupNegative.hx` holds the failing cases.

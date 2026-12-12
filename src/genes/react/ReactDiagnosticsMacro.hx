@@ -150,6 +150,9 @@ private function fieldLabel(owner: ClassType, field: ClassField): String {
       case "useMemo": "genes.react.React.useMemo";
       case "useCallback": "genes.react.React.useCallback";
       case "useOptimistic": "genes.react.React.useOptimistic";
+      case "useId": "genes.react.React.useId";
+      case "useSyncExternalStore": "genes.react.React.useSyncExternalStore";
+      case "useActionState": "genes.react.React.useActionState";
       case _: '${fullTypeName(owner)}.${field.name}';
     };
   }
