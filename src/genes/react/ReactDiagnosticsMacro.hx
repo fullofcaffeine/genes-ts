@@ -137,8 +137,10 @@ private function fail<T>(code: String, message: String, position: Position): T {
 
 private function fullTypeName(type: ClassType): String {
   final primaryTypeName = type.pack.concat([type.name]).join(".");
-  return
-    type.module == primaryTypeName ? primaryTypeName : '${type.module}.${type.name}';
+  return type.module == primaryTypeName ? primaryTypeName : ''
+    + type.module
+    + '.'
+    + type.name;
 }
 
 private function fieldLabel(owner: ClassType, field: ClassField): String {
@@ -150,10 +152,10 @@ private function fieldLabel(owner: ClassType, field: ClassField): String {
       case "useMemo": "genes.react.React.useMemo";
       case "useCallback": "genes.react.React.useCallback";
       case "useOptimistic": "genes.react.React.useOptimistic";
-      case _: '${fullTypeName(owner)}.${field.name}';
+      case _: '' + fullTypeName(owner) + '.' + field.name;
     };
   }
-  return '${fullTypeName(owner)}.${field.name}';
+  return '' + fullTypeName(owner) + '.' + field.name;
 }
 
 private function placement(functionKind: ReactFunctionKind): ReactPlacement {
@@ -392,7 +394,9 @@ private function validateOrdinaryUseName(resolved: Null<FieldUse>,
     return;
   }
   fail("GTS-REACT-NAME-006",
-    'Ordinary function ${fieldLabel(resolved.owner.get(), resolved.field)} uses React\'s reserved use-prefixed spelling inside a component or custom Hook. Haxe does not classify it as a Hook, but official React lint must treat that emitted name as one. Rename the ordinary helper without the use prefix, or mark and structure a genuine Hook with @:genes.reactHook.',
+    'Ordinary function ' + fieldLabel(resolved.owner.get(),
+      resolved.field) +
+    ' uses React\'s reserved use-prefixed spelling inside a component or custom Hook. Haxe does not classify it as a Hook, but official React lint must treat that emitted name as one. Rename the ordinary helper without the use prefix, or mark and structure a genuine Hook with @:genes.reactHook.',
     position);
 }
 
@@ -426,7 +430,10 @@ private function validateStaticMutation(target: TypedExpr,
   final resolved = staticFieldTarget(target);
   if (resolved != null) {
     fail("GTS-REACT-PURITY-004",
-      'React render mutates non-local static field ${fieldLabel(resolved.owner.get(), resolved.field)}. Create per-render local data, or update state from an event handler or Effect.',
+      'React render mutates non-local static field ' +
+      fieldLabel(resolved.owner.get(),
+        resolved.field) +
+      '. Create per-render local data, or update state from an event handler or Effect.',
       position);
   }
 }
@@ -614,7 +621,9 @@ private function validateMetadata(type: ClassType, field: ClassField,
     || entries.length > 1) {
     final position = entries.length > 1 ? entries[1].pos : entries[0].pos;
     fail("GTS-REACT-METADATA-005",
-      '${fieldLabel(type, field)} must declare exactly one React component, Hook, or use-binding role.',
+      '' + fieldLabel(type,
+        field) +
+      ' must declare exactly one React component, Hook, or use-binding role.',
       position);
   }
   final entry = entries.length == 1 ? entries[0] : null;
@@ -623,56 +632,85 @@ private function validateMetadata(type: ClassType, field: ClassField,
   }
   if (entry.params.length != 0) {
     fail("GTS-REACT-METADATA-005",
-      '@${entry.name.substr(1)} on ${fieldLabel(type, field)} does not accept arguments.',
+      '@' + entry.name.substr(1) + ' on ' + fieldLabel(type,
+        field) + ' does not accept arguments.',
       entry.pos);
   }
   if (!isStatic) {
     fail("GTS-REACT-METADATA-005",
-      '@${entry.name.substr(1)} requires a static or module-level function; ${fieldLabel(type, field)} is an instance field.',
+      '@'
+      + entry.name.substr(1)
+      + ' requires a static or module-level function; '
+      + fieldLabel(type, field)
+      + ' is an instance field.',
       entry.pos);
   }
   if (components.length == 1 && !field.kind.match(FMethod(_))) {
     fail("GTS-REACT-COMPONENT-SIGNATURE-010",
-      'Ordinary React component ${fieldLabel(type, field)} must be declared as a module-level function or public static method, not as a variable that stores a function value. Function-valued fields do not receive analyzer-visible module-function lowering.',
+      'Ordinary React component ' + fieldLabel(type,
+        field) +
+      ' must be declared as a module-level function or public static method, not as a variable that stores a function value. Function-valued fields do not receive analyzer-visible module-function lowering.',
       entry.pos);
   }
   switch field.type.follow() {
     case TFun(arguments, result):
       if (components.length == 1 && arguments.length > 1) {
         fail("GTS-REACT-COMPONENT-SIGNATURE-007",
-          'Ordinary React component ${fieldLabel(type, field)} accepts zero arguments or one props argument; found ${arguments.length}. Ref callbacks, legacy context, and other callable roles require a separate exact contract.',
+          'Ordinary React component '
+          + fieldLabel(type, field)
+          + ' accepts zero arguments or one props argument; found '
+          + arguments.length
+          +
+          '. Ref callbacks, legacy context, and other callable roles require a separate exact contract.',
           entry.pos);
       }
       if (components.length == 1 && arguments.length == 1
         && genes.util.TypeUtil.isRest(arguments[0].t)) {
         fail("GTS-REACT-COMPONENT-SIGNATURE-009",
-          'Ordinary React component ${fieldLabel(type, field)} accepts one props value, not a rest parameter. Variadic and other callable roles require a separate exact contract.',
+          'Ordinary React component ' + fieldLabel(type,
+            field) +
+          ' accepts one props value, not a rest parameter. Variadic and other callable roles require a separate exact contract.',
           entry.pos);
       }
       if (components.length == 1
         && !genes.JsxTypeChecker.isExactElementContract(result)) {
         fail("GTS-REACT-COMPONENT-SIGNATURE-008",
-          'Ordinary React component ${fieldLabel(type, field)} must return the exact genes.react.Element contract, an element subtype, or its nullable form; found ${result.toString()}. Broad nodes, async components, forwardRef, and other callable roles require a separate exact contract.',
+          'Ordinary React component '
+          + fieldLabel(type, field)
+          +
+          ' must return the exact genes.react.Element contract, an element subtype, or its nullable form; found '
+          + result.toString()
+          +
+          '. Broad nodes, async components, forwardRef, and other callable roles require a separate exact contract.',
           entry.pos);
       }
     case _:
       fail("GTS-REACT-METADATA-005",
-        '@${entry.name.substr(1)} may annotate only a function; found ${field.type.toString()}.',
+        '@'
+        + entry.name.substr(1)
+        + ' may annotate only a function; found '
+        + field.type.toString()
+        + '.',
         entry.pos);
   }
   if (hooks.length == 1 && !~/^use(?:$|[A-Z0-9])/.match(field.name)) {
     fail("GTS-REACT-METADATA-005",
-      'Custom Hook ${fieldLabel(type, field)} must retain React\'s use-prefixed naming convention as well as declaring @:genes.reactHook.',
+      'Custom Hook ' + fieldLabel(type,
+        field) +
+      ' must retain React\'s use-prefixed naming convention as well as declaring @:genes.reactHook.',
       entry.pos);
   }
   if (components.length == 1 && !~/^[A-Z]/.match(field.name)) {
     fail("GTS-REACT-METADATA-005",
-      'React component ${fieldLabel(type, field)} must begin with an uppercase letter so React and its analyzers preserve component identity.',
+      'React component ' + fieldLabel(type,
+        field) +
+      ' must begin with an uppercase letter so React and its analyzers preserve component identity.',
       entry.pos);
   }
   if (reactUses.length == 1 && field.expr() != null) {
     fail("GTS-REACT-METADATA-005",
-      '@:genes.reactUse is reserved for an extern binding to React use; ${fieldLabel(type, field)} has a Haxe body.',
+      '@:genes.reactUse is reserved for an extern binding to React use; ' +
+      fieldLabel(type, field) + ' has a Haxe body.',
       entry.pos);
   }
 }

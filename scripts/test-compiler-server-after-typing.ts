@@ -465,7 +465,7 @@ function assertDiagnostics(where: string, step: Step, result: ProcessResult): vo
   }
 }
 
-const passNames = ["reactAudit", "signatureCache"] as const;
+const passNames = ["publicSurface", "reactAudit", "signatureCache"] as const;
 type PassName = (typeof passNames)[number];
 
 /** Returns the report of one pass, or fails. */
@@ -482,6 +482,98 @@ function passOf(
 /** Returns the report of the React audit pass, or fails. */
 function auditOf(report: AfterTypingReport, where: string): PassReport {
   return passOf(report, "reactAudit", where);
+}
+
+/**
+ * Checks the report of `PublicSurface`, which keeps class, interface, and
+ * typedef surfaces in `KeptBuckets`: one keep decision per class/typedef, a
+ * same-object test for each bucket whose stamp agrees, and zero compare
+ * failures in compare mode.
+ */
+function assertPublicSurfaceBuckets(
+  where: string,
+  mode: Exclude<WarmMode, "plain">,
+  step: Step,
+  report: AfterTypingReport,
+  settledNow: boolean
+): void {
+  const pass = passOf(report, "publicSurface", where);
+  const total = pass.kept + pass.rejected;
+  ok(total >= report.classes && total <= report.declarations,
+    `${where}: PublicSurface decided ${total} declarations, expected between `
+    + `${report.classes} classes and ${report.declarations} declarations`);
+  strictEqual(
+    pass.sameObjectTested,
+    pass.kept + pass.rejectedByReason.otherObject
+      + pass.rejectedByReason.membersChanged,
+    `${where}: a PublicSurface bucket with an equal stamp had no same-object test`
+  );
+  strictEqual(
+    pass.rejectedByReason.otherObject,
+    (step.bucketRejects ?? []).filter(([, reason]) =>
+      reason === "otherObject").length,
+    `${where}: PublicSurface same-object test rejected other buckets than expected: `
+    + JSON.stringify(pass.rejectExamples)
+  );
+  deepStrictEqual(pass.compareFailures, [],
+    `${where}: a kept PublicSurface bucket differs from a new capture`);
+  strictEqual(pass.compareFailureCount, 0,
+    `${where}: PublicSurface compare failures`);
+  strictEqual(pass.fullWork, null, `${where}: ${pass.fullWork ?? ""}`);
+  if (mode === "reuse") {
+    strictEqual(pass.skipped, pass.kept,
+      `${where}: PublicSurface reuse did not skip exactly the kept buckets`);
+    strictEqual(pass.worked, pass.rejected,
+      `${where}: PublicSurface reuse did not capture exactly the rejected declarations`);
+    strictEqual(pass.compareQueries, 0,
+      `${where}: PublicSurface reuse compared answers`);
+  } else {
+    strictEqual(pass.skipped, 0, `${where}: PublicSurface ${mode} skipped a capture`);
+    strictEqual(pass.worked, total,
+      `${where}: PublicSurface ${mode} did not capture every class and typedef`);
+  }
+  strictEqual(pass.written, pass.rejected,
+    `${where}: PublicSurface wrote a bucket for a kept declaration, or `
+    + "none for a rejected one");
+  if (step.restarts === true) {
+    strictEqual(pass.kept, 0,
+      `${where}: a PublicSurface bucket survived other -D values`);
+  }
+  if (step.dropsSession === true) {
+    strictEqual(pass.kept, 0,
+      `${where}: a PublicSurface bucket was kept across another session key`);
+  }
+  if (settledNow) {
+    ok(pass.kept > 0,
+      `${where}: the gate would pass empty: no PublicSurface bucket was kept`);
+    strictEqual(pass.kept, total,
+      `${where}: not every PublicSurface bucket was kept`);
+    ok(pass.sameObjectTested > 0,
+      `${where}: the gate would pass empty: no PublicSurface same-object test ran`);
+    if (mode === "reuse") {
+      ok(pass.skipped > 0,
+        `${where}: the gate would pass empty: no PublicSurface capture was skipped`);
+    }
+    if (mode === "compare") {
+      ok(pass.compareQueries > 0,
+        `${where}: the gate would pass empty: PublicSurface compare mode compared no surface`);
+    }
+  }
+  if (step.typesAgain !== undefined) {
+    ok(pass.kept > 0,
+      `${where}: an edit of some modules kept no PublicSurface bucket`);
+  }
+  for (const [key, reason] of [
+    ...(step.rejects ?? []),
+    ...(step.bucketRejects ?? [])
+  ]) {
+    ok(
+      pass.rejectExamples.some((entry) =>
+        entry.key === key && entry.reason === reason),
+      `${where}: PublicSurface did not reject the bucket of ${key} for `
+      + `${reason}: ${JSON.stringify(pass.rejectExamples)}`
+    );
+  }
 }
 
 /**
@@ -605,7 +697,9 @@ function assertReport(
   }
   if (step.dropsUncommitted === true) {
     ok(passOf(report, "signatureCache", where).uncommitted > 0,
-      `${where}: the records of the failed request were not dropped`);
+      `${where}: the SignatureCache records of the failed request were not dropped`);
+    ok(passOf(report, "publicSurface", where).uncommitted > 0,
+      `${where}: the PublicSurface records of the failed request were not dropped`);
   }
   strictEqual(report.mode, mode, `${where}: ${report.reason ?? "wrong mode"}`);
   strictEqual(report.passesComplete, true, `${where}: the passes did not end`);
@@ -682,6 +776,7 @@ function assertReport(
       + JSON.stringify(audit.rejectExamples)
     );
   }
+  assertPublicSurfaceBuckets(where, mode, step, report, settledNow);
   assertSignatureBuckets(where, mode, step, report, settledNow);
 }
 
@@ -816,13 +911,16 @@ async function runLane(
             }
             // A failing step can name the buckets that its request replaced,
             // to show that the failed request wrote them.
-            const cache = report.passes.find((pass) =>
-              pass.pass === "signatureCache");
-            for (const [key, reason] of step.bucketRejects ?? []) {
-              ok(cache !== undefined && cache.rejectExamples.some((entry) =>
-                entry.key === key && entry.reason === reason),
-              `${where}: the failed request did not reject the bucket of ${key} `
-                + `for ${reason}: ${JSON.stringify(cache?.rejectExamples)}`);
+            for (const bucketPassName of ["publicSurface", "signatureCache"] as const) {
+              const bucketPass = report.passes.find((pass) =>
+                pass.pass === bucketPassName);
+              for (const [key, reason] of step.bucketRejects ?? []) {
+                ok(bucketPass !== undefined && bucketPass.rejectExamples.some((entry) =>
+                  entry.key === key && entry.reason === reason),
+                `${where}: the failed request did not reject the ${bucketPassName} `
+                  + `bucket of ${key} for ${reason}: `
+                  + JSON.stringify(bucketPass?.rejectExamples));
+              }
             }
             settledNow = true;
             continue;
@@ -972,7 +1070,12 @@ const keptTypes: LaneConfig = {
     "kepttypes.Twinner"
   ],
   steps: [
-    { id: "first request" },
+    {
+      id: "first request",
+      coldContains: [
+        ["kepttypes/Untouched.ts", "tag(): string"]
+      ]
+    },
     { id: "no edit", settled: true },
     {
       id: "E1: first use of a @:generic method",

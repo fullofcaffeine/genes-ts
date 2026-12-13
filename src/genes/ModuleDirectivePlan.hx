@@ -69,7 +69,7 @@ class ModuleDirectivePlan {
   }
 
   /** Resets and installs the pre-DCE metadata capture for one compilation. */
-  public static function install(): Void {
+  public static function install(useWaveCache = false): Void {
     ownersByModule = new Map();
     seenOwners = new Map();
     plans = new Map();
@@ -77,28 +77,36 @@ class ModuleDirectivePlan {
     // A phase of the request measure (`RequestMeasure`) when one runs.
     Context.onAfterTyping(types -> {
       final end = genes.incremental.RequestMeasure.open('genes.after-typing.module-directives');
-      capture(types);
+      capture(types, useWaveCache);
       end();
     });
   }
 
-  static function capture(types: Array<ModuleType>): Void {
-    for (type in types) {
-      final base = DependencyPlan.moduleTypeBase(type);
-      captureOwner(base.module, DependencyPlan.moduleTypeKey(type),
-        base.meta.extract(METADATA));
+  static function capture(types: Array<ModuleType>, useWaveCache: Bool): Void {
+    final unwrapped = useWaveCache ? AfterTypingPasses.unwrapWave(types) : genes.incremental.ModuleFingerprint.unwrapModuleTypes(types);
+    for (index => type in types) {
+      var cl: Null<ClassType> = null;
+      final base: BaseType = switch unwrapped[index] {
+        case UDClass(resolved):
+          cl = resolved;
+          resolved;
+        case UDEnum(enm): enm;
+        case UDTypedef(def): def;
+        case UDAbstract(abs): abs;
+        case UDOther: throw 'Unexpected UDOther for ModuleType at index $index';
+      };
+      if (base.meta.has(METADATA))
+        captureOwner(base.module, DependencyPlan.moduleTypeKeyOf(type, base),
+          base.meta.extract(METADATA));
 
       #if (haxe_ver >= 4.2)
-      switch type {
-        case TClassDecl(ref):
-          final cl = ref.get();
-          if (cl.kind.match(KModuleFields(_))) {
-            for (field in cl.statics.get()) {
-              captureOwner(base.module, 'field:${base.module}.${field.name}',
-                field.meta.extract(METADATA));
-            }
-          }
-        default:
+      if (cl != null && cl.kind.match(KModuleFields(_))) {
+        for (field in cl.statics.get()) {
+          if (field.meta.has(METADATA))
+            captureOwner(base.module,
+              'field:' + base.module + '.' + field.name,
+              field.meta.extract(METADATA));
+        }
       }
       #end
     }
@@ -190,9 +198,11 @@ class ModuleDirectivePlan {
           right.key);
       });
       if (owners.length > 1) {
-        CompilerDiagnostic.fail('GENES-MODULE-DIRECTIVE-CONFLICT-001: module $module declares '
-          + '@:genes.moduleDirective on both ${owners[0].key} and '
-          + '${owners[1].key}; select one top-level declaration',
+        CompilerDiagnostic.fail('GENES-MODULE-DIRECTIVE-CONFLICT-001: module $module declares @:genes.moduleDirective on both '
+          + owners[0].key
+            + ' and '
+            + owners[1].key
+              + '; select one top-level declaration',
           owners[1].pos);
       }
 

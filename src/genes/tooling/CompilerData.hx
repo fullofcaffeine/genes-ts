@@ -49,15 +49,15 @@ function writeUtf8(id: String, content: String): Void {
 function writeBytes(id: String, content: Bytes): Void {
   final slot = findSlot(id);
   if (content.length > slot.maxBytes) {
-    fail('compiler data ${id} exceeds its byte limit');
+    fail('compiler data ' + id + ' exceeds its byte limit');
   }
   if (FileSystem.exists(slot.path)) {
-    fail('compiler data ${id} was written more than once');
+    fail('compiler data ' + id + ' was written more than once');
   }
   try {
     File.saveBytes(slot.path, content);
   } catch (_:haxe.Exception) {
-    fail('compiler data ${id} could not be written');
+    fail('compiler data ' + id + ' could not be written');
   }
 }
 
@@ -96,7 +96,7 @@ private function findSlot(id: String): CompilerDataSlot {
       return {id: slotId, maxBytes: maxBytes, path: slotPath};
     }
   }
-  return fail('compiler data id is not declared: ${id}');
+  return fail('compiler data id is not declared: ' + id);
 }
 
 private function decode(value: String): String {

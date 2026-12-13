@@ -238,12 +238,17 @@ final class LexicalBindingUsePlan {
     final names = [for (name in roots.keys()) name];
     names.sort(compareStrings);
     for (name in names)
-      descriptions.push('root:$name:${roots.get(name).join(",")}');
+      descriptions.push('root:$name:' + roots.get(name).join(","));
     for (scope in scopes)
       if (scope.opaque)
-        descriptions.push('opaque:${scope.id}:${scope.entry}-${scope.exit}');
+        descriptions.push('opaque:'
+          + scope.id
+          + ':'
+          + scope.entry
+          + '-'
+          + scope.exit);
     for (binding in fixedBindings)
-      descriptions.push('fixed:${binding.scopeId}:${binding.name}');
+      descriptions.push('fixed:' + binding.scopeId + ':' + binding.name);
     return descriptions;
   }
 
@@ -302,7 +307,7 @@ final class LexicalBindingUsePlan {
           + id,
           group.declaration == null ? Context.currentPos() : group.declaration.pos);
       final request = request(group.declaration, group.uses);
-      descriptions.push('query:$id:opaque:${request.hasOpaqueRegion()}');
+      descriptions.push('query:$id:opaque:' + request.hasOpaqueRegion());
       var capturingFunctions = 0;
       request.forEachCapturingFunction(_ -> capturingFunctions++);
       descriptions.push('query:$id:function-captures:$capturingFunctions');
@@ -310,10 +315,14 @@ final class LexicalBindingUsePlan {
         descriptions.push('query:$id:conflict:$candidate:'
           + request.conflicts(candidate, profile));
       for (probe in group.functionProbes)
-        descriptions.push('query:$id:function:${probe.label}:'
+        descriptions.push('query:$id:function:'
+          + probe.label
+          + ':'
           + request.capturedByFunction(probe.func));
       for (probe in group.expressionProbes)
-        descriptions.push('query:$id:scope:${probe.label}:'
+        descriptions.push('query:$id:scope:'
+          + probe.label
+          + ':'
           + request.capturedByExpression(probe.expression));
     }
     return descriptions;

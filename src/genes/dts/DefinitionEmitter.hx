@@ -157,7 +157,7 @@ class DefinitionEmitter extends ModuleEmitter {
         emitString(name);
         write(', ');
       }
-      write('_hx_index: ${c.index}');
+      write('_hx_index: ' + c.index);
       switch c.type {
         case TFun(args, ret):
           for (arg in args) {
@@ -168,7 +168,7 @@ class DefinitionEmitter extends ModuleEmitter {
           }
         default:
       }
-      write(', __enum__: "${id}"}');
+      write(', __enum__: "' + id + '"}');
       writeNewline();
       write('export const ');
       write(name);

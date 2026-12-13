@@ -405,7 +405,7 @@ class IncrementalRequest {
   public static function refusalCode(refusal: GenerationRefusal): String {
     return switch refusal {
       case NeedsAfterTypingReuse(generation, _):
-        '${generationName(generation)}-needs-after-typing-reuse';
+        '' + generationName(generation) + '-needs-after-typing-reuse';
     }
   }
 
@@ -413,9 +413,11 @@ class IncrementalRequest {
   public static function refusalText(refusal: GenerationRefusal): String {
     return switch refusal {
       case NeedsAfterTypingReuse(generation, afterTyping):
-        'generation "${generationName(generation)}" needs afterTyping '
-        +
-        '"reuse"; this request has afterTyping "${afterTypingName(afterTyping)}", '
+        'generation "'
+        + generationName(generation)
+        + '" needs afterTyping "reuse"; this request has afterTyping "'
+        + afterTypingName(afterTyping)
+        + '", '
         + 'so the generator keeps no output, compares nothing and replays '
         + 'nothing';
     }
@@ -461,7 +463,8 @@ class IncrementalRequest {
     final version = Context.definedValue('haxe');
     if (version == null || PROVED_HAXE_VERSIONS.indexOf(version) == -1)
       return Off(absolute,
-        'Haxe $version is not a proved version (${PROVED_HAXE_VERSIONS.join(', ')})');
+        'Haxe $version is not a proved version (' +
+        PROVED_HAXE_VERSIONS.join(', ') + ')');
     if (Context.defined('display'))
       return Off(absolute,
         'a display request types only a part of the program');
