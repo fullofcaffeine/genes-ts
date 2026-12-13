@@ -79,7 +79,7 @@ class NamePositions {
     final copy = Reflect.copy(field);
     // `Reflect.copy` is typed for a nullable input; `field` is never null.
     if (copy == null)
-      throw 'Genes could not copy the object field ${field.field}';
+      throw 'Genes could not copy the object field ' + field.field;
     copy.expr = expr;
     return copy;
   }
@@ -88,7 +88,7 @@ class NamePositions {
     final copy = Reflect.copy(clause);
     // `Reflect.copy` is typed for a nullable input; `clause` is never null.
     if (copy == null)
-      throw 'Genes could not copy the catch clause ${clause.name}';
+      throw 'Genes could not copy the catch clause ' + clause.name;
     copy.expr = expr;
     return copy;
   }
@@ -97,7 +97,7 @@ class NamePositions {
     final copy = Reflect.copy(arg);
     // `Reflect.copy` is typed for a nullable input; `arg` is never null.
     if (copy == null)
-      throw 'Genes could not copy the macro function argument ${arg.name}';
+      throw 'Genes could not copy the macro function argument ' + arg.name;
     return copy;
   }
 }
