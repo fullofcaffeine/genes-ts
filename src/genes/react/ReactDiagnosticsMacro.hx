@@ -647,7 +647,8 @@ private function checkListMarker(call: TypedExpr, callee: TypedExpr,
   switch JsxPlan.markerKind(callee) {
     case HxxElementMarker
       if (arguments.length == 4 && !hasListKey(arguments[2])):
-      reportUnkeyedListItem('${listItemLabel(arguments[1])} is an item of an '
+      reportUnkeyedListItem(listItemLabel(arguments[1])
+        + ' is an item of an '
         + 'array (an array literal, push, an array comprehension, or a map '
         + 'callback) but has no key.',
         'Add a key that identifies the item, for example key={item.id}.',
@@ -776,11 +777,11 @@ private function listItemLabel(tag: TypedExpr): String {
     case TConst(TString(name)):
       return '<$name>';
     case TField(_, FInstance(_, _, field)) | TField(_, FStatic(_, field)):
-      return '<${field.get().name}>';
+      return '<' + field.get().name + '>';
     case TTypeExpr(TClassDecl(owner)):
-      return '<${owner.get().name}>';
+      return '<' + owner.get().name + '>';
     case TLocal(variable):
-      return '<${variable.name}>';
+      return '<' + variable.name + '>';
     case _:
       return 'A component element';
   }
