@@ -86,6 +86,7 @@ export const acceptanceGateManifest: ReadonlyArray<AcceptanceGateDefinition> = [
   nodeGate("dynamic-import-policy", "scripts/dist/test-dynamic-import-policy.js", "compiler"),
   nodeGate("compiler-server", "scripts/dist/test-compiler-server.js", "compiler", "compiler-server"),
   nodeGate("genes-tsx", "scripts/dist/test-genes-tsx.js", "react"),
+  nodeGate("display-protocol", "scripts/dist/test-display-protocol.js", "react"),
   nodeGate("package-shapes", "scripts/dist/test-package-shapes.js", "output"),
   nodeGate("binding-identity", "scripts/dist/probe-binding-identity.js", "output"),
   nodeGate("ts-narrowing", "scripts/dist/test-ts-narrowing.js", "output"),

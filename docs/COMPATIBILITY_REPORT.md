@@ -54,7 +54,7 @@ Each row is an independent claim boundary. A green gate may cover several rows, 
 ### React, HXX, JSX, and TSX compiler behavior
 
 - Owner: HXX parser, JSX semantic plan, React helpers, and source emitters
-- Gates: `hxx-tsx`, `hxx-carrier-immutability`, `hxx-event-variance`, `react-hooks`, `react-flight`, `source-maps`, `acceptance`, `full-ci`
+- Gates: `hxx-tsx`, `hxx-carrier-immutability`, `hxx-event-variance`, `display-protocol`, `react-hooks`, `react-flight`, `source-maps`, `acceptance`, `full-ci`
 - Compatibility evidence: `reviewed-generated-shape`, `runtime-semantic-differentials`
 - Maintained examples: `todoapp`
 - Last clean proof: The current required main/release gates; run results live in GitHub Actions rather than this deterministic manifest.

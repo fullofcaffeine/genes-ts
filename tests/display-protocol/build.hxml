@@ -1,0 +1,8 @@
+-lib genes-ts
+-cp tests/display-protocol/src
+--main display_protocol.Main
+-js tests/display-protocol/out/ts/index.tsx
+-D genes.ts
+-D genes.ts.jsx_import_source=react
+-D no-deprecation-warnings
+-dce full

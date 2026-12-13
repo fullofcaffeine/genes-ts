@@ -1,6 +1,7 @@
 package genes.react.internal;
 
 #if macro
+import genes.util.NamePositions;
 import genes.util.TypeUtil;
 import haxe.macro.Context;
 import haxe.macro.Expr;
@@ -488,12 +489,18 @@ class JsxContext {
    * reach `JsxTypeChecker` unchanged. Likewise, zero-argument callbacks are a
    * valid JavaScript/TypeScript way to ignore a supplied event; wrapping them
    * in Haxe's exact function type would reject that sound callback early.
+   *
+   * An editor request may have wrapped the lambda in `EDisplay` (see
+   * `HxxDisplay`). This check, `functionArity`, and
+   * `annotateFunctionArguments` look through that wrapper, so the editor's
+   * answer sees the same callback types as a normal build.
    */
   static function isContextualFunction(expression: Expr): Bool {
     return switch expression.expr {
       case EFunction(_, fn): fn.args.length > 0 && fn.ret == null && !Lambda.exists(fn.args,
           argument -> argument.type != null);
-      case EParenthesis(inner) | EMeta(_, inner) | ECheckType(inner, _):
+      case EParenthesis(inner) | EMeta(_, inner) | ECheckType(inner, _) |
+        EDisplay(inner, _):
         isContextualFunction(inner);
       default: false;
     }
@@ -547,13 +554,9 @@ class JsxContext {
           final complex = contextualComplexType(arguments[index].t);
           if (complex == null)
             return null;
-          rewritten.push({
-            name: argument.name,
-            opt: argument.opt,
-            type: complex,
-            value: argument.value,
-            meta: argument.meta
-          });
+          // A copy keeps the argument's name position, so editors still find
+          // the declaration of `event` in `onClick={event -> ...}`.
+          rewritten.push(NamePositions.argWithType(argument, complex));
         }
         {
           expr: EFunction(kind, {
@@ -582,6 +585,12 @@ class JsxContext {
           expr: ECheckType(rewritten, checked),
           pos: expression.pos
         };
+      case EDisplay(inner, kind):
+        final rewritten = annotateFunctionArguments(inner, expected);
+        rewritten == null ? null : {
+          expr: EDisplay(rewritten, kind),
+          pos: expression.pos
+        };
       default: null;
     };
   }
@@ -589,7 +598,8 @@ class JsxContext {
   static function functionArity(expression: Expr): Null<Int> {
     return switch expression.expr {
       case EFunction(_, fn): fn.args.length;
-      case EParenthesis(inner) | EMeta(_, inner) | ECheckType(inner, _):
+      case EParenthesis(inner) | EMeta(_, inner) | ECheckType(inner, _) |
+        EDisplay(inner, _):
         functionArity(inner);
       default: null;
     }

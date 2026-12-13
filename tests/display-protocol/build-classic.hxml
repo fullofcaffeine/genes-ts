@@ -1,0 +1,8 @@
+-lib genes-ts
+-cp tests/display-protocol/src
+--main display_protocol.Main
+-js tests/display-protocol/out/classic/index.js
+-D genes.react.inline_markup
+-D no-deprecation-warnings
+-D js-es=6
+-dce full
