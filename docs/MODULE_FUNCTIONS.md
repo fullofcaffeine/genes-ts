@@ -510,6 +510,13 @@ called `Ready`. A collision reports the requested name, owner field, and prior
 binding kind at the metadata source position. It does not silently rename an
 unrelated import.
 
+A macro may add the metadata at Haxe's empty position (file `?`, offset -1),
+for example so that the added metadata does not answer editor requests inside
+the function. Genes then reports the collision, and every other error about
+the `@:genes.moduleFunction` or `@:expose` request, at the field instead. When
+the field has no position either, Genes reports it at the class. The message
+still names the class and the field.
+
 Aliasable imports yield to a fixed source-module binding, including when the
 requested ESM name differs from the authored Haxe field name:
 

@@ -43,6 +43,8 @@ final base = 1;
 #elseif module_value_dual_marker
 @:genes.moduleFunction("value")
 @:genes.moduleValue("value")
+#elseif module_value_empty_position_public_name
+// EmptyPositionRequest adds the request, at Haxe's empty position.
 #else
 @:genes.moduleValue("value")
 #end

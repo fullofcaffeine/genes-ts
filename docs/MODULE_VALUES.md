@@ -142,6 +142,10 @@ GENES-MODULE-VALUE-CLOSED-001
 The message points to the unsupported Haxe expression. Genes reports other
 shape and name errors at the annotation or declaration.
 
+A macro may add the annotation at Haxe's empty position (file `?`, offset -1),
+for example so that it does not answer editor requests. Genes then reports
+the errors about the annotation at the declaration instead.
+
 Genes checks the complete plan before it publishes output. A failed build
 keeps the previous generated tree unchanged.
 
