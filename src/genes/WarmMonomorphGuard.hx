@@ -82,14 +82,16 @@ class WarmMonomorphGuard {
   static var activeScopeKey: Null<String> = null;
   static var activeArgsKey = '';
   static var requestFiles: Map<String, Bool> = new Map();
+  static var deferredRequestPositions: Array<Position> = [];
   static var discoveredOwners: Map<String, Array<String>> = new Map();
   static var requestChangedFiles: Array<String> = [];
   static var requestArgsChanged = false;
   static var enabledForRequest = false;
-  static var afterTypingRegistered = false;
   static var commitRegistered = false;
   static var genesRootCached: Null<String> = null;
   static var genesRootChecked = false;
+  static var posFileCache: Map<String, Null<String>> = new Map();
+  static var transparentFileCache: Map<String, Bool> = new Map();
 
   /**
    * Resets request-local state at the start of `Generator.use()` and, on a
@@ -101,14 +103,16 @@ class WarmMonomorphGuard {
     activeScopeKey = null;
     activeArgsKey = '';
     requestFiles = new Map();
+    deferredRequestPositions = [];
     discoveredOwners = new Map();
     requestChangedFiles = [];
     requestArgsChanged = false;
     enabledForRequest = false;
-    afterTypingRegistered = false;
     commitRegistered = false;
     genesRootCached = null;
     genesRootChecked = false;
+    posFileCache = new Map();
+    transparentFileCache = new Map();
 
     if (isModuleRequest || Context.defined('display'))
       return;
@@ -147,57 +151,89 @@ class WarmMonomorphGuard {
       CompilationServer.invalidateFiles(toInvalidate);
   }
 
+  /** True when this guard is active for the current full request. */
+  public static function isEnabled(): Bool {
+    return enabledForRequest;
+  }
+
   /**
-   * Registers the after-typing scan and post-generation commit hooks once per
-   * eligible full request. Call inside `Generator.use()` after the
-   * `RequestMeasure` `haxe.filters` boundary is registered so the scan runs
-   * inside `genes.after-typing`.
+   * Registers the post-generation commit hook once per eligible full request;
+   * `Generator.use()` drives `onAfterTypingUnwrapped` from a shared callback.
    */
-  public static function install(): Void {
+  public static function installCommitOnly(): Void {
     if (!enabledForRequest)
       return;
-    if (!afterTypingRegistered) {
-      afterTypingRegistered = true;
-      Context.onAfterTyping(onAfterTyping);
-    }
     if (!commitRegistered) {
       commitRegistered = true;
       Context.onAfterGenerate(commitRequest);
     }
   }
 
-  static function onAfterTyping(types: Array<ModuleType>): Void {
+  /** Runs the after-typing open-monomorph scan on an already-unwrapped wave. */
+  public static function onAfterTypingUnwrapped(unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): Void {
     if (!enabledForRequest)
       return;
+    // Scope `posFileCache` to one `onAfterTyping` wave so a forged missing-file
+    // position in wave 1 cannot hide a file created on disk before wave 2.
+    posFileCache = new Map();
+    final scopeKey = activeScopeKey;
+    final hasActiveScope = scopeKey != null && scopes.exists(scopeKey);
+    var collectRequestFiles = hasActiveScope || hasEntries(discoveredOwners);
     final keptModules = new Map<String, Bool>();
     for (module in GenerationChangeSet.keptModules())
       keptModules.set(module, true);
 
-    for (type in types) {
-      switch type {
-        case TClassDecl(ref):
-          final cls = ref.get();
-          final file = posFile(cls.pos);
-          if (file == null || isTransparentFile(file))
-            continue;
-          requestFiles.set(file, true);
-          if (cls.isExtern || keptModules.exists(cls.module))
-            continue;
-          final openFields = collectOpenMonomorphFields(cls);
-          if (openFields.length > 0)
-            recordDiscoveredOwner(file, cls, openFields);
-        case TEnumDecl(ref):
-          final file = posFile(ref.get().pos);
-          if (file != null && !isTransparentFile(file))
+    for (decl in unwrapped) {
+      switch decl {
+        case UDClass(cls):
+          if (!collectRequestFiles) {
+            deferredRequestPositions.push(cls.pos);
+            if (cls.isExtern || keptModules.exists(cls.module))
+              continue;
+            final file = posFile(cls.pos);
+            if (file == null || isTransparentFile(file))
+              continue;
+            final openFields = collectOpenMonomorphFields(cls);
+            if (openFields.length > 0) {
+              recordDiscoveredOwner(file, cls, openFields);
+              collectRequestFiles = true;
+            }
+          } else {
+            final file = posFile(cls.pos);
+            if (file == null || isTransparentFile(file))
+              continue;
             requestFiles.set(file, true);
-        case TTypeDecl(ref):
-          final file = posFile(ref.get().pos);
-          if (file != null && !isTransparentFile(file))
-            requestFiles.set(file, true);
-        case TAbstract(ref):
-          final file = posFile(ref.get().pos);
-          if (file != null && !isTransparentFile(file))
-            requestFiles.set(file, true);
+            if (cls.isExtern || keptModules.exists(cls.module))
+              continue;
+            final openFields = collectOpenMonomorphFields(cls);
+            if (openFields.length > 0)
+              recordDiscoveredOwner(file, cls, openFields);
+          }
+        case UDEnum(enm):
+          if (collectRequestFiles) {
+            final file = posFile(enm.pos);
+            if (file != null && !isTransparentFile(file))
+              requestFiles.set(file, true);
+          } else {
+            deferredRequestPositions.push(enm.pos);
+          }
+        case UDTypedef(def):
+          if (collectRequestFiles) {
+            final file = posFile(def.pos);
+            if (file != null && !isTransparentFile(file))
+              requestFiles.set(file, true);
+          } else {
+            deferredRequestPositions.push(def.pos);
+          }
+        case UDAbstract(abs):
+          if (collectRequestFiles) {
+            final file = posFile(abs.pos);
+            if (file != null && !isTransparentFile(file))
+              requestFiles.set(file, true);
+          } else {
+            deferredRequestPositions.push(abs.pos);
+          }
+        case UDOther:
       }
     }
   }
@@ -211,8 +247,19 @@ class WarmMonomorphGuard {
 
     var scope = scopes.get(scopeKey);
     final hasNewOwners = hasEntries(discoveredOwners);
-    if (scope == null && !hasNewOwners)
+    if (scope == null && !hasNewOwners) {
+      deferredRequestPositions = [];
       return;
+    }
+    if (deferredRequestPositions.length > 0) {
+      posFileCache = new Map();
+      for (pos in deferredRequestPositions) {
+        final file = posFile(pos);
+        if (file != null && !isTransparentFile(file))
+          requestFiles.set(file, true);
+      }
+      deferredRequestPositions = [];
+    }
 
     if (scope == null) {
       scope = {
@@ -283,7 +330,7 @@ class WarmMonomorphGuard {
         if (visitedImportDirs.exists(cur))
           break;
         visitedImportDirs.set(cur, true);
-        final importHx = PathUtil.normalize(Path.join([cur, 'import.hx']));
+        final importHx = PathUtil.normalize(cur + '/import.hx');
         if (!nextTracked.exists(importHx)) {
           final snap = statFile(importHx);
           nextTracked.set(importHx, snap);
@@ -412,7 +459,7 @@ class WarmMonomorphGuard {
     function checkUntrackedAncestorImportHx(filePath: String): Void {
       var cur = stripTrailingSlash(Path.directory(filePath));
       while (cur.length > 0 && isUnderAnyRoot(cur, projectRoots)) {
-        final importHx = PathUtil.normalize(Path.join([cur, 'import.hx']));
+        final importHx = PathUtil.normalize(cur + '/import.hx');
         final trackedSnap = scope.trackedFiles.get(importHx);
         if ((trackedSnap == null || !trackedSnap.exists)
           && FileSystem.exists(importHx) && !FileSystem.isDirectory(importHx)) {
@@ -493,14 +540,16 @@ class WarmMonomorphGuard {
       wildRest = wildcardPattern.matchedRight();
       final relDir = pkgText.split('.').join('/');
       for (root in projectRoots) {
-        final dir = PathUtil.normalize(Path.join([root, relDir]));
+        final dir = PathUtil.normalize(relDir.length == 0 ? root : root
+          + '/'
+          + relDir);
         if (!FileSystem.exists(dir) || !FileSystem.isDirectory(dir))
           continue;
         final entries = try FileSystem.readDirectory(dir)
         catch (_:haxe.Exception) continue;
         for (entry in entries) {
           if (StringTools.endsWith(entry, '.hx'))
-            enqueue(PathUtil.normalize(Path.join([dir, entry])));
+            enqueue(PathUtil.normalize(dir + '/' + entry));
         }
       }
     }
@@ -550,7 +599,7 @@ class WarmMonomorphGuard {
       final baseName = entry.substr(0, entry.length - 3);
       if (!containsIdentifier(changedText, baseName))
         continue;
-      enqueue(PathUtil.normalize(Path.join([dir, entry])));
+      enqueue(PathUtil.normalize(dir.length == 0 ? entry : dir + '/' + entry));
     }
   }
 
@@ -896,9 +945,12 @@ class WarmMonomorphGuard {
     final file = Context.getPosInfos(pos).file;
     if (file == null || file.length == 0 || file == '?')
       return null;
+    if (posFileCache.exists(file))
+      return posFileCache.get(file);
     final abs = normalizeFile(file);
-    return
-      (FileSystem.exists(abs) && !FileSystem.isDirectory(abs)) ? abs : null;
+    final resolved = (FileSystem.exists(abs) && !FileSystem.isDirectory(abs)) ? abs : null;
+    posFileCache.set(file, resolved);
+    return resolved;
   }
 
   static function normalizeFile(path: String): String {
@@ -906,10 +958,15 @@ class WarmMonomorphGuard {
   }
 
   static function isTransparentFile(file: String): Bool {
-    if (DceStdUses.isStdFile(file))
-      return true;
-    final root = genesRoot();
-    return root != null && StringTools.startsWith(file, root + '/');
+    final cached = transparentFileCache.get(file);
+    if (cached != null)
+      return cached;
+    final transparent = if (DceStdUses.isStdFile(file)) true else {
+      final root = genesRoot();
+      root != null && StringTools.startsWith(file, root + '/');
+    };
+    transparentFileCache.set(file, transparent);
+    return transparent;
   }
 
   static function genesRoot(): Null<String> {

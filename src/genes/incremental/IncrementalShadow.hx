@@ -1,7 +1,6 @@
 package genes.incremental;
 
 #if macro
-import haxe.Json;
 import haxe.io.Path;
 import haxe.macro.Context;
 import haxe.macro.Type;
@@ -1153,11 +1152,14 @@ class IncrementalShadow {
       throw new LeftRecordedPath('no incremental generator for a stored step');
     final now = shadow.stampOf(step.module, step.key);
     if (stamp.length == 0 || now != stamp)
-      throw new LeftRecordedPath('the stored step to ${step.key} names a '
+      throw new LeftRecordedPath('the stored step to '
+        + step.key
+        + ' names a '
         + 'declaration whose stamp changed or is missing');
     final type = TypedModuleInventory.declarationByKey(step.module, step.key);
     if (type == null)
-      throw new LeftRecordedPath('the inventory has no declaration ${step.key}');
+      throw new LeftRecordedPath('the inventory has no declaration '
+        + step.key);
     return type;
   }
 
@@ -1373,7 +1375,7 @@ class IncrementalShadow {
       return;
     final all = allModules.copy();
     all.sort(compareStrings);
-    final lines = ['reachable ${names.join(' ')}'];
+    final lines = ['reachable ' + names.join(' ')];
     for (name in all)
       lines.push('$name: ' + membersOf(name).split('\n').join(' | '));
     if (shadow.storedPass) {
@@ -1551,10 +1553,25 @@ class IncrementalShadow {
    * differ. Example: the class `mr.Leaf.Leaf` is in the list, so its line
    * stays `class mr.Leaf.Leaf 0 s:label` in both requests.
    */
-  public static function listPreview(types: Array<Type>): Void {
+  public static function listPreview(types: Array<Type>,
+      ?unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>): Void {
     final shadow = current;
     if (shadow == null || !shadow.active || !shadow.preview)
       return;
+    if (unwrapped != null) {
+      for (decl in unwrapped) {
+        final base: Null<BaseType> = switch decl {
+          case UDClass(cls): cls;
+          case UDEnum(enm): enm;
+          case UDTypedef(def): def;
+          case UDAbstract(abs): abs;
+          case UDOther: null;
+        };
+        if (base != null)
+          shadow.listedDeclarations.set(listedKey(base), true);
+      }
+      return;
+    }
     for (type in types) {
       final base = declarationOf(type);
       if (base != null)
@@ -1597,7 +1614,8 @@ class IncrementalShadow {
    * step, and applies the clean rules before planning starts.
    */
   public static function inventory(types: Array<Type>,
-      exposed: Map<String, Array<String>>, root: String): Void {
+      exposed: Map<String, Array<String>>, root: String,
+      ?unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>): Void {
     final shadow = current;
     if (shadow == null || !shadow.active)
       return;
@@ -1607,20 +1625,63 @@ class IncrementalShadow {
       return;
     shadow.rootModule = root;
     final fingerprintStart = haxe.Timer.stamp();
-    final grouped = new Map<String, Array<Type>>();
+    final grouped = new Map<String,
+      Array<ModuleFingerprint.UnwrappedDeclaration>>();
+    final groupedExterns = new Map<String, Null<Array<ClassType>>>();
     final order = [];
-    for (type in types) {
-      final base = declarationOf(type);
+    final resolvedDecls = unwrapped != null ? unwrapped : ModuleFingerprint.unwrapTypes(types);
+    final allSnapshot = TypedModuleInventory.allModulesWithFreshUnwrap();
+    final classNamesByRef: Null<Map<String,
+      Null<String>>> = if (allSnapshot == null
+      || allSnapshot.unwrapped != null) {
+      final map = new Map<String, Null<String>>();
+      if (resolvedDecls.length == types.length)
+        ModuleFingerprint.addClassNamesByTypes(map, types, resolvedDecls);
+      if (allSnapshot != null && allSnapshot.unwrapped != null) {
+        for (module => list in allSnapshot.modules) {
+          final uList = allSnapshot.unwrapped.get(module);
+          if (uList != null && uList.length == list.length)
+            ModuleFingerprint.addClassNamesByTypes(map, list, uList);
+        }
+      }
+      map;
+    } else {
+      null;
+    };
+    for (decl in resolvedDecls) {
+      var base: Null<BaseType> = null;
+      var externCls: Null<ClassType> = null;
+      switch decl {
+        case UDClass(cls):
+          base = cls;
+          if (cls.isExtern)
+            externCls = cls;
+        case UDEnum(enm):
+          base = enm;
+        case UDTypedef(def):
+          base = def;
+        case UDAbstract(abs):
+          base = abs;
+        case UDOther:
+      }
       if (base == null)
         continue;
       final module = base.module;
       shadow.listedDeclarations.set(listedKey(base), true);
       final list = grouped.get(module);
       if (list == null) {
-        grouped.set(module, [type]);
+        grouped.set(module, [decl]);
+        groupedExterns.set(module, externCls != null ? [externCls] : null);
         order.push(module);
       } else {
-        list.push(type);
+        list.push(decl);
+        final extList = groupedExterns.get(module);
+        if (extList != null) {
+          if (externCls != null)
+            extList.push(externCls);
+          else
+            groupedExterns.set(module, null);
+        }
       }
     }
     for (module in order) {
@@ -1631,24 +1692,28 @@ class IncrementalShadow {
       // library) never gets an output file. Other modules print what its
       // class and field metadata says, so rule 6 reads it
       // (`ModuleFingerprint.ofExtern`: a shorter text than `of`).
-      final externs = externClasses(list);
-      if (externs != null) {
+      final externs = groupedExterns.get(module);
+      if (externs != null && externs.length > 0) {
         shadow.fingerprints.set(module, ModuleFingerprint.ofExtern(externs));
         continue;
       }
-      shadow.fingerprints.set(module, fingerprintOf(module, list, exposed));
+      shadow.fingerprints.set(module,
+        fingerprintOfDeclarations(module, list, exposed, classNamesByRef));
     }
     // Every other declaration that Haxe typed (genes-f8vc.9.27): a printer
     // can read the metadata of a declaration that dead-code elimination
     // removed (`ModuleFingerprint.unlisted`). A module whose declarations
     // were all removed gets a fingerprint of this part only, so rule 6 sees
     // it too.
-    final all = TypedModuleInventory.allModules();
-    if (all != null) {
+    if (allSnapshot != null) {
       final isListed = (base: BaseType) ->
         shadow.listedDeclarations.exists(listedKey(base));
-      for (module => list in all) {
-        final text = ModuleFingerprint.unlisted(list, isListed);
+      final freshUnwrapped = allSnapshot.unwrapped;
+      for (module => list in allSnapshot.modules) {
+        final uList = freshUnwrapped == null ? null : freshUnwrapped.get(module);
+        final text = uList != null ? ModuleFingerprint.unlistedDeclarations(uList,
+          isListed,
+          classNamesByRef) : ModuleFingerprint.unlisted(list, isListed);
         if (text.length == 0)
           continue;
         final known = shadow.fingerprints.get(module);
@@ -1737,8 +1802,9 @@ class IncrementalShadow {
     }
     if (clean != null && shadow.rerun && shadow.mode == ReuseClean) {
       // The live pass after a pass with stored edges replays nothing.
-      shadow.planFallback = 'the walk with stored edges left the recorded '
-        + 'path (${shadow.walkLeft})';
+      shadow.planFallback = 'the walk with stored edges left the recorded path ('
+        + shadow.walkLeft
+        + ')';
     } else if (clean != null) {
       final plan = new Map<String, Bool>();
       final fallback = planFallbackReason(shadow, names, emitted, clean, now,
@@ -1753,9 +1819,10 @@ class IncrementalShadow {
         && shadow.walksDiffer == null
         && sortedKeys(storedPlan).join(' ') != sortedKeys(shadow.replayable)
           .join(' '))
-        shadow.walksDiffer = 'after the stored walk the checks before '
-          + 'emission accept ${sortedKeys(storedPlan).join(' ')}; after the '
-          + 'live walk ${sortedKeys(shadow.replayable).join(' ')}';
+        shadow.walksDiffer = 'after the stored walk the checks before emission accept '
+          + sortedKeys(storedPlan).join(' ')
+          + '; after the live walk '
+          + sortedKeys(shadow.replayable).join(' ');
     }
     shadow.planCheckSeconds = haxe.Timer.stamp() - started;
     return shadow.mode == ReuseClean ? shadow.replayable.copy() : none;
@@ -1795,7 +1862,9 @@ class IncrementalShadow {
     }
     final global = changedAnswer('', GenerationCache.globalAnswers(), now);
     if (global != null)
-      return 'the answer "${GenerationCache.answerText(global)}" asked '
+      return 'the answer "'
+        + GenerationCache.answerText(global)
+        + '" asked '
         + 'outside any module differs now';
     for (name in names) {
       if (!clean.exists(name) || !emitted.exists(name))
@@ -1807,7 +1876,9 @@ class IncrementalShadow {
         return 'the root flags of $name differ from the record';
       final changed = changedAnswer(name, stored.answers, now);
       if (changed != null)
-        return 'the answer "${GenerationCache.answerText(changed)}" that '
+        return 'the answer "'
+          + GenerationCache.answerText(changed)
+          + '" that '
           + '$name recorded differs now';
       plan.set(name, true);
     }
@@ -1911,8 +1982,9 @@ class IncrementalShadow {
     if (changed != null) {
       GenerationCache.drop();
       CompilerDiagnostic.fail('[GENES-INCREMENTAL-REPLAY-001] The stored '
-        + 'output of $module cannot be replayed: the answer '
-        + '"${GenerationCache.answerText(changed)}" '
+        + 'output of $module cannot be replayed: the answer "'
+        + GenerationCache.answerText(changed)
+        + '" '
         + 'differs at its place in the emission order. Nothing was '
         + 'published, and the generation cache was dropped; the next request '
         + 'generates in full. Please report this Genes defect.',
@@ -1920,9 +1992,13 @@ class IncrementalShadow {
     }
     enter(module, Replay);
     shadow.owner = module;
+    final dirPrefix = outputDirectory.length == 0 ? '' : (StringTools.endsWith(outputDirectory,
+      '/')
+      || StringTools.endsWith(outputDirectory,
+        '\\')) ? outputDirectory : outputDirectory
+      + '/';
     for (file in stored.files) {
-      transaction.writeContent(Path.join([outputDirectory, file.path]),
-        file.text);
+      transaction.writeContent(dirPrefix + file.path, file.text);
       shadow.replayedFiles++;
     }
     for (warning in stored.warnings) {
@@ -2087,10 +2163,11 @@ class IncrementalShadow {
     if (found.length > 0) {
       final first = found[0];
       Context.warning('[GENES-INCREMENTAL-AUDIT-001] The rolling replay audit '
-        + 'printed $module again, and the new print differs from the stored '
-        + 'output that this request replayed (${first.kind}'
-        + (first.path.length > 0 ? ' in ${first.path}' : '')
-        + (first.line > 0 ? ' at line ${first.line}' : '')
+        +
+        'printed $module again, and the new print differs from the stored output that this request replayed ('
+        + first.kind
+        + (first.path.length > 0 ? ' in ' + first.path : '')
+        + (first.line > 0 ? ' at line ' + first.line : '')
         + '). This request published the stored output. Genes dropped the '
         + 'generation cache, so the next request generates in full. Please '
         + 'report this Genes defect with the generation report.',
@@ -2294,7 +2371,7 @@ class IncrementalShadow {
   static function stepText(steps: Array<genes.WalkStep>): String {
     return [
       for (step in steps)
-        '${step.key} ${step.module} ${step.name}'
+        '' + step.key + ' ' + step.module + ' ' + step.name
     ].join('\n');
   }
 
@@ -2382,7 +2459,9 @@ class IncrementalShadow {
       GenerationCache.drop();
     if (active && success && lookups.length > 0) {
       result = 'full';
-      reason = 'the generator looked up ${lookups.length} module(s) by name; '
+      reason = 'the generator looked up '
+        + lookups.length
+        + ' module(s) by name; '
         + 'this request does not write the generation cache';
       // A replay of this request was checked module by module, but a lookup
       // by name means that a witness is missing: the old cache stays, and
@@ -2548,7 +2627,7 @@ class IncrementalShadow {
         .length : 0,
       dirtyReasons: [
         for (why in sortedKeys(dirtyReasons))
-          '$why: ${dirtyReasons.get(why)}'
+          '$why: ' + dirtyReasons.get(why)
       ],
       mismatches: mismatches,
       fallbackLookups: lookups.length,
@@ -2593,10 +2672,11 @@ class IncrementalShadow {
       measure: RequestMeasure.report()
     };
     try {
-      File.saveContent(reportFile, Json.stringify(report, null, '  ') + '\n');
+      File.saveContent(reportFile, JsonWriter.encodeShadowReport(report));
     } catch (error:haxe.Exception) {
-      Context.warning('[GENES-INCREMENTAL-REPORT-002] Genes cannot write the '
-        + 'generation report $reportFile (${error.message}). The build '
+      Context.warning('[GENES-INCREMENTAL-REPORT-002] Genes cannot write the generation report $reportFile ('
+        + error.message
+        + '). The build '
         + 'continues without it.',
         Context.currentPos());
     }
@@ -2798,7 +2878,8 @@ class IncrementalShadow {
       return '';
     return [
       for (warning in list)
-        '${warning.file}:${warning.min}-${warning.max} ${warning.message}'
+        '' + warning.file + ':' + warning.min + '-' + warning.max + ' ' +
+        warning.message
     ].join('\n');
   }
 
@@ -2808,7 +2889,7 @@ class IncrementalShadow {
       return '';
     return [
       for (entry in list)
-        '${entry.name} ${entry.file}:${entry.min}-${entry.max}'
+        '' + entry.name + ' ' + entry.file + ':' + entry.min + '-' + entry.max
     ].join('\n');
   }
 
@@ -2819,8 +2900,12 @@ class IncrementalShadow {
    */
   public static function rootFlags(root: Bool, exposed: Bool, exports: Int,
       implementation: Bool): String {
-    return 'root=${root ? 1 : 0} exposed=${exposed ? 1 : 0} exports=$exports '
-      + 'implementation=${implementation ? 1 : 0}';
+    return 'root='
+      + (root ? 1 : 0)
+      + ' exposed='
+      + (exposed ? 1 : 0)
+      + ' exports=$exports implementation='
+      + (implementation ? 1 : 0);
   }
 
   /**
@@ -2932,7 +3017,8 @@ class IncrementalShadow {
    * as the walk of a full request does.
    */
   public static function previewEntry(module: String, types: Array<Type>,
-      members: String, rootFlags: String): Null<CachedModule> {
+      members: String, rootFlags: String,
+      ?unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>): Null<CachedModule> {
     final shadow = current;
     if (shadow == null || !shadow.active || !shadow.preview)
       return null;
@@ -2941,19 +3027,52 @@ class IncrementalShadow {
       return null;
     shadow.memberLists.set(module, members);
     shadow.rootFlagTexts.set(module, rootFlags);
-    final own: Array<Type> = [];
-    for (type in types) {
-      final base = declarationOf(type);
-      if (base != null && base.module == module)
-        own.push(type);
+    final ownDecls: Array<ModuleFingerprint.UnwrappedDeclaration> = [];
+    var ownExterns: Null<Array<ClassType>> = [];
+    // Safe to reuse `unwrapped` captured at plan start: `ModuleRequest.removeRoots()`
+    // ran before `unwrapTypes(api.types)` and no emission pass mutates the
+    // declaration fields or metadata that `ofExtern`/`ofDeclarations` read.
+    final resolvedDecls = unwrapped != null ? unwrapped : ModuleFingerprint.unwrapTypes(types);
+    for (decl in resolvedDecls) {
+      var base: Null<BaseType> = null;
+      var externCls: Null<ClassType> = null;
+      switch decl {
+        case UDClass(cls):
+          base = cls;
+          if (cls.isExtern)
+            externCls = cls;
+        case UDEnum(enm):
+          base = enm;
+        case UDTypedef(def):
+          base = def;
+        case UDAbstract(abs):
+          base = abs;
+        case UDOther:
+      }
+      if (base != null && base.module == module) {
+        ownDecls.push(decl);
+        if (ownExterns != null) {
+          if (externCls != null)
+            ownExterns.push(externCls);
+          else
+            ownExterns = null;
+        }
+      }
     }
-    final externs = externClasses(own);
-    var fingerprint = externs != null ? ModuleFingerprint.ofExtern(externs) : fingerprintOf(module,
-      own, new Map());
-    final all = TypedModuleInventory.allModules();
-    final typed = all == null ? null : all.get(module);
-    if (typed != null)
-      fingerprint += ModuleFingerprint.unlisted(typed, listed);
+    var fingerprint = ownExterns != null ? ModuleFingerprint.ofExtern(ownExterns) : fingerprintOfDeclarations(module,
+      ownDecls, new Map());
+    final allSnapshot = TypedModuleInventory.allModulesWithFreshUnwrap();
+    if (allSnapshot != null) {
+      final freshUnwrapped = allSnapshot.unwrapped;
+      final uList = freshUnwrapped == null ? null : freshUnwrapped.get(module);
+      if (uList != null) {
+        fingerprint += ModuleFingerprint.unlistedDeclarations(uList, listed);
+      } else {
+        final typed = allSnapshot.modules.get(module);
+        if (typed != null)
+          fingerprint += ModuleFingerprint.unlisted(typed, listed);
+      }
+    }
     return shadow.entryOf(module, list, fingerprint);
   }
 
@@ -3005,6 +3124,21 @@ class IncrementalShadow {
     return ModuleFingerprint.of(types, directives, sortedNames);
   }
 
+  static function fingerprintOfDeclarations(module: String,
+      declarations: Array<ModuleFingerprint.UnwrappedDeclaration>,
+      exposed: Map<String, Array<String>>,
+      ?classNamesByRef: Map<String, Null<String>>): String {
+    final directives = [
+      for (directive in ModuleDirectivePlan.forModule(module).directives)
+        directive.value
+    ];
+    final names = exposed.get(module);
+    final sortedNames = names == null ? [] : names.copy();
+    sortedNames.sort(compareStrings);
+    return ModuleFingerprint.ofDeclarations(declarations, directives,
+      sortedNames, classNamesByRef);
+  }
+
   /**
    * Returns the classes of `types` when every declaration is an extern
    * class, or `null` otherwise. Each class is read once, and
@@ -3046,8 +3180,12 @@ class IncrementalShadow {
    */
   static function listedKey(declaration: BaseType): String {
     final place = Context.getPosInfos(declaration.pos);
-    return
-      '${TypeUtil.baseTypeFullName(declaration)}@${place.min}-${place.max}';
+    return ''
+      + TypeUtil.baseTypeFullName(declaration)
+      + '@'
+      + place.min
+      + '-'
+      + place.max;
   }
 
   /** Returns the declaration of a named type, or `null` for any other type. */

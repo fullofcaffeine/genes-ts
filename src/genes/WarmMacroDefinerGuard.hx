@@ -77,12 +77,15 @@ class WarmMacroDefinerGuard {
 
   static var activeScopeKey: Null<String> = null;
   static var enabledForRequest = false;
-  static var afterTypingRegistered = false;
   static var commitRegistered = false;
   static var afterTypingWave = 0;
   static var discoveredDefiners: Array<String> = [];
   static var genesRootCached: Null<String> = null;
+  static var genesRootLowerCached: Null<String> = null;
   static var genesRootChecked = false;
+  static var stdRootsLowerCached: Null<Array<String>> = null;
+  static var posFileCache: Map<String, Null<String>> = new Map();
+  static var transparentFileCache: Map<String, Bool> = new Map();
 
   /**
    * Resets request-local state at the start of `Generator.use()` and, on a
@@ -92,12 +95,15 @@ class WarmMacroDefinerGuard {
   public static function beginInit(isModuleRequest: Bool): Void {
     activeScopeKey = null;
     enabledForRequest = false;
-    afterTypingRegistered = false;
     commitRegistered = false;
     afterTypingWave = 0;
     discoveredDefiners = [];
     genesRootCached = null;
+    genesRootLowerCached = null;
     genesRootChecked = false;
+    stdRootsLowerCached = null;
+    posFileCache = new Map();
+    transparentFileCache = new Map();
 
     if (isModuleRequest || Context.defined('display'))
       return;
@@ -125,24 +131,27 @@ class WarmMacroDefinerGuard {
     }
   }
 
+  /** True when this guard is active for the current full request. */
+  public static function isEnabled(): Bool {
+    return enabledForRequest;
+  }
+
   /**
-   * Registers the after-typing scan and post-generation commit hooks once per
-   * eligible full request.
+   * Registers the post-generation commit hook once per eligible full request;
+   * `Generator.use()` drives `onAfterTypingUnwrapped` from a shared callback.
    */
-  public static function install(): Void {
+  public static function installCommitOnly(): Void {
     if (!enabledForRequest)
       return;
-    if (!afterTypingRegistered) {
-      afterTypingRegistered = true;
-      Context.onAfterTyping(onAfterTyping);
-    }
     if (!commitRegistered) {
       commitRegistered = true;
       Context.onAfterGenerate(commitRequest);
     }
   }
 
-  static function onAfterTyping(types: Array<ModuleType>): Void {
+  /** Runs the after-typing synthetic-module scan on an already-unwrapped wave. */
+  public static function onAfterTypingUnwrapped(types: Array<ModuleType>,
+      unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): Void {
     if (!enabledForRequest)
       return;
     afterTypingWave++;
@@ -151,19 +160,35 @@ class WarmMacroDefinerGuard {
     if (afterTypingWave > 1)
       return;
 
-    final projectRoots = projectClassPathRoots();
+    var projectRoots: Null<Array<String>> = null;
+    function ensureProjectRoots(): Array<String> {
+      final existing = projectRoots;
+      if (existing != null)
+        return existing;
+      final computed = projectClassPathRoots();
+      projectRoots = computed;
+      return computed;
+    }
     final requestFiles = new Map<String, Bool>();
     final moduleToFile = new Map<String, String>();
     final presentModules = new Map<String, Bool>();
     final syntheticMap = new Map<String, SyntheticModuleInfo>();
     final importHolders: Array<{module: String, definer: String}> = [];
 
-    for (mt in types) {
-      final base = moduleBaseType(mt);
-      if (base == null)
-        continue;
+    for (decl in unwrapped) {
+      var cls: Null<ClassType> = null;
+      final base: BaseType = switch decl {
+        case UDClass(resolved):
+          cls = resolved;
+          resolved;
+        case UDEnum(enm): enm;
+        case UDTypedef(def): def;
+        case UDAbstract(abs): abs;
+        case UDOther: continue;
+      };
       presentModules.set(base.module, true);
-      final file = posFile(base.pos);
+      final rawPos = rawPosFile(base.pos);
+      final file = resolvePosFile(rawPos);
       final transparent = file != null && isTransparentFile(file);
       if (file != null && !transparent) {
         requestFiles.set(file, true);
@@ -177,33 +202,29 @@ class WarmMacroDefinerGuard {
           || isTransparentModule(base.module)))
         continue;
 
-      switch mt {
-        case TClassDecl(ref):
-          final cls = ref.get();
-          if (cls.meta.has(':genericInstance')
-            || cls.kind.match(KGenericInstance(_, _)))
+      if (cls != null) {
+        if (cls.meta.has(':genericInstance')
+          || cls.kind.match(KGenericInstance(_, _)))
+          continue;
+        if (cls.pack.join('.') == Imports.HOLDER_PACKAGE
+          && cls.meta.has(Imports.HOLDER_DEFINER_META)) {
+          final definer = extractStringMeta(cls.meta,
+            Imports.HOLDER_DEFINER_META);
+          if (definer != null) {
+            importHolders.push({module: cls.module, definer: definer});
             continue;
-          if (cls.pack.join('.') == Imports.HOLDER_PACKAGE
-            && cls.meta.has(Imports.HOLDER_DEFINER_META)) {
-            final definer = extractStringMeta(cls.meta,
-              Imports.HOLDER_DEFINER_META);
-            if (definer != null) {
-              importHolders.push({module: cls.module, definer: definer});
-              continue;
-            }
           }
-        default:
+        }
       }
 
       if (isTransparentModule(base.module))
         continue;
 
-      final rawPos = rawPosFile(base.pos);
       if (isInitMacroRawPos(rawPos))
         continue;
 
       if ((file == null || !fileMatchesModule(file, base.module))
-        && !moduleHasSourceFile(base.module, projectRoots)) {
+        && !moduleHasSourceFile(base.module, ensureProjectRoots())) {
         if (!syntheticMap.exists(base.module)) {
           syntheticMap.set(base.module, {
             module: base.module,
@@ -240,7 +261,7 @@ class WarmMacroDefinerGuard {
     final referencesBySynthetic = collectSyntheticReferences(types,
       syntheticSet);
     final macroCallerFiles = detectMacroCallerFiles(types, requestFiles,
-      moduleToFile, projectRoots);
+      moduleToFile, ensureProjectRoots());
 
     final macroCallerModules = new Map<String, Bool>();
     for (mod => file in moduleToFile) {
@@ -563,7 +584,7 @@ class WarmMacroDefinerGuard {
         if (visitedDirs.exists(cur))
           break;
         visitedDirs.set(cur, true);
-        final importFile = PathUtil.normalize(Path.join([cur, 'import.hx']));
+        final importFile = PathUtil.normalize(cur + '/import.hx');
         if (FileSystem.exists(importFile)
           && !FileSystem.isDirectory(importFile)) {
           final text = readSanitizedSource(importFile);
@@ -693,7 +714,9 @@ class WarmMacroDefinerGuard {
       projectRoots: Array<String>, out: Map<String, Bool>): Void {
     final relDir = pkg.split('.').join('/');
     for (root in projectRoots) {
-      final dir = PathUtil.normalize(Path.join([root, relDir]));
+      final dir = PathUtil.normalize(relDir.length == 0 ? root : root
+        + '/'
+        + relDir);
       collectDirModules(dir, pkg, out);
     }
   }
@@ -849,7 +872,7 @@ class WarmMacroDefinerGuard {
       projectRoots: Array<String>): Bool {
     final rel = module.split('.').join('/') + '.hx';
     for (root in projectRoots) {
-      final candidate = PathUtil.normalize(Path.join([root, rel]));
+      final candidate = PathUtil.normalize(root + '/' + rel);
       if (FileSystem.exists(candidate) && !FileSystem.isDirectory(candidate))
         return true;
     }
@@ -931,32 +954,43 @@ class WarmMacroDefinerGuard {
     return raw != null && StringTools.startsWith(raw, '--macro');
   }
 
-  static function posFile(pos: Position): Null<String> {
-    final raw = Context.getPosInfos(pos).file;
+  static function resolvePosFile(raw: Null<String>): Null<String> {
     if (raw == null || raw.length == 0 || raw == '?')
       return null;
+    if (posFileCache.exists(raw))
+      return posFileCache.get(raw);
     final resolved = try {
       FileSystem.exists(raw) ? raw : Context.resolvePath(raw);
     } catch (_:haxe.Exception) {
       raw;
     };
-    if (!FileSystem.exists(resolved) || FileSystem.isDirectory(resolved))
-      return null;
-    return PathUtil.normalize(FileSystem.fullPath(resolved));
+    final result = if (!FileSystem.exists(resolved)
+      || FileSystem.isDirectory(resolved)) null else
+      PathUtil.normalize(FileSystem.fullPath(resolved));
+    posFileCache.set(raw, result);
+    return result;
   }
 
   static function isTransparentFile(file: String): Bool {
+    final cached = transparentFileCache.get(file);
+    if (cached != null)
+      return cached;
     final norm = file.replace('\\', '/').toLowerCase();
-    final genesRoot = findGenesRoot();
-    if (genesRoot != null
-      && StringTools.startsWith(norm, genesRoot.toLowerCase()))
-      return true;
-    final stdRoots = stdClassPathRoots();
-    for (root in stdRoots) {
-      if (StringTools.startsWith(norm, root.toLowerCase()))
-        return true;
+    var transparent = false;
+    findGenesRoot();
+    final genesLower = genesRootLowerCached;
+    if (genesLower != null && StringTools.startsWith(norm, genesLower)) {
+      transparent = true;
+    } else {
+      for (root in stdClassPathRootsLower()) {
+        if (StringTools.startsWith(norm, root)) {
+          transparent = true;
+          break;
+        }
+      }
     }
-    return false;
+    transparentFileCache.set(file, transparent);
+    return transparent;
   }
 
   static function findGenesRoot(): Null<String> {
@@ -972,11 +1006,16 @@ class WarmMacroDefinerGuard {
     final idx = full.lastIndexOf(marker);
     if (idx < 0)
       return null;
-    genesRootCached = ensureTrailingSlash(full.substr(0, idx) + '/genes');
-    return genesRootCached;
+    final root = ensureTrailingSlash(full.substr(0, idx) + '/genes');
+    genesRootCached = root;
+    genesRootLowerCached = root.toLowerCase();
+    return root;
   }
 
-  static function stdClassPathRoots(): Array<String> {
+  static function stdClassPathRootsLower(): Array<String> {
+    final cached = stdRootsLowerCached;
+    if (cached != null)
+      return cached;
     final roots: Array<String> = [];
     for (cp in Context.getClassPath()) {
       if (cp == null || cp.length == 0)
@@ -987,16 +1026,18 @@ class WarmMacroDefinerGuard {
         final abs = try PathUtil.normalize(FileSystem.fullPath(cp))
         catch (_:haxe.Exception) null;
         if (abs != null)
-          roots.push(ensureTrailingSlash(abs));
+          roots.push(ensureTrailingSlash(abs).toLowerCase());
       }
     }
+    stdRootsLowerCached = roots;
     return roots;
   }
 
   static function projectClassPathRoots(): Array<String> {
     final roots: Array<String> = [];
-    final genesRoot = findGenesRoot();
-    final stdRoots = stdClassPathRoots();
+    findGenesRoot();
+    final genesLower = genesRootLowerCached;
+    final stdRoots = stdClassPathRootsLower();
     for (cp in Context.getClassPath()) {
       if (cp == null)
         continue;
@@ -1008,12 +1049,11 @@ class WarmMacroDefinerGuard {
         continue;
       final withSlash = ensureTrailingSlash(abs);
       final lower = withSlash.toLowerCase();
-      if (genesRoot != null
-        && StringTools.startsWith(lower, genesRoot.toLowerCase()))
+      if (genesLower != null && StringTools.startsWith(lower, genesLower))
         continue;
       var isStd = false;
       for (std in stdRoots) {
-        if (StringTools.startsWith(lower, std.toLowerCase())) {
+        if (StringTools.startsWith(lower, std)) {
           isStd = true;
           break;
         }
@@ -1056,7 +1096,7 @@ class WarmMacroDefinerGuard {
             target;
         }
     ];
-    return haxe.crypto.Sha256.encode(cwd
+    return haxe.crypto.Sha1.encode(cwd
       + '\n'
       + cps.join('\n')
       + '\n--\n'

@@ -1008,12 +1008,12 @@ private class TsBoundaryPlanBuilder {
   static function stableEnumReceiverKey(expression: TypedExpr): Null<String> {
     return switch erasedCastSource(expression).expr {
       case TLocal(variable):
-        'local:${variable.id}';
+        'local:' + variable.id;
       case TConst(TThis):
         "this";
       case TField(receiver, field):
         final parent = stableEnumReceiverKey(receiver);
-        parent == null ? null : '$parent.${stableFieldKey(field)}';
+        parent == null ? null : '$parent.' + stableFieldKey(field);
       default:
         null;
     }
@@ -1023,23 +1023,24 @@ private class TsBoundaryPlanBuilder {
     return switch field {
       case FInstance(owner, _, reference):
         final type = owner.get();
-        'instance:${type.module}.${type.name}:${reference.get().name}';
+        'instance:' + type.module + '.' + type.name + ':' + reference.get()
+          .name;
       case FStatic(owner, reference):
         final type = owner.get();
-        'static:${type.module}.${type.name}:${reference.get().name}';
+        'static:' + type.module + '.' + type.name + ':' + reference.get().name;
       case FAnon(reference):
-        'anonymous:${reference.get().name}';
+        'anonymous:' + reference.get().name;
       case FDynamic(name):
         'dynamic:$name';
       case FClosure(owner, reference):
         final ownerName = if (owner == null) "anonymous"; else {
           final value = owner.c.get();
-          '${value.module}.${value.name}';
+          '' + value.module + '.' + value.name;
         };
-        'closure:$ownerName:${reference.get().name}';
+        'closure:$ownerName:' + reference.get().name;
       case FEnum(owner, enumField):
         final type = owner.get();
-        'enum:${type.module}.${type.name}:${enumField.name}';
+        'enum:' + type.module + '.' + type.name + ':' + enumField.name;
     }
   }
 
@@ -2146,7 +2147,16 @@ private class TsBoundaryPlanBuilder {
         if (reference.get().kind.match(KTypeParameter(_))):
         final parameter = reference.get();
         final position = Context.getPosInfos(parameter.pos);
-        '${parameter.module}:${parameter.name}:${position.file}:${position.min}:${position.max}';
+        ''
+        + parameter.module
+        + ':'
+        + parameter.name
+        + ':'
+        + position.file
+        + ':'
+        + position.min
+        + ':'
+        + position.max;
       default:
         null;
     }

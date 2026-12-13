@@ -168,8 +168,8 @@ class SignatureComparison {
       return;
     final owner = keptLocalOwners.get(id) ?? newLocalOwners.get(id);
     final text = difference(query,
-      '$id of ${owner == null ? 'an unknown declaration' : owner}', keptText,
-      newText);
+      '$id of ' + (owner == null ? 'an unknown declaration' : owner),
+      keptText, newText);
     if (keptAnswer == null
       && newAnswer != null
       && owner != null

@@ -2,10 +2,24 @@ package genes.incremental;
 
 #if macro
 import haxe.macro.Context;
+import haxe.macro.Expr;
 import haxe.macro.Expr.MetadataEntry;
-import haxe.macro.ExprTools;
+import haxe.macro.Printer;
 import haxe.macro.Type;
 import genes.util.TypeUtil;
+
+/**
+ * One already-unwrapped declaration from the generator's list, so callers that
+ * already read each `Ref` once (`IncrementalShadow.inventory`) do not copy the
+ * compiler record again inside `ModuleFingerprint.ofDeclarations`.
+ */
+enum UnwrappedDeclaration {
+  UDClass(cls: ClassType);
+  UDEnum(enm: EnumType);
+  UDTypedef(def: DefType);
+  UDAbstract(abs: AbstractType);
+  UDOther;
+}
 
 /**
  * The fields of one class, read once (`ModuleFingerprint.classParts`), so
@@ -152,13 +166,18 @@ class ModuleFingerprint {
    * reason names.
    */
   public static final EXCLUDED_META: Map<String,
-    String> = [':genes.generate' => 'the request number of `Generator.use()` '
+    String> = [':genes.generate' =>
+    'the request stamp `(N, nonce, key)` of `Generator.use()` '
     + '(`onGenerate`); read only by `Generator.needsGen`, which the classic '
     + 'profile uses and the TypeScript profile does not, and by '
-    + '`WarmFeatureGuard.moduleStampKey` as a cache-validity key for '
-    + '`__define_feature__` scans (never alters emitted output)',
-    GenerationChangeSet.EPOCH_META => 'the declaration stamp of ' +
-      '`GenerationChangeSet`; the epochs compare it already',
+    + '`WarmFeatureGuard` (`moduleStampKey`, `hasValidGenerationStamp`) as a '
+    +
+    'cache-validity key for `__define_feature__` scans (never alters emitted output)',
+    GenerationChangeSet.EPOCH_META => 'the declaration stamp of '
+      + '`GenerationChangeSet`; the epochs compare it already, and '
+      + '`WarmFeatureGuard.typeParamMaskCache` and `moduleStampKey` read the '
+      +
+      '`sameObject`-proven stamp through `GenerationChangeSet.provenDeclarationStamp`',
     GenerationChangeSet.SAME_OBJECT_META =>
       'a token that the same-object test ' +
       'adds and removes within one call',
@@ -200,6 +219,9 @@ class ModuleFingerprint {
   /** True while `addDeclaration` reads a declaration (see `BEFORE_DCE_EXCLUDED_META`). */
   static var readingBeforeDce = false;
 
+  /** Shared fallback printer for complex metadata argument expressions. */
+  static final sharedPrinter = new Printer();
+
   /**
    * Returns the fingerprint text of one module's declarations: the text of
    * each declaration that can be a member, in list order, then the text of
@@ -214,37 +236,61 @@ class ModuleFingerprint {
    */
   public static function of(types: Array<Type>, directives: Array<String>,
       exposed: Array<String>): String {
+    return ofDeclarations(unwrapTypes(types), directives, exposed);
+  }
+
+  /**
+   * Same fingerprint text as `of`, using already-unwrapped declarations so
+   * callers that already called `ref.get()` once do not copy compiler records
+   * a second time.
+   */
+  public static function ofDeclarations(declarations: Array<UnwrappedDeclaration>,
+    directives: Array<String>,
+      exposed: Array<String>,
+      ?classNamesByRef: Map<String, Null<String>>): String {
     final buffer = new StringBuf();
     final neverPrinted = [];
-    for (type in types) {
-      final text = new StringBuf();
-      var printable = true;
-      switch type {
-        case TInst(ref, _):
-          final cls = ref.get();
-          printable = !cls.isExtern;
-          addClass(text, cls);
-        case TEnum(ref, _):
-          final enm = ref.get();
-          printable = !enm.isExtern;
-          addEnum(text, enm);
-        case TType(ref, _):
-          addTypedef(text, ref.get());
-        case TAbstract(ref, _):
-          printable = false;
-          addAbstract(text, ref.get());
-        default:
-          text.add('other');
+    for (decl in declarations) {
+      switch decl {
+        case UDClass(cls):
+          if (cls.isExtern) {
+            final text = new StringBuf();
+            addClass(text, cls, null, null, classNamesByRef);
+            text.add('\n');
+            neverPrinted.push(text.toString());
+          } else {
+            addClass(buffer, cls, null, null, classNamesByRef);
+            buffer.add('\n');
+          }
+        case UDEnum(enm):
+          if (enm.isExtern) {
+            final text = new StringBuf();
+            addEnum(text, enm);
+            text.add('\n');
+            neverPrinted.push(text.toString());
+          } else {
+            addEnum(buffer, enm);
+            buffer.add('\n');
+          }
+        case UDTypedef(def):
+          addTypedef(buffer, def);
+          buffer.add('\n');
+        case UDAbstract(abs):
+          final text = new StringBuf();
+          addAbstract(text, abs);
+          text.add('\n');
+          neverPrinted.push(text.toString());
+        case UDOther:
+          buffer.add('other\n');
       }
-      text.add('\n');
-      if (printable)
-        buffer.add(text.toString());
-      else
-        neverPrinted.push(text.toString());
     }
-    buffer.add(sortedText(neverPrinted));
-    buffer.add('directives ${directives.join('\x01')}\n');
-    buffer.add('expose ${exposed.join(',')}\n');
+    if (neverPrinted.length > 0)
+      buffer.add(sortedText(neverPrinted));
+    buffer.add('directives ');
+    buffer.add(directives.join('\x01'));
+    buffer.add('\nexpose ');
+    buffer.add(exposed.join(','));
+    buffer.add('\n');
     return buffer.toString();
   }
 
@@ -260,42 +306,146 @@ class ModuleFingerprint {
    * not matter.
    */
   static function sortedText(texts: Array<String>): String {
+    if (texts.length == 0)
+      return '';
+    if (texts.length == 1)
+      return texts[0];
     final sorted = texts.copy();
-    sorted.sort((left, right) -> left < right ? -1 : left > right ? 1 : 0);
+    sorted.sort(compareStrings);
     return sorted.join('');
+  }
+
+  /**
+   * Builds a `ref.toString() -> baseTypeFullName` lookup from already-unwrapped
+   * `ModuleType` declarations so `addClass` can resolve superclass/interface
+   * names without calling `ref.get()`. Any colliding `ref.toString()` key is
+   * mapped to `null` so `addClass` falls back to `ref.get()`.
+   */
+  public static function buildClassNamesByModuleTypes(types: Array<ModuleType>,
+      unwrapped: Array<UnwrappedDeclaration>): Map<String, Null<String>> {
+    final map = new Map<String, Null<String>>();
+    for (index => decl in unwrapped) {
+      switch [types[index], decl] {
+        case [TClassDecl(ref), UDClass(cls)]:
+          recordClassRefName(map, ref.toString(),
+            TypeUtil.baseTypeFullName(cls));
+        default:
+      }
+    }
+    return map;
+  }
+
+  /**
+   * Adds `ref.toString() -> baseTypeFullName` entries for already-unwrapped
+   * `Type` declarations into `map`, marking colliding keys as `null`.
+   */
+  public static function addClassNamesByTypes(map: Map<String, Null<String>>,
+      types: Array<Type>, unwrapped: Array<UnwrappedDeclaration>): Void {
+    for (index => decl in unwrapped) {
+      switch [types[index], decl] {
+        case [TInst(ref, _), UDClass(cls)]:
+          recordClassRefName(map, ref.toString(),
+            TypeUtil.baseTypeFullName(cls));
+        default:
+      }
+    }
+  }
+
+  /** Records one `ref.toString() -> fullName` entry, setting `null` on collision. */
+  public static function recordClassRefName(map: Map<String, Null<String>>,
+      refKey: String, fullName: String): Void {
+    if (!map.exists(refKey))
+      map.set(refKey, fullName);
+    else if (map.get(refKey) != fullName)
+      map.set(refKey, null);
+  }
+
+  static function classRefFullName(ref: Ref<ClassType>,
+      classNamesByRef: Null<Map<String, Null<String>>>): String {
+    if (classNamesByRef != null) {
+      final known = classNamesByRef.get(ref.toString());
+      if (known != null)
+        return known;
+    }
+    return TypeUtil.baseTypeFullName(ref.get());
   }
 
   /** Adds the text of one class, as `of` describes it. */
   static function addClass(buffer: StringBuf, cls: ClassType,
-      ?parts: ClassParts): Void {
-    buffer.add('class ${TypeUtil.baseTypeFullName(cls)}');
+      ?parts: ClassParts, ?precomputedMeta: Null<String>,
+      ?classNamesByRef: Map<String, Null<String>>): Void {
+    addClassImpl(buffer, cls, parts, precomputedMeta, classNamesByRef, false);
+  }
+
+  static function addClassImpl(buffer: StringBuf, cls: ClassType,
+      parts: Null<ClassParts>, precomputedMeta: Null<String>,
+      classNamesByRef: Null<Map<String, Null<String>>>,
+      computeMask: Bool): Int {
+    var mask = 0;
+    buffer.add('class ');
+    buffer.add(TypeUtil.baseTypeFullName(cls));
     final parent = cls.superClass;
     if (parent != null) {
-      buffer.add(' extends ${TypeUtil.baseTypeFullName(parent.t.get())}');
+      buffer.add(' extends ');
+      buffer.add(classRefFullName(parent.t, classNamesByRef));
       // One walk over all type arguments, so the structure numbers
       // are unique within the list.
-      buffer.add(anonymousText(TInst(parent.t, parent.params)));
+      if (parent.params.length > 0)
+        addAnonymousParams(buffer, parent.params);
     }
     for (item in cls.interfaces) {
-      buffer.add(' implements ${TypeUtil.baseTypeFullName(item.t.get())}');
-      buffer.add(anonymousText(TInst(item.t, item.params)));
+      buffer.add(' implements ');
+      buffer.add(classRefFullName(item.t, classNamesByRef));
+      if (item.params.length > 0)
+        addAnonymousParams(buffer, item.params);
     }
-    buffer.add(cls.isExtern ? ' extern' : '');
-    buffer.add(cls.isInterface ? ' interface' : '');
-    buffer.add(cls.init != null ? ' init' : '');
+    if (cls.isExtern)
+      buffer.add(' extern');
+    if (cls.isInterface)
+      buffer.add(' interface');
+    if (cls.init != null)
+      buffer.add(' init');
     final read = parts != null ? parts : classParts(cls);
     final made = read.constructor;
     if (made != null) {
-      buffer.add(' new' + metaText(made.meta));
-      buffer.add(constraintText(made.params));
-      buffer.add(anonymousText(made.type));
+      buffer.add(' new');
+      addMeta(buffer, made.meta);
+      addConstraintText(buffer, made.params);
+      addAnonymousText(buffer, made.type);
+      if (computeMask) {
+        if (made.params.length > 0)
+          mask |= 1;
+        for (ov in made.overloads.get())
+          if (ov.params.length > 0) {
+            mask |= 1 | 8;
+            break;
+          }
+      }
     }
-    addMeta(buffer, cls.meta);
-    buffer.add(constraintText(cls.params));
-    for (field in read.fields)
-      addField(buffer, 'field', field);
-    for (field in read.statics)
-      addField(buffer, 'static', field);
+    if (precomputedMeta != null)
+      buffer.add(precomputedMeta);
+    else
+      addMeta(buffer, cls.meta);
+    addConstraintText(buffer, cls.params);
+    for (field in read.fields) {
+      final fm = addField(buffer, 'field', field);
+      if (computeMask && fm != 0) {
+        if ((fm & 1) != 0)
+          mask |= 4;
+        if ((fm & 2) != 0)
+          mask |= 4 | 8;
+      }
+    }
+    for (field in read.statics) {
+      final fm = addField(buffer, 'static', field);
+      if (computeMask && fm != 0) {
+        if ((fm & 1) != 0)
+          mask |= 2;
+        if ((fm & 2) != 0)
+          mask |= 2 | 8;
+      }
+    }
+    return mask;
   }
 
   /**
@@ -324,29 +474,80 @@ class ModuleFingerprint {
    * following no-edit request while Rule 6 catches every early or late `exclude()`
    * before the walk (genes-rhz0).
    */
-  static function addEnum(buffer: StringBuf, enm: EnumType): Void {
-    buffer.add('enum ${TypeUtil.baseTypeFullName(enm)}');
+  static function addEnum(buffer: StringBuf, enm: EnumType,
+      ?precomputedMeta: Null<String>): Int {
+    var mask = 0;
+    buffer.add('enum ');
+    buffer.add(TypeUtil.baseTypeFullName(enm));
     if (!readingBeforeDce && enm.isExtern)
       buffer.add(' extern');
-    addMeta(buffer, enm.meta);
-    buffer.add(constraintText(enm.params));
+    if (precomputedMeta != null)
+      buffer.add(precomputedMeta);
+    else
+      addMeta(buffer, enm.meta);
+    addConstraintText(buffer, enm.params);
     for (name in enm.names) {
       final construct = enm.constructs.get(name);
-      buffer.add('\n  constructor $name');
+      buffer.add('\n  constructor ');
+      buffer.add(name);
       if (construct != null) {
-        buffer.add(metaText(construct.meta));
-        buffer.add(constraintText(construct.params));
-        buffer.add(anonymousText(construct.type));
+        if (construct.params.length > 0)
+          mask = 1;
+        addMeta(buffer, construct.meta);
+        addConstraintText(buffer, construct.params);
+        addAnonymousText(buffer, construct.type);
       }
     }
+    return mask;
   }
 
   /** Adds the text of one abstract, as `of` describes it. */
-  static function addAbstract(buffer: StringBuf, abs: AbstractType): Void {
-    buffer.add('abstract ${TypeUtil.baseTypeFullName(abs)}');
-    addMeta(buffer, abs.meta);
-    buffer.add(constraintText(abs.params));
-    buffer.add(anonymousText(abs.type));
+  static function addAbstract(buffer: StringBuf, abs: AbstractType,
+      ?precomputedMeta: Null<String>): Void {
+    buffer.add('abstract ');
+    buffer.add(TypeUtil.baseTypeFullName(abs));
+    if (precomputedMeta != null)
+      buffer.add(precomputedMeta);
+    else
+      addMeta(buffer, abs.meta);
+    addConstraintText(buffer, abs.params);
+    addAnonymousText(buffer, abs.type);
+  }
+
+  /** Unwraps each named declaration in `types` once (`ref.get()`). */
+  public static function unwrapTypes(types: Array<Type>): Array<UnwrappedDeclaration> {
+    return [
+      for (type in types)
+        switch type {
+          case TInst(ref, _):
+            UDClass(ref.get());
+          case TEnum(ref, _):
+            UDEnum(ref.get());
+          case TType(ref, _):
+            UDTypedef(ref.get());
+          case TAbstract(ref, _):
+            UDAbstract(ref.get());
+          default:
+            UDOther;
+        }
+    ];
+  }
+
+  /** Unwraps each `ModuleType` in `types` once (`ref.get()`). */
+  public static function unwrapModuleTypes(types: Array<ModuleType>): Array<UnwrappedDeclaration> {
+    return [
+      for (type in types)
+        switch type {
+          case TClassDecl(ref):
+            UDClass(ref.get());
+          case TEnumDecl(ref):
+            UDEnum(ref.get());
+          case TTypeDecl(ref):
+            UDTypedef(ref.get());
+          case TAbstract(ref):
+            UDAbstract(ref.get());
+        }
+    ];
   }
 
   /**
@@ -383,38 +584,53 @@ class ModuleFingerprint {
    */
   public static function unlisted(types: Array<Type>,
       listed: BaseType->Bool): String {
+    return unlistedDeclarations(unwrapTypes(types), listed);
+  }
+
+  /**
+   * Same fingerprint part as `unlisted`, using already-unwrapped declarations
+   * so callers that already called `ref.get()` once do not copy compiler
+   * records a second time.
+   */
+  public static function unlistedDeclarations(declarations: Array<UnwrappedDeclaration>,
+    listed: BaseType->Bool,
+      ?classNamesByRef: Map<String, Null<String>>): String {
     final texts = [];
-    for (type in types) {
-      final buffer = new StringBuf();
-      switch type {
-        case TInst(ref, _):
-          final cls = ref.get();
+    for (decl in declarations) {
+      switch decl {
+        case UDClass(cls):
           if (listed(cls))
             continue;
-          addClass(buffer, cls);
-        case TEnum(ref, _):
-          final enm = ref.get();
+          final buffer = new StringBuf();
+          addClass(buffer, cls, null, null, classNamesByRef);
+          buffer.add('\n');
+          texts.push(buffer.toString());
+        case UDEnum(enm):
           if (listed(enm))
             continue;
+          final buffer = new StringBuf();
           addEnum(buffer, enm);
-        case TType(ref, _):
-          final def = ref.get();
+          buffer.add('\n');
+          texts.push(buffer.toString());
+        case UDTypedef(def):
           if (listed(def))
             continue;
+          final buffer = new StringBuf();
           addTypedef(buffer, def);
-        case TAbstract(ref, _):
-          final abs = ref.get();
+          buffer.add('\n');
+          texts.push(buffer.toString());
+        case UDAbstract(abs):
           if (listed(abs))
             continue;
+          final buffer = new StringBuf();
           addAbstract(buffer, abs);
-        default:
-          continue;
+          buffer.add('\n');
+          texts.push(buffer.toString());
+        case UDOther:
       }
-      buffer.add('\n');
-      texts.push(buffer.toString());
     }
     final text = sortedText(texts);
-    return text.length == 0 ? '' : 'unlisted ${Context.signature(text)}\n';
+    return text.length == 0 ? '' : 'unlisted ' + Context.signature(text) + '\n';
   }
 
   /**
@@ -444,10 +660,11 @@ class ModuleFingerprint {
 
   /** Pre-DCE declaration text for an already-unwrapped `ClassType`. */
   public static function addClassDeclaration(buffer: StringBuf,
-      cls: ClassType, ?parts: ClassParts): Void {
+      cls: ClassType, ?parts: ClassParts, ?precomputedMeta: Null<String>,
+      ?classNamesByRef: Map<String, Null<String>>): Void {
     readingBeforeDce = true;
     try {
-      addClass(buffer, cls, parts);
+      addClassImpl(buffer, cls, parts, precomputedMeta, classNamesByRef, false);
     } catch (error:haxe.Exception) {
       readingBeforeDce = false;
       throw error;
@@ -456,40 +673,81 @@ class ModuleFingerprint {
     buffer.add('\n');
   }
 
-  /** Pre-DCE declaration text for an already-unwrapped `EnumType`. */
-  public static function addEnumDeclaration(buffer: StringBuf,
-      enm: EnumType): Void {
+  /**
+   * Same pre-DCE text as `addClassDeclaration`, and returns the 4-bit member
+   * type-parameter presence mask (`1` = ctor, `2` = statics, `4` = fields,
+   * `8` = overloads) for `WarmFeatureGuard.clearTypeParamUsed`.
+   */
+  public static function addClassDeclarationWithMask(buffer: StringBuf,
+      cls: ClassType, ?parts: ClassParts, ?precomputedMeta: Null<String>,
+      ?classNamesByRef: Map<String, Null<String>>): Int {
     readingBeforeDce = true;
-    try {
-      addEnum(buffer, enm);
+    final mask = try {
+      addClassImpl(buffer, cls, parts, precomputedMeta, classNamesByRef, true);
     } catch (error:haxe.Exception) {
       readingBeforeDce = false;
       throw error;
     }
     readingBeforeDce = false;
     buffer.add('\n');
+    return mask;
+  }
+
+  /** Pre-DCE declaration text for an already-unwrapped `EnumType`. */
+  public static function addEnumDeclaration(buffer: StringBuf, enm: EnumType,
+      ?precomputedMeta: Null<String>): Void {
+    addEnumDeclarationWithMask(buffer, enm, precomputedMeta);
+  }
+
+  /**
+   * Same pre-DCE text as `addEnumDeclaration`, and returns `1` when any enum
+   * constructor declares type parameters, else `0`.
+   */
+  public static function addEnumDeclarationWithMask(buffer: StringBuf,
+      enm: EnumType, ?precomputedMeta: Null<String>): Int {
+    readingBeforeDce = true;
+    final mask = try {
+      addEnum(buffer, enm, precomputedMeta);
+    } catch (error:haxe.Exception) {
+      readingBeforeDce = false;
+      throw error;
+    }
+    readingBeforeDce = false;
+    buffer.add('\n');
+    return mask;
   }
 
   /** Pre-DCE declaration text for an already-unwrapped `DefType`. */
   public static function addTypedefDeclaration(buffer: StringBuf,
-      def: DefType): Void {
+      def: DefType, ?precomputedMeta: Null<String>): Void {
+    addTypedefDeclarationWithMask(buffer, def, precomputedMeta);
+  }
+
+  /**
+   * Same pre-DCE text as `addTypedefDeclaration`, and returns `1` when `def.type`
+   * is an anonymous structure with any field declaring type parameters (or a
+   * statics structure that `walkAnonymous` skips), else `0`.
+   */
+  public static function addTypedefDeclarationWithMask(buffer: StringBuf,
+      def: DefType, ?precomputedMeta: Null<String>): Int {
     readingBeforeDce = true;
-    try {
-      addTypedef(buffer, def);
+    final mask = try {
+      addTypedef(buffer, def, precomputedMeta);
     } catch (error:haxe.Exception) {
       readingBeforeDce = false;
       throw error;
     }
     readingBeforeDce = false;
     buffer.add('\n');
+    return mask;
   }
 
   /** Pre-DCE declaration text for an already-unwrapped `AbstractType`. */
   public static function addAbstractDeclaration(buffer: StringBuf,
-      abs: AbstractType): Void {
+      abs: AbstractType, ?precomputedMeta: Null<String>): Void {
     readingBeforeDce = true;
     try {
-      addAbstract(buffer, abs);
+      addAbstract(buffer, abs, precomputedMeta);
     } catch (error:haxe.Exception) {
       readingBeforeDce = false;
       throw error;
@@ -499,11 +757,22 @@ class ModuleFingerprint {
   }
 
   /** Adds the text of one typedef, as `of` describes it. */
-  static function addTypedef(buffer: StringBuf, def: DefType): Void {
-    buffer.add('typedef ${TypeUtil.baseTypeFullName(def)}');
-    addMeta(buffer, def.meta);
-    buffer.add(constraintText(def.params));
-    buffer.add(anonymousText(def.type));
+  static function addTypedef(buffer: StringBuf, def: DefType,
+      ?precomputedMeta: Null<String>): Int {
+    buffer.add('typedef ');
+    buffer.add(TypeUtil.baseTypeFullName(def));
+    if (precomputedMeta != null)
+      buffer.add(precomputedMeta);
+    else
+      addMeta(buffer, def.meta);
+    addConstraintText(buffer, def.params);
+    return switch def.type {
+      case TAnonymous(ref):
+        walkAnonymousRoot(ref, buffer);
+      default:
+        addAnonymousText(buffer, def.type);
+        0;
+    };
   }
 
   /**
@@ -545,9 +814,15 @@ class ModuleFingerprint {
     for (member in members) {
       switch member {
         case MClass(type, params, fields):
-          buffer.add('class ${TypeUtil.baseTypeFullName(type)} ${params.length}');
+          buffer.add('class '
+            + TypeUtil.baseTypeFullName(type)
+            + ' '
+            + params.length);
           for (field in fields)
-            buffer.add(' ${field.isStatic ? 's' : 'i'}:${field.name}'
+            buffer.add(' '
+              + (field.isStatic ? 's' : 'i')
+              + ':'
+              + field.name
               + (field.getter ? '+get' : '')
               + (field.setter ? '+set' : ''));
           if (!listed(type)) {
@@ -555,13 +830,19 @@ class ModuleFingerprint {
             addClass(buffer, type);
           }
         case MEnum(type, params):
-          buffer.add('enum ${TypeUtil.baseTypeFullName(type)} ${params.length}');
+          buffer.add('enum '
+            + TypeUtil.baseTypeFullName(type)
+            + ' '
+            + params.length);
           if (!listed(type)) {
             buffer.add(' late ');
             addEnum(buffer, type);
           }
         case MType(type, params):
-          buffer.add('typedef ${TypeUtil.baseTypeFullName(type)} ${params.length}');
+          buffer.add('typedef '
+            + TypeUtil.baseTypeFullName(type)
+            + ' '
+            + params.length);
           if (!listed(type)) {
             buffer.add(' late ');
             addTypedef(buffer, type);
@@ -575,20 +856,77 @@ class ModuleFingerprint {
   }
 
   static function addField(buffer: StringBuf, label: String,
-      field: ClassField): Void {
-    buffer.add('\n  $label ${field.name} ');
-    // The enum value text holds the complete kind: `FVar(AccNormal, AccNo)`
-    // or `FMethod(MethInline)`. It is deterministic for these constructors.
-    buffer.add(Std.string(field.kind));
-    buffer.add(field.isPublic ? ' public' : '');
-    buffer.add(metaText(field.meta));
-    buffer.add(constraintText(field.params));
-    buffer.add(anonymousText(field.type));
-    for (signature in field.overloads.get())
-      buffer.add(' overload'
-        + metaText(signature.meta)
-        + constraintText(signature.params)
-        + anonymousText(signature.type));
+      field: ClassField): Int {
+    var mask = field.params.length > 0 ? 1 : 0;
+    buffer.add('\n  ');
+    buffer.add(label);
+    buffer.add(' ');
+    buffer.add(field.name);
+    buffer.add(' ');
+    // Exact equivalent of `Std.string(field.kind)` without dynamic reflection.
+    addFieldKind(buffer, field.kind);
+    if (field.isPublic)
+      buffer.add(' public');
+    addMeta(buffer, field.meta);
+    addConstraintText(buffer, field.params);
+    addAnonymousText(buffer, field.type);
+    switch field.kind {
+      case FMethod(_):
+        for (signature in field.overloads.get()) {
+          if (signature.params.length > 0)
+            mask |= 2;
+          buffer.add(' overload');
+          addMeta(buffer, signature.meta);
+          addConstraintText(buffer, signature.params);
+          addAnonymousText(buffer, signature.type);
+        }
+      case FVar(_, _):
+    }
+    return mask;
+  }
+
+  static function addFieldKind(buffer: StringBuf, kind: FieldKind): Void {
+    switch kind {
+      case FVar(read, write):
+        buffer.add('FVar(');
+        addVarAccess(buffer, read);
+        buffer.add(',');
+        addVarAccess(buffer, write);
+        buffer.add(')');
+      case FMethod(MethNormal):
+        buffer.add('FMethod(MethNormal)');
+      case FMethod(MethInline):
+        buffer.add('FMethod(MethInline)');
+      case FMethod(MethDynamic):
+        buffer.add('FMethod(MethDynamic)');
+      case FMethod(MethMacro):
+        buffer.add('FMethod(MethMacro)');
+    }
+  }
+
+  static function addVarAccess(buffer: StringBuf, access: VarAccess): Void {
+    switch access {
+      case AccNormal:
+        buffer.add('AccNormal');
+      case AccNo:
+        buffer.add('AccNo');
+      case AccNever:
+        buffer.add('AccNever');
+      case AccResolve:
+        buffer.add('AccResolve');
+      case AccCall:
+        buffer.add('AccCall');
+      case AccInline:
+        buffer.add('AccInline');
+      case AccRequire(r, msg):
+        buffer.add('AccRequire(');
+        buffer.add(r);
+        buffer.add(',');
+        buffer.add(msg == null ? 'null' : msg);
+        buffer.add(')');
+      case AccCtor:
+        buffer.add('AccCtor');
+    }
   }
 
   /**
@@ -624,25 +962,40 @@ class ModuleFingerprint {
     if (params.length == 0)
       return '';
     final buffer = new StringBuf();
+    addConstraintText(buffer, params);
+    return buffer.toString();
+  }
+
+  static function addConstraintText(buffer: StringBuf,
+      params: Array<TypeParameter>): Void {
+    if (params.length == 0)
+      return;
     for (param in params)
       switch param.t {
         case TInst(ref, _):
           final declaration = ref.get();
           final own = metaText(declaration.meta);
-          if (own.length > 0)
-            buffer.add(' <${param.name}$own');
+          if (own.length > 0) {
+            buffer.add(' <');
+            buffer.add(param.name);
+            buffer.add(own);
+          }
           switch declaration.kind {
             case KTypeParameter(constraints):
               for (index in 0...constraints.length) {
                 final text = anonymousText(constraints[index]);
-                if (text.length > 0)
-                  buffer.add(' <${param.name}.$index$text');
+                if (text.length > 0) {
+                  buffer.add(' <');
+                  buffer.add(param.name);
+                  buffer.add('.');
+                  buffer.add(index);
+                  buffer.add(text);
+                }
               }
             default:
           }
         default:
       }
-    return buffer.toString();
   }
 
   /**
@@ -682,51 +1035,143 @@ class ModuleFingerprint {
    * are declared, which for a structure field is this walk.
    */
   public static function anonymousText(type: Null<Type>): String {
+    if (!hasAnyAnonymous(type))
+      return '';
     final buffer = new StringBuf();
-    var count = 0;
-    function walk(type: Null<Type>): Void {
-      if (type == null)
-        return;
-      switch type {
-        case TAnonymous(ref):
-          final anon = ref.get();
-          switch anon.status {
-            case AClassStatics(_) | AEnumStatics(_) | AAbstractStatics(_):
-              return;
-            default:
-          }
-          final index = count++;
-          final fields = anon.fields.copy();
-          fields.sort((left,
-              right) ->
-              left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
-          for (field in fields) {
-            final meta = metaText(field.meta);
-            if (meta.length > 0)
-              buffer.add(' $index.${field.name}$meta');
-            final declared = constraintText(field.params);
-            if (declared.length > 0)
-              buffer.add(' $index.${field.name}$declared');
-            walk(field.type);
-          }
-        case TInst(_, params) | TEnum(_, params) | TType(_, params) |
-          TAbstract(_, params):
-          for (param in params)
-            walk(param);
-        case TFun(args, result):
-          for (arg in args)
-            walk(arg.t);
-          walk(result);
-        case TDynamic(inner):
-          walk(inner);
-        case TMono(ref):
-          walk(ref.get());
-        case TLazy(get):
-          walk(get());
-      }
-    }
-    walk(type);
+    walkAnonymous(type, buffer, 0);
     return buffer.toString();
+  }
+
+  static function hasAnyAnonymous(type: Null<Type>): Bool {
+    if (type == null)
+      return false;
+    return switch type {
+      case TAnonymous(_): true;
+      case TInst(_, params) | TEnum(_, params) | TType(_, params) |
+        TAbstract(_, params):
+        for (param in params)
+          if (hasAnyAnonymous(param))
+            return true;
+        false;
+      case TFun(args, result):
+        for (arg in args)
+          if (hasAnyAnonymous(arg.t))
+            return true;
+        hasAnyAnonymous(result);
+      case TDynamic(inner):
+        hasAnyAnonymous(inner);
+      case TMono(ref):
+        hasAnyAnonymous(ref.get());
+      case TLazy(get):
+        hasAnyAnonymous(get());
+    };
+  }
+
+  static inline function addAnonymousText(buffer: StringBuf,
+      type: Null<Type>): Void {
+    if (type != null)
+      walkAnonymous(type, buffer, 0);
+  }
+
+  static function addAnonymousParams(buffer: StringBuf,
+      params: Array<Type>): Void {
+    var count = 0;
+    for (param in params)
+      count = walkAnonymous(param, buffer, count);
+  }
+
+  static function walkAnonymousRoot(ref: Ref<AnonType>,
+      buffer: StringBuf): Int {
+    final anon = ref.get();
+    switch anon.status {
+      case AClassStatics(_) | AEnumStatics(_) | AAbstractStatics(_):
+        // Conservatively report `1` because `walkAnonymous` skips statics
+        // structures while `WarmFeatureGuard.clearTypedef` inspects them.
+        return 1;
+      default:
+    }
+    var mask = 0;
+    var count = 1;
+    final fields = if (anon.fields.length <= 1) anon.fields else {
+      final copy = anon.fields.copy();
+      copy.sort(compareClassFields);
+      copy;
+    };
+    for (field in fields) {
+      if (field.params.length > 0)
+        mask = 1;
+      final meta = metaText(field.meta);
+      if (meta.length > 0) {
+        buffer.add(' 0.');
+        buffer.add(field.name);
+        buffer.add(meta);
+      }
+      final declared = constraintText(field.params);
+      if (declared.length > 0) {
+        buffer.add(' 0.');
+        buffer.add(field.name);
+        buffer.add(declared);
+      }
+      count = walkAnonymous(field.type, buffer, count);
+    }
+    return mask;
+  }
+
+  static function walkAnonymous(type: Null<Type>, buffer: StringBuf,
+      count: Int): Int {
+    if (type == null)
+      return count;
+    switch type {
+      case TAnonymous(ref):
+        final anon = ref.get();
+        switch anon.status {
+          case AClassStatics(_) | AEnumStatics(_) | AAbstractStatics(_):
+            return count;
+          default:
+        }
+        final index = count;
+        count++;
+        final fields = if (anon.fields.length <= 1) anon.fields else {
+          final copy = anon.fields.copy();
+          copy.sort(compareClassFields);
+          copy;
+        };
+        for (field in fields) {
+          final meta = metaText(field.meta);
+          if (meta.length > 0) {
+            buffer.add(' ');
+            buffer.add(index);
+            buffer.add('.');
+            buffer.add(field.name);
+            buffer.add(meta);
+          }
+          final declared = constraintText(field.params);
+          if (declared.length > 0) {
+            buffer.add(' ');
+            buffer.add(index);
+            buffer.add('.');
+            buffer.add(field.name);
+            buffer.add(declared);
+          }
+          count = walkAnonymous(field.type, buffer, count);
+        }
+        return count;
+      case TInst(_, params) | TEnum(_, params) | TType(_, params) |
+        TAbstract(_, params):
+        for (param in params)
+          count = walkAnonymous(param, buffer, count);
+        return count;
+      case TFun(args, result):
+        for (arg in args)
+          count = walkAnonymous(arg.t, buffer, count);
+        return walkAnonymous(result, buffer, count);
+      case TDynamic(inner):
+        return walkAnonymous(inner, buffer, count);
+      case TMono(ref):
+        return walkAnonymous(ref.get(), buffer, count);
+      case TLazy(get):
+        return walkAnonymous(get(), buffer, count);
+    }
   }
 
   /**
@@ -818,7 +1263,8 @@ class ModuleFingerprint {
     final texts = [];
     for (cls in classes) {
       final buffer = new StringBuf();
-      buffer.add('extern ${TypeUtil.baseTypeFullName(cls)}');
+      buffer.add('extern ');
+      buffer.add(TypeUtil.baseTypeFullName(cls));
       addMeta(buffer, cls.meta);
       final fields = new StringBuf();
       final constructor = cls.constructor;
@@ -829,8 +1275,10 @@ class ModuleFingerprint {
       for (field in cls.statics.get())
         addExternField(fields, 's', field);
       final text = fields.toString();
-      if (text.length > 0)
-        buffer.add(' fields ' + Context.signature(text));
+      if (text.length > 0) {
+        buffer.add(' fields ');
+        buffer.add(Context.signature(text));
+      }
       buffer.add('\n');
       texts.push(buffer.toString());
     }
@@ -845,22 +1293,87 @@ class ModuleFingerprint {
    */
   static function addExternField(buffer: StringBuf, label: String,
       field: ClassField): Void {
-    final own = metaText(field.meta) + anonymousText(field.type);
-    final inner = new StringBuf();
+    final ownMeta = metaText(field.meta);
+    final ownAnon = anonymousText(field.type);
+    final overloadList = switch field.kind {
+      case FMethod(_): field.overloads.get();
+      case FVar(_, _): null;
+    };
+    if (overloadList == null || overloadList.length == 0) {
+      if (ownMeta.length == 0 && ownAnon.length == 0)
+        return;
+      buffer.add(' ');
+      buffer.add(label);
+      buffer.add(':');
+      buffer.add(field.name);
+      buffer.add(ownMeta);
+      buffer.add(ownAnon);
+      return;
+    }
+    var inner: Null<StringBuf> = null;
     var index = 0;
-    for (signature in field.overloads.get()) {
-      final text = metaText(signature.meta) + anonymousText(signature.type);
-      if (text.length > 0)
-        inner.add(' $index$text');
+    for (signature in overloadList) {
+      final sigMeta = metaText(signature.meta);
+      final sigAnon = anonymousText(signature.type);
+      if (sigMeta.length > 0 || sigAnon.length > 0) {
+        if (inner == null)
+          inner = new StringBuf();
+        inner.add(' ');
+        inner.add(index);
+        inner.add(sigMeta);
+        inner.add(sigAnon);
+      }
       index++;
     }
-    final overloads = inner.toString();
-    if (own.length > 0 || overloads.length > 0)
-      buffer.add(' $label:${field.name}$own$overloads');
+    if (ownMeta.length > 0 || ownAnon.length > 0 || inner != null) {
+      buffer.add(' ');
+      buffer.add(label);
+      buffer.add(':');
+      buffer.add(field.name);
+      buffer.add(ownMeta);
+      buffer.add(ownAnon);
+      if (inner != null)
+        buffer.add(inner.toString());
+    }
   }
 
-  static function addMeta(buffer: StringBuf, meta: MetaAccess): Void {
-    buffer.add(metaText(meta));
+  static function addMeta(buffer: StringBuf, meta: MetaAccess,
+      beforeDce = false): Void {
+    final all = meta.get();
+    if (all.length == 0)
+      return;
+    final skipBeforeDce = beforeDce || readingBeforeDce;
+    var first: Null<String> = null;
+    var list: Null<Array<String>> = null;
+    for (entry in all) {
+      if (EXCLUDED_META.exists(entry.name)
+        || (skipBeforeDce && BEFORE_DCE_EXCLUDED_META.exists(entry.name)))
+        continue;
+      final text = metaEntryText(entry);
+      if (first == null) {
+        first = text;
+      } else if (list == null) {
+        if (text != first)
+          list = [first, text];
+      } else {
+        list.push(text);
+      }
+    }
+    if (first == null)
+      return;
+    if (list == null) {
+      buffer.add(' ');
+      buffer.add(first);
+      return;
+    }
+    list.sort(compareStrings);
+    var prev: Null<String> = null;
+    for (text in list)
+      if (text != prev) {
+        buffer.add(' ');
+        buffer.add(text);
+        prev = text;
+      }
   }
 
   /**
@@ -871,32 +1384,289 @@ class ModuleFingerprint {
    * The arguments are printed by `ExprTools.toString`, which prints no
    * position. The set form keeps the text stable when Haxe adds an entry
    * twice or in another order between requests (for example `@:keep`).
+   * When `beforeDce` is true (or while `addDeclaration` runs), entries in
+   * `BEFORE_DCE_EXCLUDED_META` (currently `:keep`) are also omitted so
+   * pre-DCE comparisons ignore `@:keep` added after the first `onAfterTyping`.
    * Example: ` @:keep @:ts.returnType("string | null")`.
    */
-  public static function metaText(meta: MetaAccess): String {
+  public static function metaText(meta: MetaAccess, beforeDce = false): String {
     final all = meta.get();
     if (all.length == 0)
       return '';
-    final entries = new Map<String, Bool>();
-    for (entry in all)
-      if (!EXCLUDED_META.exists(entry.name)
-        && !(readingBeforeDce && BEFORE_DCE_EXCLUDED_META.exists(entry.name)))
-        entries.set(metaEntryText(entry), true);
-    final texts = [for (text in entries.keys()) text];
-    if (texts.length == 0)
+    final skipBeforeDce = beforeDce || readingBeforeDce;
+    var first: Null<String> = null;
+    var list: Null<Array<String>> = null;
+    for (entry in all) {
+      if (EXCLUDED_META.exists(entry.name)
+        || (skipBeforeDce && BEFORE_DCE_EXCLUDED_META.exists(entry.name)))
+        continue;
+      final text = metaEntryText(entry);
+      if (first == null) {
+        first = text;
+      } else if (list == null) {
+        if (text != first)
+          list = [first, text];
+      } else {
+        list.push(text);
+      }
+    }
+    if (first == null)
       return '';
-    texts.sort((left, right) -> left < right ? -1 : left > right ? 1 : 0);
-    return ' ' + texts.join(' ');
+    if (list == null)
+      return ' ' + first;
+    list.sort(compareStrings);
+    final buffer = new StringBuf();
+    var prev: Null<String> = null;
+    for (text in list)
+      if (text != prev) {
+        buffer.add(' ');
+        buffer.add(text);
+        prev = text;
+      }
+    return buffer.toString();
+  }
+
+  /**
+   * Computes both `metaText(meta, false)` (full, with `:keep` and raw newlines,
+   * as `WalkTarget.*InputsText` prints) and the pre-DCE declaration metadata
+   * text (omitting `BEFORE_DCE_EXCLUDED_META` and escaping `\n` as `\\n`, as
+   * `add*Declaration` prints) from a single `meta.get()` read.
+   *
+   * Used by `ModuleRequest.afterSave` so `WalkTarget.*InputsText` and
+   * `ModuleFingerprint.add*Declaration` share one OCaml metadata copy per
+   * declaration.
+   */
+  public static function metaTextPair(meta: MetaAccess): {
+    full: String,
+    beforeDce: String
+  } {
+    final all = meta.get();
+    if (all.length == 0)
+      return {full: '', beforeDce: ''};
+    var hasDiff = false;
+    for (entry in all) {
+      if (BEFORE_DCE_EXCLUDED_META.exists(entry.name)) {
+        hasDiff = true;
+        break;
+      }
+    }
+    if (!hasDiff) {
+      var first: Null<String> = null;
+      var list: Null<Array<String>> = null;
+      var hasNewline = false;
+      for (entry in all) {
+        if (EXCLUDED_META.exists(entry.name))
+          continue;
+        final text = metaEntryTextWithEscape(entry, false);
+        if (text.indexOf('\n') >= 0)
+          hasNewline = true;
+        if (first == null) {
+          first = text;
+        } else if (list == null) {
+          if (text != first)
+            list = [first, text];
+        } else {
+          list.push(text);
+        }
+      }
+      if (first == null)
+        return {full: '', beforeDce: ''};
+      if (!hasNewline) {
+        final single = formatMetaList(first, list);
+        return {full: single, beforeDce: single};
+      }
+      final full = formatMetaList(first, list);
+      final beforeDce = formatMetaFromEntries(all, true, true);
+      return {full: full, beforeDce: beforeDce};
+    }
+    var fullFirst: Null<String> = null;
+    var fullList: Null<Array<String>> = null;
+    var beforeFirst: Null<String> = null;
+    var beforeList: Null<Array<String>> = null;
+    for (entry in all) {
+      if (EXCLUDED_META.exists(entry.name))
+        continue;
+      final fullText = metaEntryTextWithEscape(entry, false);
+      if (fullFirst == null) {
+        fullFirst = fullText;
+      } else if (fullList == null) {
+        if (fullText != fullFirst)
+          fullList = [fullFirst, fullText];
+      } else {
+        fullList.push(fullText);
+      }
+      if (BEFORE_DCE_EXCLUDED_META.exists(entry.name))
+        continue;
+      final beforeText = fullText.indexOf('\n') >= 0 ? StringTools.replace(fullText,
+        '\n', '\\n') : fullText;
+      if (beforeFirst == null) {
+        beforeFirst = beforeText;
+      } else if (beforeList == null) {
+        if (beforeText != beforeFirst)
+          beforeList = [beforeFirst, beforeText];
+      } else {
+        beforeList.push(beforeText);
+      }
+    }
+    return {
+      full: fullFirst == null ? '' : formatMetaList(fullFirst, fullList),
+      beforeDce: beforeFirst == null ? '' : formatMetaList(beforeFirst,
+        beforeList)
+    };
+  }
+
+  /**
+   * Formats pre-DCE declaration metadata text (omitting
+   * `BEFORE_DCE_EXCLUDED_META` and escaping `\n` as `\\n`, matching
+   * `add*Declaration`) from an already-read `MetadataEntry` array.
+   */
+  public static function beforeDceMetaText(all: Array<MetadataEntry>): String {
+    return all.length == 0 ? '' : formatMetaFromEntries(all, true, true);
+  }
+
+  static function formatMetaFromEntries(all: Array<MetadataEntry>,
+      skipBeforeDce: Bool, escapeNewlines: Bool): String {
+    var first: Null<String> = null;
+    var list: Null<Array<String>> = null;
+    for (entry in all) {
+      if (EXCLUDED_META.exists(entry.name)
+        || (skipBeforeDce && BEFORE_DCE_EXCLUDED_META.exists(entry.name)))
+        continue;
+      final text = metaEntryTextWithEscape(entry, escapeNewlines);
+      if (first == null) {
+        first = text;
+      } else if (list == null) {
+        if (text != first)
+          list = [first, text];
+      } else {
+        list.push(text);
+      }
+    }
+    if (first == null)
+      return '';
+    return formatMetaList(first, list);
+  }
+
+  static function formatMetaList(first: String,
+      list: Null<Array<String>>): String {
+    if (list == null)
+      return ' ' + first;
+    list.sort(compareStrings);
+    final buffer = new StringBuf();
+    var prev: Null<String> = null;
+    for (text in list)
+      if (text != prev) {
+        buffer.add(' ');
+        buffer.add(text);
+        prev = text;
+      }
+    return buffer.toString();
   }
 
   static function metaEntryText(entry: MetadataEntry): String {
+    return metaEntryTextWithEscape(entry, readingBeforeDce);
+  }
+
+  static function metaEntryTextWithEscape(entry: MetadataEntry,
+      escapeNewlines: Bool): String {
     final params = entry.params;
     if (params == null || params.length == 0)
-      return '@${entry.name}';
-    final text = '@${entry.name}(${[for (param in params) ExprTools.toString(param)].join(', ')})';
+      return '@' + entry.name;
+    final text = if (params.length == 1) '@'
+      + entry.name
+      + '('
+      + fastPrintExpr(params[0])
+      + ')' else {
+      final buf = new StringBuf();
+      buf.add('@');
+      buf.add(entry.name);
+      buf.add('(');
+      for (i in 0...params.length) {
+        if (i > 0)
+          buf.add(', ');
+        buf.add(fastPrintExpr(params[i]));
+      }
+      buf.add(')');
+      buf.toString();
+    };
     // `GenerationChangeSet.compareMetadata` compares the text line by line,
     // so an argument that prints on several lines must stay on one.
-    return readingBeforeDce ? StringTools.replace(text, '\n', '\\n') : text;
+    return escapeNewlines
+      && text.indexOf('\n') >= 0 ? StringTools.replace(text, '\n',
+        '\\n') : text;
+  }
+
+  /**
+   * Exact fast-path equivalent of `ExprTools.toString(expr)` for the common
+   * metadata argument shapes (`@:build(a.b.c())`, `@:native("...")`,
+   * `@:value(cast "...")`, identifiers, numbers, dotted paths), falling back
+   * to a shared `haxe.macro.Printer` for arbitrary expressions.
+   */
+  static function fastPrintExpr(expr: Null<Expr>): String {
+    if (expr == null)
+      return '#NULL';
+    final simple = tryFastSimpleExpr(expr);
+    if (simple != null)
+      return simple;
+    return switch expr.expr {
+      case ECall(target, args) if (args.length == 0):
+        final path = tryFastDottedExpr(target);
+        path != null ? path + '()' : sharedPrinter.printExpr(expr);
+      case ECast(inner, null):
+        final printed = tryFastSimpleExpr(inner);
+        printed != null ? 'cast ' + printed : sharedPrinter.printExpr(expr);
+      default:
+        sharedPrinter.printExpr(expr);
+    };
+  }
+
+  static function tryFastSimpleExpr(expr: Null<Expr>): Null<String> {
+    if (expr == null)
+      return '#NULL';
+    return switch expr.expr {
+      case EConst(CIdent(s)): s;
+      case EConst(CInt(s, null)) | EConst(CFloat(s, null)): s;
+      case EConst(CInt(s, suffix)) | EConst(CFloat(s, suffix)): s + suffix;
+      case EConst(CString(s, kind)):
+        if (isPlainPrintableString(s)) kind == SingleQuotes ? "'"
+          + s
+          + "'" : '"'
+          + s
+          + '"' else null;
+      case EField(_, _, _):
+        tryFastDottedExpr(expr);
+      default:
+        null;
+    };
+  }
+
+  static function tryFastDottedExpr(expr: Null<Expr>): Null<String> {
+    if (expr == null)
+      return null;
+    return switch expr.expr {
+      case EConst(CIdent(s)): s;
+      case EField(base, name, kind):
+        final prefix = tryFastDottedExpr(base);
+        prefix == null ? null : (kind == Safe ? prefix + '?.' + name : prefix
+          + '.'
+          + name);
+      default:
+        null;
+    };
+  }
+
+  static inline function isPlainPrintableString(s: String): Bool {
+    return s.indexOf('\\') < 0 && s.indexOf('"') < 0 && s.indexOf("'") < 0
+      && s.indexOf('\n') < 0 && s.indexOf('\r') < 0 && s.indexOf('\t') < 0
+      && s.indexOf('\x00') < 0;
+  }
+
+  static function compareStrings(left: String, right: String): Int {
+    return left < right ? -1 : left > right ? 1 : 0;
+  }
+
+  static function compareClassFields(left: ClassField, right: ClassField): Int {
+    return left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
   }
 }
 #end

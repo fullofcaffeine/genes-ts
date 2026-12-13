@@ -589,7 +589,7 @@ private class Parser {
 
   function expect(s: String) {
     if (eof() || peek() != s)
-      Context.error('Expected `${s}` in jsx()', sourcePosition(i, i + 1));
+      Context.error('Expected `' + s + '` in jsx()', sourcePosition(i, i + 1));
     i++;
   }
 

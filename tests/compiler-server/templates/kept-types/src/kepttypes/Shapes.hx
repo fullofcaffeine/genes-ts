@@ -20,4 +20,7 @@ enum Step {
 /** An interface: the public-surface pass keeps its members. */
 interface Named {
   function name(): String;
+
+  /** Uncalled at runtime so `-dce full` proves Rule 7 `@:keep` retention. */
+  function tag(): String;
 }

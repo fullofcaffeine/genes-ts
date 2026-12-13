@@ -1,0 +1,7 @@
+-lib genes-ts
+-cp tests/leading-comments/src
+--main leading_comments.Main
+-js tests/leading-comments/out/classic/index.js
+-D no-deprecation-warnings
+-D js-es=6
+-dce full

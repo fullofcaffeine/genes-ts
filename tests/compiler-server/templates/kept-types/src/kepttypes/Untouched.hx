@@ -33,6 +33,10 @@ class Untouched implements Named {
     return 'untouched';
   }
 
+  public function tag(): String {
+    return 'untouched-tag';
+  }
+
   public static inline function twice(value: Int): Int {
     final doubled = value * 2;
     return doubled;

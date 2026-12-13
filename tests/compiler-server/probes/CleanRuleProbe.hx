@@ -64,6 +64,10 @@ class CleanRuleProbe {
     checkDeclarationOrder();
     checkS3Helpers();
     checkStepInputs();
+    checkWarmGuardStamps();
+    checkSlice6Caching();
+    checkSlice7();
+    checkSlice8();
     Sys.println('clean-rule-probe:ok ($cases cases)');
   }
 
@@ -1033,13 +1037,90 @@ class CleanRuleProbe {
     // comparison (`BEFORE_DCE_EXCLUDED_META`), and `of` still holds it.
     switch target {
       case TInst(ref, _):
+        final cls = ref.get();
         final digestBefore = digestOf(target)();
         final ofBefore = ofType(target)();
         ref.get().meta.add(':keep', [], pos);
         expectText('metadata digest leaves out :keep', digestBefore,
           digestOf(target)());
         expectDifferent('fingerprint holds :keep', ofBefore, ofType(target)());
-        ref.get().meta.remove(':keep');
+        // Verify `metaTextPair` + precomputed `addClassDeclaration` +
+        // `ofDeclarations` stay byte-identical across `:keep`, multiline block
+        // expressions, quote-escaped strings, int suffixes, safe field chains,
+        // casts, and dotted-call metadata arguments, and lock `fastPrintExpr`
+        // parity against `ExprTools.toString`.
+        final multiExpr = Context.parse('{ var a = 1; a; }', pos);
+        final quoteExpr: haxe.macro.Expr = {
+          expr: EConst(CString('"low" | \'high\'', SingleQuotes)),
+          pos: pos
+        };
+        final suffixExpr: haxe.macro.Expr = {
+          expr: EConst(CInt('42', 'i64')),
+          pos: pos
+        };
+        final safeFieldExpr: haxe.macro.Expr = {
+          expr: EField({expr: EConst(CIdent('a')), pos: pos}, 'b', Safe),
+          pos: pos
+        };
+        final castExpr: haxe.macro.Expr = {
+          expr: ECast({expr: EConst(CString('auto', DoubleQuotes)), pos: pos},
+            null),
+          pos: pos
+        };
+        final callExpr = Context.parse('genes.js.Async.build()', pos);
+        final added: Array<{name: String, expr: haxe.macro.Expr}> = [
+          {name: ':probeMulti', expr: multiExpr},
+          {name: ':probeQuote', expr: quoteExpr},
+          {name: ':probeSuffix', expr: suffixExpr},
+          {name: ':probeSafeField', expr: safeFieldExpr},
+          {name: ':probeCast', expr: castExpr},
+          {name: ':probeCall', expr: callExpr}
+        ];
+        for (item in added)
+          cls.meta.add(item.name, [item.expr], pos);
+        final pair = genes.incremental.ModuleFingerprint.metaTextPair(cls.meta);
+        expectText('metaTextPair.full matches metaText',
+          genes.incremental.ModuleFingerprint.metaText(cls.meta), pair.full);
+        for (item in added) {
+          final expectedEntry = '@${item.name}(${haxe.macro.ExprTools.toString(item.expr)})';
+          if (pair.full.indexOf(expectedEntry) < 0)
+            fail('fastPrintExpr parity (${item.name})', expectedEntry,
+              pair.full);
+        }
+        final directBuf = new StringBuf();
+        genes.incremental.ModuleFingerprint.addClassDeclaration(directBuf, cls);
+        final precomputedBuf = new StringBuf();
+        genes.incremental.ModuleFingerprint.addClassDeclaration(precomputedBuf,
+          cls, null, pair.beforeDce);
+        expectText('addClassDeclaration with metaTextPair.beforeDce matches direct',
+          directBuf.toString(), precomputedBuf.toString());
+        expectText('ofDeclarations matches of',
+          genes.incremental.ModuleFingerprint.of([target], ['d1'], ['e1']),
+          genes.incremental.ModuleFingerprint.ofDeclarations([UDClass(cls)],
+            ['d1'], ['e1']));
+        // Verify `metaTextPair` newline-escaping branch when `:keep` is absent.
+        cls.meta.remove(':keep');
+        final pairNoKeep = genes.incremental.ModuleFingerprint.metaTextPair(cls.meta);
+        expectText('metaTextPair.full (no :keep) matches metaText',
+          genes.incremental.ModuleFingerprint.metaText(cls.meta),
+          pairNoKeep.full);
+        if (pairNoKeep.full.indexOf('\n') < 0)
+          fail('multiline probe precondition', 'raw newline in full metaText',
+            pairNoKeep.full);
+        if (pairNoKeep.beforeDce.indexOf('\n') >= 0
+          || pairNoKeep.beforeDce.indexOf('\\n') < 0)
+          fail('metaTextPair.beforeDce escapes newlines',
+            'escaped \\n without raw newline', pairNoKeep.beforeDce);
+        final directNoKeep = new StringBuf();
+        genes.incremental.ModuleFingerprint.addClassDeclaration(directNoKeep,
+          cls);
+        final preNoKeep = new StringBuf();
+        genes.incremental.ModuleFingerprint.addClassDeclaration(preNoKeep,
+          cls, null, pairNoKeep.beforeDce);
+        expectText('addClassDeclaration (no :keep, multiline) matches direct',
+          directNoKeep.toString(), preNoKeep.toString());
+        for (item in added)
+          cls.meta.remove(item.name);
       default:
     }
   }
@@ -1309,6 +1390,1181 @@ class CleanRuleProbe {
     cases++;
     if (actual == other)
       fail(name, 'a text other than ${other}', actual);
+  }
+
+  /**
+   * Verifies that `WarmFeatureGuard`'s `:genes.generate(N, nonce, key)`
+   * validator rejects copied foreign-declaration stamps and old
+   * macro-interpreter nonces, picks the oldest valid stamp regardless of
+   * prepend order, and that `GenerationChangeSet.provenDeclarationStamp`
+   * rejects `Twin`-style same-object failures, duplicate keys, and `@:rtti`
+   * aborts.
+   */
+  static function checkWarmGuardStamps(): Void {
+    final pos = Context.currentPos();
+    function makeMeta(entries: Array<haxe.macro.Expr.MetadataEntry>): haxe.macro.Type.MetaAccess {
+      return {
+        get: () -> entries,
+        extract: name -> [for (e in entries) if (e.name == name) e],
+        add: (_, _, _) -> {},
+        remove: _ -> {},
+        has: name -> {
+          for (e in entries)
+            if (e.name == name)
+              return true;
+          false;
+        }
+      };
+    }
+    function genEntry(gen: Int, nonce: String,
+        key: String): haxe.macro.Expr.MetadataEntry {
+      return {
+        name: ':genes.generate',
+        params: [
+          {expr: EConst(CInt(Std.string(gen))), pos: pos},
+          {expr: EConst(CString(nonce, DoubleQuotes)), pos: pos},
+          {expr: EConst(CString(key, DoubleQuotes)), pos: pos}
+        ],
+        pos: pos
+      };
+    }
+    final legacyOnly = makeMeta([
+      {
+        name: ':genes.generate',
+        params: [{expr: EConst(CInt('3')), pos: pos}],
+        pos: pos
+      }
+    ]);
+    expectBool('legacy 1-arg stamp is rejected', false,
+      genes.WarmFeatureGuard.hasValidGenerationStamp(legacyOnly, 'nonce-new',
+        'class:app.Clone'));
+    final copiedFromOwner = makeMeta([genEntry(1, 'nonce-new',
+      'class:app.Owner')]);
+    expectBool('foreign declKey stamp (Clone pattern) is rejected', false,
+      genes.WarmFeatureGuard.hasValidGenerationStamp(copiedFromOwner,
+        'nonce-new', 'class:app.Clone'));
+    final oldInterpreter = makeMeta([genEntry(3, 'nonce-old', 'class:app.A')]);
+    expectBool('old interpreter nonce collision at same generation is rejected',
+      false,
+      genes.WarmFeatureGuard.hasValidGenerationStamp(oldInterpreter,
+        'nonce-new', 'class:app.A'));
+    final mixedAndPrepended = makeMeta([
+      genEntry(5, 'nonce-new', 'class:app.A'),
+      genEntry(1, 'nonce-old', 'class:app.A'),
+      genEntry(2, 'nonce-new', 'class:app.Other'),
+      genEntry(3, 'nonce-new', 'class:app.A')
+    ]);
+    expectBool('valid current-nonce matching-key stamp is accepted', true,
+      genes.WarmFeatureGuard.hasValidGenerationStamp(mixedAndPrepended,
+        'nonce-new', 'class:app.A'));
+    expectText('oldest valid stamp selects minimum generation ignoring foreign/old',
+      'nonce-new:3', @:privateAccess
+      genes.WarmFeatureGuard.oldestGenerationStamp(mixedAndPrepended,
+        'nonce-new', 'class:app.A') ?? 'null');
+
+    final prevRequest = @:privateAccess GenerationChangeSet.requestNumber;
+    final prevRtti = @:privateAccess GenerationChangeSet.rttiAborted;
+    final prevStamps = @:privateAccess GenerationChangeSet.declarationStamps;
+    final prevDups = @:privateAccess GenerationChangeSet.duplicateDeclarationKeys;
+    final prevProofs = @:privateAccess GenerationChangeSet.objectProofs;
+    final prevFailures = @:privateAccess GenerationChangeSet.objectFailures;
+    try {
+      @:privateAccess GenerationChangeSet.requestNumber = 2;
+      @:privateAccess GenerationChangeSet.rttiAborted = false;
+      @:privateAccess GenerationChangeSet.declarationStamps = ['class:app.Twin' => 'n:1'];
+      @:privateAccess GenerationChangeSet.duplicateDeclarationKeys = new Map();
+      @:privateAccess GenerationChangeSet.objectProofs = ['class:app.Twin' => '1'];
+      @:privateAccess GenerationChangeSet.objectFailures = new Map();
+      expectText('provenDeclarationStamp returns epoch@proof when proven',
+        'n:1@1',
+        GenerationChangeSet.provenDeclarationStamp('class:app.Twin') ?? 'null');
+      GenerationChangeSet.recordSameObject('class:app.Twin', false, 1);
+      expectText('provenDeclarationStamp rejects Twin sameObject failure',
+        'null',
+        GenerationChangeSet.provenDeclarationStamp('class:app.Twin') ?? 'null');
+      @:privateAccess GenerationChangeSet.objectProofs = ['class:app.Twin' => '1'];
+      @:privateAccess GenerationChangeSet.objectFailures = new Map();
+      @:privateAccess GenerationChangeSet.duplicateDeclarationKeys = ['class:app.Twin' => true];
+      expectText('provenDeclarationStamp rejects duplicate key', 'null',
+        GenerationChangeSet.provenDeclarationStamp('class:app.Twin') ?? 'null');
+      @:privateAccess GenerationChangeSet.duplicateDeclarationKeys = new Map();
+      @:privateAccess GenerationChangeSet.rttiAborted = true;
+      expectText('provenDeclarationStamp rejects after wave-2 @:rtti abort',
+        'null',
+        GenerationChangeSet.provenDeclarationStamp('class:app.Twin') ?? 'null');
+    } catch (error:haxe.Exception) {
+      @:privateAccess GenerationChangeSet.requestNumber = prevRequest;
+      @:privateAccess GenerationChangeSet.rttiAborted = prevRtti;
+      @:privateAccess GenerationChangeSet.declarationStamps = prevStamps;
+      @:privateAccess GenerationChangeSet.duplicateDeclarationKeys = prevDups;
+      @:privateAccess GenerationChangeSet.objectProofs = prevProofs;
+      @:privateAccess GenerationChangeSet.objectFailures = prevFailures;
+      throw error;
+    }
+    @:privateAccess GenerationChangeSet.requestNumber = prevRequest;
+    @:privateAccess GenerationChangeSet.rttiAborted = prevRtti;
+    @:privateAccess GenerationChangeSet.declarationStamps = prevStamps;
+    @:privateAccess GenerationChangeSet.duplicateDeclarationKeys = prevDups;
+    @:privateAccess GenerationChangeSet.objectProofs = prevProofs;
+    @:privateAccess GenerationChangeSet.objectFailures = prevFailures;
+  }
+
+  /**
+   * Regression tests for Slice 6 caching helpers:
+   * - `ModuleFingerprint.recordClassRefName` preserves unique `ref.toString()`
+   *   mappings and marks colliding keys as `null` so `addClass` falls back to
+   *   `ref.get()`.
+   * - `OutputTransaction.safeScope` and `Generator.sentinelKeyFor` preserve
+   *   exact SHA-256 outputs across cache miss and cache hit.
+   */
+  static function checkSlice6Caching(): Void {
+    final map = new Map<String, Null<String>>();
+    genes.incremental.ModuleFingerprint.recordClassRefName(map, 'app.Box',
+      'app.Box.Box');
+    expectText('recordClassRefName stores unique mapping', 'app.Box.Box',
+      map.get('app.Box') ?? 'null');
+    genes.incremental.ModuleFingerprint.recordClassRefName(map, 'app.Box',
+      'app.Box.Box');
+    expectText('recordClassRefName is idempotent for same fullName',
+      'app.Box.Box', map.get('app.Box') ?? 'null');
+    genes.incremental.ModuleFingerprint.recordClassRefName(map, 'app.Box',
+      'app.Other.Box');
+    expectText('recordClassRefName marks collision as null', 'null',
+      map.get('app.Box') ?? 'null');
+    genes.incremental.ModuleFingerprint.recordClassRefName(map, 'app.Box',
+      'app.Box.Box');
+    expectText('recordClassRefName keeps collision poisoned as null', 'null',
+      map.get('app.Box') ?? 'null');
+
+    final expectedScope = 'index.tsx-' + haxe.crypto.Sha256.encode('index.tsx');
+    final scopeMiss = @:privateAccess genes.OutputTransaction.safeScope('index.tsx');
+    final scopeHit = @:privateAccess genes.OutputTransaction.safeScope('index.tsx');
+    expectText('OutputTransaction.safeScope exact SHA-256 on miss',
+      expectedScope, scopeMiss);
+    expectText('OutputTransaction.safeScope exact SHA-256 on hit',
+      expectedScope, scopeHit);
+
+    final samplePath = '/tmp/genes-slice6-sentinel/out/index.tsx';
+    final expectedSentinel = haxe.crypto.Sha256.encode(samplePath)
+      .substr(0, 20);
+    final sentinelMiss = @:privateAccess genes.Generator.sentinelKeyFor(samplePath);
+    final sentinelHit = @:privateAccess genes.Generator.sentinelKeyFor(samplePath);
+    expectText('Generator.sentinelKeyFor exact SHA-256 on miss',
+      expectedSentinel, sentinelMiss);
+    expectText('Generator.sentinelKeyFor exact SHA-256 on hit',
+      expectedSentinel, sentinelHit);
+
+    // Exercise bounded 64-entry cache reset on both SHA-256 memos without
+    // altering outputs after rollover.
+    for (i in 0...70) {
+      @:privateAccess genes.OutputTransaction.safeScope('roll-$i.ts');
+      @:privateAccess genes.Generator.sentinelKeyFor('/tmp/genes-s6-roll-$i/out.ts');
+    }
+    expectText('OutputTransaction.safeScope exact SHA-256 after cap reset',
+      expectedScope,
+      @:privateAccess genes.OutputTransaction.safeScope('index.tsx'));
+    expectText('Generator.sentinelKeyFor exact SHA-256 after cap reset',
+      expectedSentinel,
+      @:privateAccess genes.Generator.sentinelKeyFor(samplePath));
+  }
+
+  /**
+   * Regression tests for Slice 7 optimizations:
+   * - Direct typed `ModuleRequest.encodeCacheFactsPayload` JSON serializer
+   *   matches `haxe.Json.stringify` and round-trips through `decodeCacheFacts`
+   *   for plain paths, Windows backslashes, quotes, control chars, UTF-8,
+   *   and non-finite floats.
+   * - `ModuleRequest.importFilesOf` deduplicates same-directory sources
+   *   without altering the sorted `import.hx` result.
+   * - `AfterTypingPasses` wave unwrap bracket shares one unwrap inside the
+   *   bracket, re-unwraps on length mismatch, and resets outside the bracket.
+   * - `ProgramRoots.hasBeginListed` / `declarationless` fast-return empty.
+   */
+  static function checkSlice7(): Void {
+    final digests = new Map<String,
+      genes.incremental.ModuleRequest.SourceContent>();
+    digests.set('/proj/src/mr/Button.hx', {
+      digest: 'abc123',
+      stat: {
+        size: 412,
+        mtime: 1763190000123.5,
+        ctime: 1763190000456.0,
+        ino: 987654,
+        readAt: 1763190001000.25
+      }
+    });
+    digests.set('C:\\work\\café\\"q"\n\r\t\x08\x0c\x01\\A.hx', {
+      digest: 'missing',
+      stat: null
+    });
+    final alone = ['/proj/src/mr/Alone.hx'];
+    final roots = ['mr.Button'];
+    final deferred = ['/proj/src/mr/Def"1.hx'];
+    final encoded = genes.incremental.ModuleRequest.encodeCacheFactsPayload(2,
+      'def-key', 'proc-token', digests, alone, roots, deferred);
+    final decoded = @:privateAccess genes.incremental.ModuleRequest.decodeCacheFacts(encoded);
+    if (decoded == null) {
+      fail('encodeCacheFactsPayload round-trip', 'non-null CacheFacts', 'null');
+    } else {
+      expectText('encodeCacheFactsPayload defines', 'def-key', decoded.defines);
+      expectText('encodeCacheFactsPayload process', 'proc-token',
+        decoded.process);
+      expectText('encodeCacheFactsPayload typed count', '2',
+        Std.string(decoded.typed.length));
+      expectText('encodeCacheFactsPayload sorted key 0',
+        '/proj/src/mr/Button.hx', decoded.typed[0].file);
+      expectText('encodeCacheFactsPayload sorted key 1 (escaped)',
+        'C:\\work\\café\\"q"\n\r\t\x08\x0c\x01\\A.hx', decoded.typed[1].file);
+      expectText('encodeCacheFactsPayload stat size', '412',
+        decoded.typed[0].content.stat == null ? 'null' : Std.string(decoded.typed[0].content.stat.size));
+      expectText('encodeCacheFactsPayload deferred escaped',
+        '/proj/src/mr/Def"1.hx', decoded.deferred.join(','));
+    }
+    final expectedJson = haxe.Json.stringify({
+      format: 2,
+      defines: 'def-key',
+      process: 'proc-token',
+      typed: ([
+        [
+          '/proj/src/mr/Button.hx',
+          'abc123',
+          412,
+          1763190000123.5,
+          1763190000456.0,
+          987654,
+          1763190001000.25
+        ],
+        ['C:\\work\\café\\"q"\n\r\t\x08\x0c\x01\\A.hx', 'missing']
+      ] : Array<Array<Dynamic>>),
+      typedAlone: alone,
+      leftoverRoots: roots,
+      deferred: deferred
+    }) + '\n';
+    expectText('encodeCacheFactsPayload matches Json.stringify parsed value',
+      haxe.Json.stringify(haxe.Json.parse(expectedJson)),
+      haxe.Json.stringify(haxe.Json.parse(encoded)));
+
+    final nonFiniteDigests = new Map<String,
+      genes.incremental.ModuleRequest.SourceContent>();
+    nonFiniteDigests.set('/proj/src/BadFloat.hx', {
+      digest: 'f1',
+      stat: {
+        size: 1,
+        mtime: Math.NaN,
+        ctime: Math.POSITIVE_INFINITY,
+        ino: 2,
+        readAt: Math.NEGATIVE_INFINITY
+      }
+    });
+    nonFiniteDigests.set('/proj/src/Zero🚀\x00"q".hx', {
+      digest: 'z0',
+      stat: {
+        size: 0,
+        mtime: 0.0,
+        ctime: 0.0,
+        ino: 0,
+        readAt: 0.0
+      }
+    });
+    final nonFiniteEncoded = genes.incremental.ModuleRequest.encodeCacheFactsPayload(2,
+      'k', 'p', nonFiniteDigests, [], [], []);
+    final parsedNonFinite: Dynamic = haxe.Json.parse(nonFiniteEncoded);
+    final typedRows: Array<Dynamic> = Reflect.field(parsedNonFinite, 'typed');
+    final badRow: Array<Dynamic> = typedRows[0];
+    final zeroRow: Array<Dynamic> = typedRows[1];
+    expectText('encodeCacheFactsPayload encodes NaN as null', 'null',
+      Std.string(badRow[3]));
+    expectText('encodeCacheFactsPayload encodes +Inf as null', 'null',
+      Std.string(badRow[4]));
+    expectText('encodeCacheFactsPayload encodes -Inf as null', 'null',
+      Std.string(badRow[6]));
+    expectText('encodeCacheFactsPayload preserves 4-byte UTF-8 and NUL',
+      '/proj/src/Zero🚀\x00"q".hx', Std.string(zeroRow[0]));
+    expectText('encodeCacheFactsPayload encodes 0.0 cleanly', '0',
+      Std.string(zeroRow[3]));
+    final emptyEncoded = genes.incremental.ModuleRequest.encodeCacheFactsPayload(2,
+      '', '', new Map(), [], [], []);
+    expectText('encodeCacheFactsPayload empty digests',
+      '{"format":2,"defines":"","process":"","typed":[],"typedAlone":[],"leftoverRoots":[],"deferred":[]}\n',
+      emptyEncoded);
+
+    // `ModuleRequest.importFilesOf` deduplication parity.
+    expectText('importFilesOf empty list', '',
+      genes.incremental.ModuleRequest.importFilesOf([]).join(','));
+    final sampleA = 'src/genes/Generator.hx';
+    final sampleB = 'src/genes/Module.hx';
+    final sampleSub = 'src/genes/incremental/ModuleRequest.hx';
+    final singleImports = genes.incremental.ModuleRequest.importFilesOf([sampleA]);
+    final dupImports = genes.incremental.ModuleRequest.importFilesOf([sampleA, sampleB]);
+    expectText('importFilesOf dedupes same-directory sources',
+      singleImports.join('\n'), dupImports.join('\n'));
+    final dotEdgeImports = genes.incremental.ModuleRequest.importFilesOf(['src/genes/.', sampleA]);
+    expectText('importFilesOf does not skip file after trailing dot segment',
+      singleImports.join('\n'), dotEdgeImports.join('\n'));
+    final nestedImports = genes.incremental.ModuleRequest.importFilesOf([sampleA, sampleSub, sampleB]);
+    final nestedDirect = genes.incremental.ModuleRequest.importFilesOf([sampleSub]);
+    expectText('importFilesOf nested directory includes parent imports',
+      nestedDirect.join('\n'), nestedImports.join('\n'));
+
+    // `AfterTypingPasses` wave unwrap bracket lifecycle.
+    final typeOne: Array<haxe.macro.Type.ModuleType> = switch Context.getType('inc.TsTyped') {
+      case TInst(ref, _): [TClassDecl(ref)];
+      default: [];
+    };
+    final typeTwo: Array<haxe.macro.Type.ModuleType> = switch Context.getType('inc.Shade') {
+      case TAbstract(ref, _): typeOne.concat([TAbstract(ref)]);
+      default: typeOne;
+    };
+    genes.AfterTypingPasses.endWaveUnwrap();
+    final outside1 = genes.AfterTypingPasses.unwrapWave(typeOne);
+    final outside2 = genes.AfterTypingPasses.unwrapWave(typeOne);
+    expectText('unwrapWave outside bracket returns fresh array', 'true',
+      Std.string(outside1 != outside2));
+    genes.AfterTypingPasses.beginWaveUnwrap();
+    final inside1 = genes.AfterTypingPasses.unwrapWave(typeOne);
+    final inside2 = genes.AfterTypingPasses.unwrapWave(typeOne);
+    expectText('unwrapWave inside bracket reuses cached array', 'true',
+      Std.string(inside1 == inside2));
+    final insideDifferentLen = genes.AfterTypingPasses.unwrapWave(typeTwo);
+    expectText('unwrapWave re-unwraps on length mismatch',
+      Std.string(typeTwo.length), Std.string(insideDifferentLen.length));
+    genes.AfterTypingPasses.endWaveUnwrap();
+    final afterEnd = genes.AfterTypingPasses.unwrapWave(typeOne);
+    expectText('unwrapWave after endWaveUnwrap returns fresh array', 'true',
+      Std.string(afterEnd != inside1));
+
+    // `ProgramRoots.hasBeginListed` / `declarationless` empty fast path.
+    final prevBeginListed = @:privateAccess genes.incremental.ProgramRoots.beginListed;
+    try {
+      @:privateAccess genes.incremental.ProgramRoots.beginListed = new Map();
+      expectText('ProgramRoots.hasBeginListed false when empty', 'false',
+        Std.string(genes.incremental.ProgramRoots.hasBeginListed()));
+      expectText('ProgramRoots.declarationless empty fast path', '0',
+        Std.string(genes.incremental.ProgramRoots.declarationless(['inc.TsTyped'])
+          .length));
+    } catch (error:haxe.Exception) {
+      @:privateAccess genes.incremental.ProgramRoots.beginListed = prevBeginListed;
+      throw error;
+    }
+    @:privateAccess genes.incremental.ProgramRoots.beginListed = prevBeginListed;
+  }
+
+  /**
+   * Regression tests for Slice 8 (`genes-f8vc.14.34`):
+   * - `JsonWriter` typed report encoders match `haxe.Json.stringify` for
+   *   `AfterTypingReport`, `ShadowReport`, `ModuleRequestReport`, and
+   *   `ModuleRecordsReport` (populated, empty, nullable, indentation depths,
+   *   trailing newlines, raw RFC-8259 escapes, and non-finite floats).
+   * - `GenerationChangeSet.requestTypeParamMask` lifecycle guards and
+   *   `WarmFeatureGuard.clearTypeParamUsed` `:realPath` non-aliasing.
+   * - `ModuleFingerprint.add*DeclarationWithMask` text parity and exact
+   *   bitmasks, plus `metaTextPair` single-pass parity with `:keep`,
+   *   `EXCLUDED_META`, and multiline/deduplicated metadata.
+   * - `CallableSignaturePlan.build`/`merge`/`local` `EMPTY` and sibling
+   *   `TAnonymous` free-parameter traversal.
+   * - `ModuleRequest.importFilesOf` bare `.` / `..` handling.
+   */
+  static function checkSlice8(): Void {
+    final work: genes.incremental.RequestMeasure.RequestWorkCounts = {
+      afterTypingDeclarations: 10,
+      generateDeclarations: 20,
+      bodyReads: 3,
+      bodyFunctions: 2,
+      printerNodes: 40,
+      plannerNodes: 50,
+      factNodes: 60,
+      recordsRead: 7,
+      recordsWritten: 8
+    };
+    final measure: genes.incremental.RequestMeasure.RequestMeasureReport = {
+      format: 1,
+      cpuMs: 12.34,
+      words: 1234567.0,
+      minorCollections: 5,
+      processCpuStartMs: 1.5,
+      processCpuEndMs: 13.84,
+      unnamedCpuMs: 0.25,
+      work: work,
+      phases: [
+        {
+          name: 'genes.init',
+          calls: 1,
+          cpuMs: 1.25,
+          words: 50000.0,
+          work: work
+        },
+        {
+          name: 'genes.emit."quoted"\nline',
+          calls: 2,
+          cpuMs: Math.NaN,
+          words: Math.POSITIVE_INFINITY,
+          work: work
+        }
+      ]
+    };
+    final emptyPhasesMeasure: genes.incremental.RequestMeasure.RequestMeasureReport = {
+      format: 1,
+      cpuMs: 0.0,
+      words: Math.NEGATIVE_INFINITY,
+      minorCollections: 0,
+      processCpuStartMs: 0.0,
+      processCpuEndMs: 0.0,
+      unnamedCpuMs: 0.0,
+      work: work,
+      phases: []
+    };
+
+    // 1. AfterTypingReport (1-space indent: populated + empty/null/escapes).
+    final afterTyping: genes.incremental.GenerationChangeSet.AfterTypingReport = {
+      format: 3,
+      request: 4,
+      nonce: 'abc"123\\x\x08\x0c\r\t\n\x01',
+      mode: 'reuse',
+      reason: null,
+      session: 'same',
+      droppedRecords: 0,
+      declarations: 100,
+      classes: 50,
+      typedAgain: 2,
+      arrivedStamped: 98,
+      foreignStamps: 0,
+      typedAgainModules: ['mr.Button', 'mr."Quoted"'],
+      typedAgainModuleCount: 2,
+      stampMs: 1.23,
+      sessionKeyMs: 2.34,
+      memberListMs: 0.45,
+      walkMs: 3.56,
+      keptBodyReads: 0,
+      passTimes: [
+        {
+          pass: 'publicSurface',
+          classMs: 0.5,
+          declarationsMs: 0.25
+        }
+      ],
+      passesComplete: true,
+      passes: [
+        {
+          pass: 'publicSurface',
+          records: 10,
+          kept: 9,
+          rejected: 1,
+          rejectedByReason: {
+            noRecord: 0,
+            typedAgain: 1,
+            stampNamesOtherDeclaration: 0,
+            stampDiffers: 0,
+            otherObject: 0,
+            membersChanged: 0
+          },
+          rejectExamples: [{key: 'class:mr.Button', reason: 'typedAgain'}],
+          skipped: 9,
+          worked: 1,
+          written: 1,
+          compareFailures: [],
+          compareFailureCount: 0,
+          compareQueries: 0,
+          compareExplained: 1,
+          compareExplainedExamples: ['ok\tline'],
+          sameObjectTested: 9,
+          sameObjectMs: 0.12,
+          agedOut: 0,
+          uncommitted: 0,
+          replayMs: 0.34,
+          fullWork: null,
+          decisionMs: 0.56,
+          workMs: 0.78
+        }
+      ]
+    };
+    final encodedAT = genes.incremental.JsonWriter.encodeAfterTypingReport(afterTyping);
+    expectText('JsonWriter.encodeAfterTypingReport matches Json.stringify',
+      haxe.Json.stringify(haxe.Json.parse(haxe.Json.stringify(afterTyping,
+        null, ' ')
+        + '\n')),
+      haxe.Json.stringify(haxe.Json.parse(encodedAT)));
+    expectText('JsonWriter.encodeAfterTypingReport uses 1-space indent',
+      'true',
+      Std.string(StringTools.startsWith(encodedAT, '{\n "format": 3,')));
+    expectText('JsonWriter.encodeAfterTypingReport ends with newline', 'true',
+      Std.string(StringTools.endsWith(encodedAT, '\n}\n')));
+    expectText('JsonWriter.encodeAfterTypingReport nested indent depth 2..5',
+      'true',
+      Std.string(encodedAT.indexOf('\n  {\n   "pass": "publicSurface",') >= 0
+        && encodedAT.indexOf('\n   "rejectedByReason": {\n    "noRecord": 0,') >= 0
+        && encodedAT.indexOf('\n    {\n     "key": "class:mr.Button",') >= 0));
+    expectText('JsonWriter.encodeAfterTypingReport raw RFC-8259 escapes',
+      'true',
+      Std.string(encodedAT.indexOf('abc\\"123\\\\x\\b\\f\\r\\t\\n\\u0001') >= 0));
+
+    final emptyAT: genes.incremental.GenerationChangeSet.AfterTypingReport = {
+      format: 3,
+      request: 0,
+      nonce: '',
+      mode: 'off',
+      reason: 'off\x00',
+      session: 'none',
+      droppedRecords: 0,
+      declarations: 0,
+      classes: 0,
+      typedAgain: 0,
+      arrivedStamped: 0,
+      foreignStamps: 0,
+      typedAgainModules: [],
+      typedAgainModuleCount: 0,
+      stampMs: Math.NEGATIVE_INFINITY,
+      sessionKeyMs: 0.0,
+      memberListMs: 0.0,
+      walkMs: 0.0,
+      keptBodyReads: 0,
+      passTimes: [],
+      passesComplete: false,
+      passes: []
+    };
+    final encodedEmptyAT = genes.incremental.JsonWriter.encodeAfterTypingReport(emptyAT);
+    expectText('JsonWriter.encodeAfterTypingReport empty matches Json.stringify',
+      haxe.Json.stringify(haxe.Json.parse(haxe.Json.stringify(emptyAT, null,
+        ' ')
+        + '\n')),
+      haxe.Json.stringify(haxe.Json.parse(encodedEmptyAT)));
+    expectText('JsonWriter.encodeAfterTypingReport empty arrays and -Inf/NUL',
+      'true',
+      Std.string(encodedEmptyAT.indexOf('\n "typedAgainModules": [],') >= 0
+        && encodedEmptyAT.indexOf('\n "passTimes": [],') >= 0
+        && encodedEmptyAT.indexOf('\n "passes": []\n}\n') >= 0
+        && encodedEmptyAT.indexOf('\n "stampMs": null,') >= 0
+        && encodedEmptyAT.indexOf('"off\\u0000"') >= 0));
+
+    // 2. ShadowReport (2-space indent: populated + empty/null measure).
+    final shadow: genes.incremental.IncrementalShadow.ShadowReport = {
+      format: 7,
+      request: 2,
+      mode: 'reuse',
+      result: 'incremental',
+      reason: 'ok\n"line"',
+      refusal: null,
+      committed: true,
+      typedAgain: 1,
+      typedAgainModules: ['inc.Leaf'],
+      emitted: 12,
+      clean: 11,
+      dirty: 1,
+      replayable: 11,
+      replayed: 11,
+      replayedFiles: 22,
+      replayedBodyReads: 0,
+      skippedCleanModules: 10,
+      replayedModulesBuilt: 1,
+      planFallback: null,
+      sameObjectFailures: 0,
+      dirtyReasons: ['typed-again: 1'],
+      mismatches: [
+        {
+          module: 'inc.Leaf',
+          path: 'inc/Leaf.tsx',
+          kind: 'content',
+          line: 4,
+          stored: 'a',
+          staged: 'b'
+        }
+      ],
+      fallbackLookups: 0,
+      fallbackLookupModules: [],
+      unattributedReads: [],
+      reservedNamesChanged: false,
+      printWarnings: 0,
+      haxePrinterModules: 0,
+      haxePrinterModuleNames: [],
+      generationMs: 10.5,
+      cleanPlanMs: 1.2,
+      cleanEmitMs: 2.3,
+      replayMs: 0.4,
+      projectedGenerationMs: 7.0,
+      cacheBytes: 4096,
+      cacheAnswerBytes: 512,
+      cacheEntries: 12,
+      cacheStored: true,
+      stages: [
+        {
+          stage: 'inventory',
+          cleanMs: 0.1,
+          dirtyMs: 0.2,
+          notEmittedMs: 0.0
+        }
+      ],
+      overhead: {
+        changeSetMs: 1.0,
+        fingerprintMs: 2.0,
+        decideMs: 0.5,
+        planMs: 0.3,
+        recordMs: 0.2,
+        compareMs: 0.0,
+        cacheWriteMs: 0.1,
+        totalMs: 4.1
+      },
+      walk: {
+        pass: 'stored',
+        verdict: 'on-path',
+        left: null,
+        storedVisits: 11,
+        liveVisits: 1,
+        checkedVisits: 0,
+        missing: 0,
+        differs: 0,
+        stale: 0,
+        walksDiffer: null,
+        storedMs: 0.5,
+        liveMs: 0.2
+      },
+      audit: {
+        modules: 1,
+        seed: 7,
+        audited: ['inc.Box'],
+        mismatches: [],
+        ms: 0.3,
+        cacheDropped: false
+      },
+      modules: [
+        {
+          module: 'inc.Leaf',
+          state: 'dirty',
+          planMs: 0.4,
+          emitMs: 0.6,
+          usedHaxePrinter: false
+        }
+      ],
+      measure: measure
+    };
+    final encodedShadow = genes.incremental.JsonWriter.encodeShadowReport(shadow);
+    expectText('JsonWriter.encodeShadowReport matches Json.stringify',
+      haxe.Json.stringify(haxe.Json.parse(haxe.Json.stringify(shadow, null,
+        '  ')
+        + '\n')),
+      haxe.Json.stringify(haxe.Json.parse(encodedShadow)));
+    expectText('JsonWriter.encodeShadowReport uses 2-space indent & newline',
+      'true',
+      Std.string(StringTools.startsWith(encodedShadow, '{\n  "format": 7,')
+        && StringTools.endsWith(encodedShadow, '\n}\n')));
+    expectText('JsonWriter.encodeShadowReport nested indent depth 2..5',
+      'true',
+      Std.string(encodedShadow.indexOf('\n    {\n      "stage": "inventory",') >= 0
+        && encodedShadow.indexOf('\n    "work": {\n      "afterTypingDeclarations": 10,') >= 0
+        && encodedShadow.indexOf('\n      {\n        "name": "genes.init",') >= 0));
+
+    final emptyShadow: genes.incremental.IncrementalShadow.ShadowReport = {
+      format: 7,
+      request: 1,
+      mode: 'none',
+      result: 'off',
+      reason: null,
+      refusal: 'compare-needs-after-typing-reuse',
+      committed: false,
+      typedAgain: 0,
+      typedAgainModules: [],
+      emitted: 0,
+      clean: 0,
+      dirty: 0,
+      replayable: 0,
+      replayed: 0,
+      replayedFiles: 0,
+      replayedBodyReads: 0,
+      skippedCleanModules: 0,
+      replayedModulesBuilt: 0,
+      planFallback: 'none',
+      sameObjectFailures: 0,
+      dirtyReasons: [],
+      mismatches: [],
+      fallbackLookups: 0,
+      fallbackLookupModules: [],
+      unattributedReads: [],
+      reservedNamesChanged: false,
+      printWarnings: 0,
+      haxePrinterModules: 0,
+      haxePrinterModuleNames: [],
+      generationMs: 0.0,
+      cleanPlanMs: 0.0,
+      cleanEmitMs: 0.0,
+      replayMs: 0.0,
+      projectedGenerationMs: 0.0,
+      cacheBytes: 0,
+      cacheAnswerBytes: 0,
+      cacheEntries: 0,
+      cacheStored: false,
+      stages: [],
+      overhead: shadow.overhead,
+      walk: shadow.walk,
+      audit: {
+        modules: 0,
+        seed: 0,
+        audited: [],
+        mismatches: [],
+        ms: 0.0,
+        cacheDropped: false
+      },
+      modules: [],
+      measure: null
+    };
+    final encodedEmptyShadow = genes.incremental.JsonWriter.encodeShadowReport(emptyShadow);
+    expectText('JsonWriter.encodeShadowReport null-measure matches Json.stringify',
+      haxe.Json.stringify(haxe.Json.parse(haxe.Json.stringify(emptyShadow,
+        null, '  ')
+        + '\n')),
+      haxe.Json.stringify(haxe.Json.parse(encodedEmptyShadow)));
+    expectText('JsonWriter.encodeShadowReport empty arrays and null measure',
+      'true',
+      Std.string(encodedEmptyShadow.indexOf('\n  "stages": [],') >= 0
+        && encodedEmptyShadow.indexOf('\n  "modules": [],') >= 0
+        && encodedEmptyShadow.indexOf('\n  "measure": null\n}\n') >= 0));
+
+    // 3. ModuleRequestReport (with populated measure and null measure).
+    final modReq: genes.incremental.ModuleRequest.ModuleRequestReport = {
+      format: 3,
+      kind: 'module',
+      module: 'mr.Button',
+      result: 'preview',
+      refusal: null,
+      reason: null,
+      typedAgainModules: ['mr.Button'],
+      files: ['mr/Button.tsx'],
+      kept: 5,
+      generationMs: 4.2,
+      checkMs: 0.5,
+      rootMs: 0.3,
+      profileMs: 0.2,
+      dependencyListMs: 0.1,
+      newMacroStateModules: 0,
+      digestMs: 0.05,
+      hashedSources: [],
+      trustedSources: 18,
+      trustedIncludes: 1,
+      walkedIncludes: 0,
+      records: 'advanced',
+      measure: measure
+    };
+    final encodedModReq = genes.incremental.JsonWriter.encodeModuleRequestReport(modReq);
+    expectText('JsonWriter.encodeModuleRequestReport matches Json.stringify',
+      haxe.Json.stringify(haxe.Json.parse(haxe.Json.stringify(modReq, null,
+        '  ')
+        + '\n')),
+      haxe.Json.stringify(haxe.Json.parse(encodedModReq)));
+    expectText('JsonWriter.encodeModuleRequestReport 2-space indent & newline',
+      'true',
+      Std.string(StringTools.startsWith(encodedModReq, '{\n  "format": 3,')
+        && encodedModReq.indexOf('\n  "measure": {\n    "format": 1,') >= 0
+        && StringTools.endsWith(encodedModReq, '\n}\n')));
+
+    final modReqNull: genes.incremental.ModuleRequest.ModuleRequestReport = {
+      format: 3,
+      kind: 'module',
+      module: 'mr.Button',
+      result: 'refused',
+      refusal: 'bad\\refusal\r\x08\x0c',
+      reason: 'why',
+      typedAgainModules: [],
+      files: [],
+      kept: 0,
+      generationMs: 0.0,
+      checkMs: 0.0,
+      rootMs: 0.0,
+      profileMs: 0.0,
+      dependencyListMs: 0.0,
+      newMacroStateModules: 0,
+      digestMs: 0.0,
+      hashedSources: [],
+      trustedSources: 0,
+      trustedIncludes: 0,
+      walkedIncludes: 0,
+      records: 'kept',
+      measure: null
+    };
+    final encodedModReqNull = genes.incremental.JsonWriter.encodeModuleRequestReport(modReqNull);
+    expectText('JsonWriter.encodeModuleRequestReport null-measure matches',
+      haxe.Json.stringify(haxe.Json.parse(haxe.Json.stringify(modReqNull,
+        null, '  ')
+        + '\n')),
+      haxe.Json.stringify(haxe.Json.parse(encodedModReqNull)));
+    expectText('JsonWriter.encodeModuleRequestReport null measure & escapes',
+      'true',
+      Std.string(encodedModReqNull.indexOf('"bad\\\\refusal\\r\\b\\f"') >= 0
+        && encodedModReqNull.indexOf('\n  "files": [],') >= 0
+        && encodedModReqNull.indexOf('\n  "measure": null\n}\n') >= 0));
+
+    // 4. ModuleRecordsReport (null measure + populated measure with empty phases).
+    final modRec: genes.incremental.ModuleRequest.ModuleRecordsReport = {
+      format: 3,
+      stored: true,
+      reason: 'ok🚀\x00',
+      modules: 40,
+      walked: 1,
+      shapes: 1,
+      shapeMs: 0.4,
+      recordMs: 1.5,
+      digestMs: 0.2,
+      factsMs: 0.8,
+      profileMs: 0.3,
+      dependencyListMs: 0.1,
+      newMacroStateModules: 0,
+      advanced: 1,
+      advancedCheck: 'equal',
+      measure: null
+    };
+    final encodedModRec = genes.incremental.JsonWriter.encodeModuleRecordsReport(modRec);
+    expectText('JsonWriter.encodeModuleRecordsReport matches Json.stringify',
+      haxe.Json.stringify(haxe.Json.parse(haxe.Json.stringify(modRec, null,
+        '  ')
+        + '\n')),
+      haxe.Json.stringify(haxe.Json.parse(encodedModRec)));
+    expectText('JsonWriter.encodeModuleRecordsReport 2-space indent, NUL & newline',
+      'true',
+      Std.string(StringTools.startsWith(encodedModRec, '{\n  "format": 3,')
+        && encodedModRec.indexOf('"ok🚀\\u0000"') >= 0
+        && encodedModRec.indexOf('\n  "measure": null\n}\n') >= 0));
+
+    final modRecMeasured: genes.incremental.ModuleRequest.ModuleRecordsReport = {
+      format: 3,
+      stored: false,
+      reason: null,
+      modules: 0,
+      walked: 0,
+      shapes: 0,
+      shapeMs: 0.0,
+      recordMs: 0.0,
+      digestMs: 0.0,
+      factsMs: 0.0,
+      profileMs: 0.0,
+      dependencyListMs: 0.0,
+      newMacroStateModules: 0,
+      advanced: 0,
+      advancedCheck: 'none',
+      measure: emptyPhasesMeasure
+    };
+    final encodedModRecMeasured = genes.incremental.JsonWriter.encodeModuleRecordsReport(modRecMeasured);
+    expectText('JsonWriter.encodeModuleRecordsReport empty phases & -Inf',
+      'true',
+      Std.string(encodedModRecMeasured.indexOf('\n    "words": null,') >= 0
+        && encodedModRecMeasured.indexOf('\n    "phases": []\n  }\n}\n') >= 0));
+
+    // 5. `GenerationChangeSet.requestTypeParamMask` lifecycle invariants and
+    //    `WarmFeatureGuard.clearTypeParamUsed` `:realPath` non-aliasing.
+    final prevReqNum = @:privateAccess GenerationChangeSet.requestNumber;
+    final prevRtti = @:privateAccess GenerationChangeSet.rttiAborted;
+    final prevDups = @:privateAccess GenerationChangeSet.duplicateDeclarationKeys;
+    final prevMasks = @:privateAccess GenerationChangeSet.requestTypeParamMasks;
+    try {
+      final probeKey = 'class:inc.Constrained.Constrained';
+      @:privateAccess GenerationChangeSet.requestTypeParamMasks = [probeKey => 2, 'class:inc.Probe.Zero' => 0];
+      @:privateAccess GenerationChangeSet.duplicateDeclarationKeys = new Map();
+      @:privateAccess GenerationChangeSet.rttiAborted = false;
+      @:privateAccess GenerationChangeSet.requestNumber = 0;
+      expectText('requestTypeParamMask null when requestNumber == 0', 'null',
+        Std.string(GenerationChangeSet.requestTypeParamMask(probeKey)));
+
+      @:privateAccess GenerationChangeSet.requestNumber = 5;
+      expectText('requestTypeParamMask returns stored mask when active', '2',
+        Std.string(GenerationChangeSet.requestTypeParamMask(probeKey)));
+      expectText('requestTypeParamMask null for wave-2 unseen key', 'null',
+        Std.string(GenerationChangeSet.requestTypeParamMask('class:inc.Wave2.New')));
+
+      @:privateAccess GenerationChangeSet.duplicateDeclarationKeys.set(probeKey,
+        true);
+      expectText('requestTypeParamMask null for duplicate/foreign key',
+        'null', Std.string(GenerationChangeSet.requestTypeParamMask(probeKey)));
+      @:privateAccess GenerationChangeSet.duplicateDeclarationKeys.remove(probeKey);
+
+      @:privateAccess GenerationChangeSet.rttiAborted = true;
+      expectText('requestTypeParamMask null when rttiAborted', 'null',
+        Std.string(GenerationChangeSet.requestTypeParamMask(probeKey)));
+      @:privateAccess GenerationChangeSet.rttiAborted = false;
+
+      // Verify `@:realPath` bypasses both `requestTypeParamMask` and
+      // `typeParamMaskCache` even when pointing at a `mask == 0` key.
+      switch Context.getType('inc.Constrained') {
+        case TInst(ref, _):
+          final cls = ref.get();
+          var targetTpRef: Null<haxe.macro.Type.Ref<haxe.macro.Type.ClassType>> = null;
+          for (field in cls.statics.get())
+            if (field.name == 'measureConstraint' && field.params.length > 0) {
+              switch field.params[0].t {
+                case TInst(tpRef, _): targetTpRef = tpRef;
+                default:
+              }
+            }
+          if (targetTpRef == null) {
+            fail('inc.Constrained.measureConstraint type param', 'ClassType',
+              'null');
+          } else {
+            @:privateAccess GenerationChangeSet.requestTypeParamMasks.set(probeKey,
+              0);
+            final hadNative = cls.meta.has(':native');
+            final hadRealPath = cls.meta.has(':realPath');
+            if (!hadNative)
+              cls.meta.add(':native',
+                [{expr: EConst(CString('Alias', DoubleQuotes)), pos: cls.pos}],
+                cls.pos);
+            if (!hadRealPath)
+              cls.meta.add(':realPath', [
+                {
+                  expr: EConst(CString('inc.Constrained.Constrained',
+                    DoubleQuotes)),
+                  pos: cls.pos
+                }
+              ], cls.pos);
+            targetTpRef.get().meta.add(':used', [], cls.pos);
+            expectText('WarmFeatureGuard probe pre-check :used set', 'true',
+              Std.string(targetTpRef.get().meta.has(':used')));
+            @:privateAccess genes.WarmFeatureGuard.clearTypeParamUsed([TInst(ref,
+              [])]);
+            expectText('WarmFeatureGuard :realPath bypasses 0 mask and clears :used',
+              'false', Std.string(targetTpRef.get().meta.has(':used')));
+            if (!hadRealPath)
+              cls.meta.remove(':realPath');
+            if (!hadNative)
+              cls.meta.remove(':native');
+
+            // Without `:realPath`, real mask `2` also clears `:used` on static generic.
+            @:privateAccess GenerationChangeSet.requestTypeParamMasks.set(probeKey,
+              2);
+            targetTpRef.get().meta.add(':used', [], cls.pos);
+            @:privateAccess genes.WarmFeatureGuard.clearTypeParamUsed([TInst(ref,
+              [])]);
+            expectText('WarmFeatureGuard active mask 2 clears static :used',
+              'false', Std.string(targetTpRef.get().meta.has(':used')));
+          }
+        default:
+          fail('inc.Constrained lookup for WarmFeatureGuard', 'TInst', 'other');
+      }
+    } catch (error:haxe.Exception) {
+      @:privateAccess GenerationChangeSet.requestNumber = prevReqNum;
+      @:privateAccess GenerationChangeSet.rttiAborted = prevRtti;
+      @:privateAccess GenerationChangeSet.duplicateDeclarationKeys = prevDups;
+      @:privateAccess GenerationChangeSet.requestTypeParamMasks = prevMasks;
+      throw error;
+    }
+    @:privateAccess GenerationChangeSet.requestNumber = prevReqNum;
+    @:privateAccess GenerationChangeSet.rttiAborted = prevRtti;
+    @:privateAccess GenerationChangeSet.duplicateDeclarationKeys = prevDups;
+    @:privateAccess GenerationChangeSet.requestTypeParamMasks = prevMasks;
+
+    // 6. `ModuleFingerprint.add*DeclarationWithMask` parity and exact bitmasks.
+    switch Context.getType('inc.Constrained') {
+      case TInst(ref, _):
+        final cls = ref.get();
+        final plainBuf = new StringBuf();
+        final maskBuf = new StringBuf();
+        genes.incremental.ModuleFingerprint.addClassDeclaration(plainBuf, cls);
+        final mask = genes.incremental.ModuleFingerprint.addClassDeclarationWithMask(maskBuf,
+          cls);
+        expectText('addClassDeclarationWithMask text parity',
+          plainBuf.toString(), maskBuf.toString());
+        expectText('addClassDeclarationWithMask exact static mask (bit 2)',
+          '2', Std.string(mask));
+      default:
+        fail('inc.Constrained lookup', 'TInst', 'other');
+    }
+    switch Context.getType('Array') {
+      case TInst(ref, _):
+        final cls = ref.get();
+        final plainBuf = new StringBuf();
+        final maskBuf = new StringBuf();
+        genes.incremental.ModuleFingerprint.addClassDeclaration(plainBuf, cls);
+        final mask = genes.incremental.ModuleFingerprint.addClassDeclarationWithMask(maskBuf,
+          cls);
+        expectText('addClassDeclarationWithMask Array text parity',
+          plainBuf.toString(), maskBuf.toString());
+        expectText('addClassDeclarationWithMask detects instance method bit 4',
+          'true',
+          Std.string((mask & 4) != 0));
+      default:
+        fail('Array lookup', 'TInst', 'other');
+    }
+    switch Context.getType('inc.TsTyped') {
+      case TInst(ref, _):
+        final cls = ref.get();
+        final plainBuf = new StringBuf();
+        final maskBuf = new StringBuf();
+        genes.incremental.ModuleFingerprint.addClassDeclaration(plainBuf, cls);
+        final mask = genes.incremental.ModuleFingerprint.addClassDeclarationWithMask(maskBuf,
+          cls);
+        expectText('addClassDeclarationWithMask non-generic text parity',
+          plainBuf.toString(), maskBuf.toString());
+        expectText('addClassDeclarationWithMask non-generic mask is 0', '0',
+          Std.string(mask));
+        // `CallableSignaturePlan` EMPTY singleton, merge, local delegation, sibling TAnonymous.
+        final planA = genes.CallableSignaturePlan.build(cls, TInst(ref, []),
+          [], false);
+        final planB = genes.CallableSignaturePlan.build(cls, TInst(ref, []),
+          [], false);
+        final planStaticEmpty = genes.CallableSignaturePlan.build(cls,
+          TInst(ref, []), [], true);
+        final planMergedEmpty = genes.CallableSignaturePlan.merge([planA, planB]);
+        expectText('CallableSignaturePlan.build non-generic reuses EMPTY',
+          'true', Std.string(planA == planB && planA.isEmpty()));
+        expectText('CallableSignaturePlan.build static non-generic reuses EMPTY',
+          'true', Std.string(planStaticEmpty == planA));
+        expectText('CallableSignaturePlan.merge empty plans reuses EMPTY',
+          'true', Std.string(planMergedEmpty == planA));
+        expectText('CallableSignaturePlan EMPTY nameFor returns null', 'null',
+          Std.string(planA.nameFor(cls)));
+        switch Context.getType('inc.Constrained.ConstrainedBox') {
+          case TInst(boxRef, _):
+            final boxCls = boxRef.get();
+            final tp = boxCls.params[0];
+            final enclosing = genes.CallableSignaturePlan.build(boxCls,
+              TInst(boxRef, [tp.t]), [tp], false);
+            final localEmpty = genes.CallableSignaturePlan.local([],
+              enclosing, []);
+            switch tp.t {
+              case TInst(tpRef, _):
+                expectText('CallableSignaturePlan local empty delegates to enclosing',
+                  'T', Std.string(localEmpty.nameFor(tpRef.get())));
+              default:
+            }
+          default:
+        }
+        // Sibling `TAnonymous` branches share one `seenAnonymous` map cleanly.
+        switch Context.getType('inc.Constrained.Ranked') {
+          case TType(rankedRef, _):
+            final anonType = rankedRef.get().type;
+            final siblingPlan = genes.CallableSignaturePlan.build(cls,
+              TFun([{name: 'a', opt: false, t: anonType}, {name: 'b',
+                opt: false, t: anonType}],
+                anonType),
+              [], true);
+            expectText('CallableSignaturePlan sibling TAnonymous without free params is EMPTY',
+              'true', Std.string(siblingPlan == planA));
+          default:
+        }
+      default:
+        fail('inc.TsTyped lookup', 'TInst', 'other');
+    }
+    switch Context.getType('inc.Constrained.ConstrainedEnum') {
+      case TEnum(ref, _):
+        final enm = ref.get();
+        final plainBuf = new StringBuf();
+        final maskBuf = new StringBuf();
+        genes.incremental.ModuleFingerprint.addEnumDeclaration(plainBuf, enm);
+        final mask = genes.incremental.ModuleFingerprint.addEnumDeclarationWithMask(maskBuf,
+          enm);
+        expectText('addEnumDeclarationWithMask text parity (generic ctor)',
+          plainBuf.toString(), maskBuf.toString());
+        expectText('addEnumDeclarationWithMask mask is 1 when ctor has params',
+          '1',
+          Std.string(mask));
+      default:
+        fail('inc.Constrained.ConstrainedEnum lookup', 'TEnum', 'other');
+    }
+    switch Context.getType('inc.Constrained.ParamEnum') {
+      case TEnum(ref, _):
+        final enm = ref.get();
+        final plainBuf = new StringBuf();
+        final maskBuf = new StringBuf();
+        genes.incremental.ModuleFingerprint.addEnumDeclaration(plainBuf, enm);
+        final mask = genes.incremental.ModuleFingerprint.addEnumDeclarationWithMask(maskBuf,
+          enm);
+        expectText('addEnumDeclarationWithMask text parity (non-generic ctor)',
+          plainBuf.toString(), maskBuf.toString());
+        expectText('addEnumDeclarationWithMask mask is 0 when ctors have no params',
+          '0', Std.string(mask));
+      default:
+        fail('inc.Constrained.ParamEnum lookup', 'TEnum', 'other');
+    }
+    switch Context.getType('inc.Constrained.Ranked') {
+      case TType(ref, _):
+        final def = ref.get();
+        final plainBuf = new StringBuf();
+        final maskBuf = new StringBuf();
+        genes.incremental.ModuleFingerprint.addTypedefDeclaration(plainBuf,
+          def);
+        final mask = genes.incremental.ModuleFingerprint.addTypedefDeclarationWithMask(maskBuf,
+          def);
+        expectText('addTypedefDeclarationWithMask text parity (plain anon)',
+          plainBuf.toString(), maskBuf.toString());
+        expectText('addTypedefDeclarationWithMask mask is 0 for plain anon typedef',
+          '0', Std.string(mask));
+      default:
+        fail('inc.Constrained.Ranked lookup', 'TType', 'other');
+    }
+    switch Context.getType('inc.FableProbe.FableApi') {
+      case TType(ref, _):
+        final def = ref.get();
+        final plainBuf = new StringBuf();
+        final maskBuf = new StringBuf();
+        genes.incremental.ModuleFingerprint.addTypedefDeclaration(plainBuf,
+          def);
+        final mask = genes.incremental.ModuleFingerprint.addTypedefDeclarationWithMask(maskBuf,
+          def);
+        expectText('addTypedefDeclarationWithMask text parity (generic field)',
+          plainBuf.toString(), maskBuf.toString());
+        expectText('addTypedefDeclarationWithMask mask is 1 for generic anon field',
+          '1', Std.string(mask));
+      default:
+        fail('inc.FableProbe.FableApi lookup', 'TType', 'other');
+    }
+
+    // 7. `metaTextPair` single-pass parity when `:keep` is present alongside
+    //    `EXCLUDED_META`, multiline args, and `:keep`-only metadata.
+    switch Context.getType('inc.TsTyped') {
+      case TInst(ref, _):
+        final cls = ref.get();
+        final hadKeep = cls.meta.has(':keep');
+        final hadUsed = cls.meta.has(':used');
+        if (!hadKeep)
+          cls.meta.add(':keep', [], cls.pos);
+        if (!hadUsed)
+          cls.meta.add(':used', [], cls.pos);
+        cls.meta.add(':probeMulti',
+          [{expr: EConst(CString('a\nb', DoubleQuotes)), pos: cls.pos}],
+          cls.pos);
+        cls.meta.add(':probeMulti',
+          [{expr: EConst(CString('a\\nb', DoubleQuotes)), pos: cls.pos}],
+          cls.pos);
+        final pair = genes.incremental.ModuleFingerprint.metaTextPair(cls.meta);
+        expectText('metaTextPair full matches metaText(false) with :keep/multiline',
+          genes.incremental.ModuleFingerprint.metaText(cls.meta, false),
+          pair.full);
+        expectText('metaTextPair beforeDce matches beforeDceMetaText with :keep/multiline',
+          genes.incremental.ModuleFingerprint.beforeDceMetaText(cls.meta.get()),
+          pair.beforeDce);
+        cls.meta.remove(':probeMulti');
+        if (!hadUsed)
+          cls.meta.remove(':used');
+        if (!hadKeep)
+          cls.meta.remove(':keep');
+      default:
+    }
+    switch Context.getType('inc.Constrained.ParamEnum') {
+      case TEnum(ref, _):
+        final enm = ref.get();
+        final ctor = enm.constructs.get('Wrap');
+        if (ctor == null) {
+          fail('inc.Constrained.ParamEnum.Wrap lookup', 'EnumField', 'null');
+        } else {
+          final hadKeep = ctor.meta.has(':keep');
+          if (!hadKeep)
+            ctor.meta.add(':keep', [], ctor.pos);
+          final pair = genes.incremental.ModuleFingerprint.metaTextPair(ctor.meta);
+          expectText('metaTextPair :keep-only full matches metaText(false)',
+            genes.incremental.ModuleFingerprint.metaText(ctor.meta, false),
+            pair.full);
+          expectText('metaTextPair :keep-only beforeDce matches beforeDceMetaText',
+            genes.incremental.ModuleFingerprint.beforeDceMetaText(ctor.meta.get()),
+            pair.beforeDce);
+          expectText('metaTextPair :keep-only has non-empty full and empty beforeDce',
+            'true', Std.string(pair.full == ' @:keep' && pair.beforeDce == ''));
+          if (!hadKeep)
+            ctor.meta.remove(':keep');
+        }
+      default:
+    }
+
+    // 8. `importFilesOf` with bare `.` and `..` does not poison `seenSourceDirs`.
+    final sampleA = 'src/genes/Generator.hx';
+    final bareDotImports = genes.incremental.ModuleRequest.importFilesOf(['.', '..', sampleA]);
+    final singleImports = genes.incremental.ModuleRequest.importFilesOf([sampleA]);
+    for (imp in singleImports) {
+      expectText('importFilesOf bare dot preserves $imp', 'true',
+        Std.string(bareDotImports.indexOf(imp) >= 0));
+    }
   }
 
   static function fail(name: String, wanted: String, actual: String): Void {

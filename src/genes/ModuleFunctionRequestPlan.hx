@@ -80,8 +80,12 @@ class ModuleFunctionRequestPlan {
     final field = fields.find(candidate -> candidate.isStatic
       && candidate.name == sourceField.name);
     if (field == null) {
-      return CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-OWNER-007: '
-        + '@:genes.moduleFunction on ${owner.name}.${sourceField.name} did '
+      return
+        CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-OWNER-007: @:genes.moduleFunction on '
+        + owner.name
+        + '.'
+        + sourceField.name
+        + ' did '
         + 'not resolve to one retained normalized static field',
         sourceField.pos);
     }
