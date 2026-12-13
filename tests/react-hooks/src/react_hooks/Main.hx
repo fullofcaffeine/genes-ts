@@ -175,6 +175,9 @@ class Main {
     final formatterHook = CallableStateReplacement.useFormatter;
     final optionalFormatterHook = CallableStateReplacement.useOptionalFormatter;
     final formattedLabel = CallableStateReplacement.FormattedLabel;
+    final signupPage = Signup.SignupPage;
+    final browserVisitors = Signup.useBrowserVisitorCount;
+    final instantSignup = Signup.useInstantSignup;
     if (counter == null || projectedCounter == null || label == null
       || list == null || computed == null || component == null
       || typeOnlyComponent == null || optionalTypeOnlyComponent == null
@@ -193,7 +196,8 @@ class Main {
       || opaqueSiblingProjection == null || customState == null
       || customStateConsumer == null || stateInitialization == null
       || keyedLists == null || formatterHook == null
-      || optionalFormatterHook == null || formattedLabel == null) {
+      || optionalFormatterHook == null || formattedLabel == null
+      || signupPage == null || browserVisitors == null || instantSignup == null) {
       throw "React Hook functions were not retained";
     }
   }
