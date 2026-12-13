@@ -186,10 +186,77 @@ final class ReactStateProjectionPlan {
    */
   public function currentValueType(expression: TypedExpr): Null<Type> {
     final access = accesses.get(expression);
-    if (access == null || access.access != CurrentValue
-      || initializationPlan == null)
+    if (access == null || access.access != CurrentValue)
       return null;
-    final entry = entries.get(access.local.id);
+    return declaredValueType(access.local);
+  }
+
+  /**
+   * Returns the State value type that a projected callable replacement must
+   * name as its explicit TypeScript type argument.
+   *
+   * Why: `State.set(next)` lowers a possibly callable `next` to
+   * `StateRuntime.replaceCallable(dispatch, next)`, declared as
+   * `replaceCallable<Value>(dispatch: Dispatch<SetStateAction<Value>>,
+   * next: Value)`. A whole-State local passes `state[1]`, whose type is
+   * genes' own `Dispatch<SetStateAction<T>>` alias, so TypeScript reads `T`
+   * straight from the matching alias. A projected local passes React's native
+   * `setState` instead. React's `SetStateAction<T>` is a different alias with
+   * the same shape, `T | ((prevState: T) => T)`, so TypeScript compares the
+   * union members structurally. When `T` is itself a function such as
+   * `(text: string) => string`, the updater member wins and TypeScript selects
+   * `string`, then rejects the call (TS2345).
+   *
+   * What: for a `replaceCallable` call whose dispatcher argument is an
+   * admitted projected dispatcher, this returns the same declaration-owned
+   * value type that the projected `useState<T>(...)` call already prints.
+   * The emitter then writes `replaceCallable<T>(setState, next)`, so the type
+   * no longer depends on TypeScript inference. Every other call returns
+   * `null` and keeps its current output, including whole-State fallbacks.
+   *
+   * How: the dispatcher argument is looked up in the frozen exact-access map
+   * first. The plan admits a dispatcher in argument position only for the
+   * exact helper, so ordinary calls stop after one map lookup. The callee is
+   * still checked against the same helper declaration before a type is
+   * granted. The type was validated by `ReactStateInitializationPlan` and is
+   * already among the module's referenced types, so printing it adds no
+   * import or dependency decision.
+   */
+  public function callableReplacementType(call: Null<TypedExpr>): Null<Type> {
+    if (call == null || !containsDispatcher)
+      return null;
+    final parts = switch call.expr {
+      case TCall(callee, arguments) if (arguments.length > 0):
+        {callee: callee, dispatcher: arguments[0]};
+      default:
+        return null;
+    }
+    final access = projectedAccessThroughShells(parts.dispatcher);
+    if (access == null || access.access != Dispatcher)
+      return null;
+    if (!ReactStateProjectionPlanBuilder.isExactCallableReplacement(parts.callee))
+      return null;
+    return declaredValueType(access.local);
+  }
+
+  /** Finds an admitted access below shells that the plan walk also skips. */
+  function projectedAccessThroughShells(expression: TypedExpr): Null<ReactStateProjectedAccessDecision> {
+    final access = accesses.get(expression);
+    if (access != null)
+      return access;
+    return switch expression.expr {
+      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
+        projectedAccessThroughShells(inner);
+      default:
+        null;
+    }
+  }
+
+  /** Returns the initialization witness type of one projected declaration. */
+  function declaredValueType(local: TVar): Null<Type> {
+    if (initializationPlan == null)
+      return null;
+    final entry = entries.get(local.id);
     if (entry == null)
       return null;
     final initial = initializationPlan.forDeclaration(entry.declaration,
@@ -459,7 +526,7 @@ private final class ReactStateProjectionPlanBuilder {
   }
 
   /** Recognizes the one helper that safely wraps callable replacements. */
-  static function isExactCallableReplacement(expression: TypedExpr): Bool {
+  public static function isExactCallableReplacement(expression: TypedExpr): Bool {
     return switch unwrap(expression).expr {
       case TField(_, FStatic(ownerRef, fieldRef)): final owner = ownerRef.get(); owner.module == 'genes.react.StateRuntime' && DirectModuleBinding.isModuleFieldsOwner(owner) && fieldRef.get()
           .name == 'replaceCallable';

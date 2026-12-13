@@ -172,6 +172,9 @@ class Main {
     final customState = StateProjectionFallbacks.useCustomState;
     final customStateConsumer = StateProjectionFallbacks.useCustomStateConsumer;
     final keyedLists = ListKeys.keyedMap;
+    final formatterHook = CallableStateReplacement.useFormatter;
+    final optionalFormatterHook = CallableStateReplacement.useOptionalFormatter;
+    final formattedLabel = CallableStateReplacement.FormattedLabel;
     if (counter == null || projectedCounter == null || label == null
       || list == null || computed == null || component == null
       || typeOnlyComponent == null || optionalTypeOnlyComponent == null
@@ -189,7 +192,8 @@ class Main {
       || opaqueInitializerFallback == null
       || opaqueSiblingProjection == null || customState == null
       || customStateConsumer == null || stateInitialization == null
-      || keyedLists == null) {
+      || keyedLists == null || formatterHook == null
+      || optionalFormatterHook == null || formattedLabel == null) {
       throw "React Hook functions were not retained";
     }
   }
