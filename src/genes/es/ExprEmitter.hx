@@ -1427,6 +1427,13 @@ class ExprEmitter extends Emitter {
     return switch value.expr {
       case TMeta(_, inner) | TCast(inner, null):
         isPrimaryForLeadingComment(inner);
+      // Syntax intrinsics can emit operators even without template arguments.
+      // Keep their entire result together without parsing the raw text.
+      case TCall({expr: TField(_, FStatic(owner, _))}, _)
+        if (owner.get().module == 'js.Syntax'):
+        false;
+      case TCall({expr: TIdent('__js__' | '__typeof__')}, _):
+        false;
       case TConst(_) | TLocal(_) | TField(_, _) | TArray(_, _) | TCall(_, _) |
         TNew(_, _, _) | TArrayDecl(_) | TTypeExpr(_) | TParenthesis(_) |
         TIdent(_):

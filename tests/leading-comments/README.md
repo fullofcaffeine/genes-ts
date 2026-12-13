@@ -10,6 +10,9 @@ bundlers read `@__PURE__` before calls.
 marks a non-primary value that must stay one operand (`2 * (a + b)`), marks a
 call used as a statement, marks one branch of a conditional, and marks a
 native `await`, which must stay grouped under `.length`.
+`kindLength` reads the length of the string that `typeof` returns. `rawSum`
+multiplies a sum that a literal `js.Syntax.code` template supplies. Both
+calls emit operators, so the marked value must stay grouped.
 `scripts/test-leading-comments.ts` compares the generated TypeScript and
 classic JavaScript with the reviewed files under `intended/`, type-checks the
 TypeScript on every supported TypeScript lane, and runs both profiles against

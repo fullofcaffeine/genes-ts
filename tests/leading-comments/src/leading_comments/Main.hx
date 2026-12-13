@@ -44,6 +44,18 @@ class Main {
   }
 
   @:keep
+  public static function kindLength(value: String): Int {
+    return LeadingComment.value("kind", js.Syntax.typeof(value)).length;
+  }
+
+  @:keep
+  public static function rawSum(): Int {
+    // This constant template exercises a raw operator without placeholders.
+    // Both operands are numbers and the host expression has no side effects.
+    return 2 * LeadingComment.value("raw sum", js.Syntax.code("3 + 4"));
+  }
+
+  @:keep
   public static function statement(): Void {
     LeadingComment.value("called for its effect", greet("statement"));
   }
@@ -64,7 +76,7 @@ class Main {
   /**
    * Prints one deterministic report.
    *
-   * `js.Syntax.code` is confined to this fixture statement because Haxe has no
+   * This final `js.Syntax.code` prints the report because Haxe has no
    * target-neutral Node console value. Its sole argument is an already
    * serialized `String`; it does not take part in the feature under test.
    */
@@ -80,6 +92,8 @@ class Main {
         translated: translated,
         plain: plain,
         grouped: grouped,
+        kindLength: kindLength("x"),
+        rawSum: rawSum(),
         chosen: chosen,
         awaited: length,
         events: events

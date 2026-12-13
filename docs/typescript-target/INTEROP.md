@@ -247,7 +247,10 @@ call, import, or runtime value exists. A value that is not a primary
 expression is printed in parentheses so it stays one operand:
 `2 * LeadingComment.value("sum", a + b)` prints `2 * /* sum */ (a + b)`, and
 a native await, `LeadingComment.value("c", await(p)).length`, prints
-`/* c */ (await p).length`. When Haxe lowers the value first, as it does for
+`/* c */ (await p).length`. The same rule groups `js.Syntax` expressions.
+For example, `LeadingComment.value("kind", js.Syntax.typeof(x)).length`
+prints `/* kind */ (typeof(x)).length` so the property belongs to the result
+of `typeof`. When Haxe lowers the value first, as it does for
 a block or a `switch` used as a value, the comment leads the lowered result
 (the temporary that holds it), not the original call; an extractor then
 sees no call after the comment, so mark the call itself.

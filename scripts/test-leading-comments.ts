@@ -68,6 +68,8 @@ const expected = {
   translated: "Hello Ada",
   plain: "Hello plain",
   grouped: 14,
+  kindLength: 6, // (typeof "x").length counts the characters in "string".
+  rawSum: 14, // The literal template must also stay one operand of multiplication.
   chosen: "Hello first|Hello second",
   awaited: 4,
   events: ["Ada", "plain", "first", "second", "statement"]

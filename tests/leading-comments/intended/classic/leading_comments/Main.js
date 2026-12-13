@@ -30,6 +30,12 @@ class Main {
 	static grouped(a, b) {
 		return 2 * /* a sum, kept as one operand */ (a + b);
 	}
+	static kindLength(value) {
+		return /* kind */ (typeof(value)).length;
+	}
+	static rawSum() {
+		return 2 * /* raw sum */ (3 + 4);
+	}
 	static statement() {
 		/* called for its effect */ Main.greet("statement");
 	}
@@ -47,7 +53,7 @@ class Main {
 	/**
 	 * Prints one deterministic report.
 	 *
-	 * `js.Syntax.code` is confined to this fixture statement because Haxe has no
+	 * This final `js.Syntax.code` prints the report because Haxe has no
 	 * target-neutral Node console value. Its sole argument is an already
 	 * serialized `String`; it does not take part in the feature under test.
 	 */
@@ -59,7 +65,7 @@ class Main {
 		Main.statement();
 		const events = Main.events.slice();
 		Main.awaited().then(function (length) {
-			const report = {"translated": translated, "plain": plain, "grouped": grouped, "chosen": chosen, "awaited": length, "events": events};
+			const report = {"translated": translated, "plain": plain, "grouped": grouped, "kindLength": Main.kindLength("x"), "rawSum": Main.rawSum(), "chosen": chosen, "awaited": length, "events": events};
 			return console.log(JSON.stringify(report));
 		});
 	}
