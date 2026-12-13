@@ -6,6 +6,7 @@ import haxe.macro.Context;
 import haxe.macro.Expr.Constant;
 import haxe.macro.Expr.ExprDef;
 import haxe.macro.Type;
+import haxe.crypto.Sha1;
 import haxe.crypto.Sha256;
 import haxe.io.Path;
 import genes.es.ModuleEmitter;
@@ -1196,12 +1197,27 @@ class Generator {
     endRootsTimer();
     final outputFolder = ModuleRequest.absoluteFolder(outputFile);
     final hasMain = haxeApi.main != null;
-    final declarations = ModuleRequest.typesOf(haxeApi.types, target);
-    final hasOwn = hasEmittableDeclarations(declarations);
+    final unwrappedApi = genes.incremental.ModuleFingerprint.unwrapTypes(haxeApi.types);
+    final declarations: Array<Type> = [];
+    final targetDecls: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration> = [];
+    for (index => decl in unwrappedApi) {
+      final declModule: Null<String> = switch decl {
+        case UDClass(cls): cls.module;
+        case UDEnum(enm): enm.module;
+        case UDTypedef(def): def.module;
+        case UDAbstract(abs): abs.module;
+        case UDOther: null;
+      };
+      if (declModule == target) {
+        declarations.push(haxeApi.types[index]);
+        targetDecls.push(decl);
+      }
+    }
+    final hasOwn = hasEmittableUnwrapped(targetDecls);
     final targetTypes = (hasOwn && target != output) ? declarations : [];
     var checkSeconds = 0.0;
     function finishRefusal(refusal: genes.incremental.ModuleRequest.ModuleRefusal): Void {
-      final kept = ModuleRequest.keptLines(declarations).length;
+      final kept = ModuleRequest.keptLinesDeclarations(targetDecls).length;
       outputTransaction.abort();
       // Leave no file of an earlier preview in the folder: publish an empty
       // tree, but only into a folder that is not the program's.
@@ -1219,7 +1235,7 @@ class Generator {
     final stage1Start = haxe.Timer.stamp();
     final endStage1Timer = timer('genes.module.check');
     final prePlan = ModuleRequest.decideBeforePlan(target, output,
-      targetTypes, haxeApi.types, outputFolder, hasMain);
+      targetTypes, haxeApi.types, outputFolder, hasMain, unwrappedApi);
     endStage1Timer();
     checkSeconds += haxe.Timer.stamp() - stage1Start;
     if (prePlan.refusal != null) {
@@ -1249,7 +1265,6 @@ class Generator {
     // The member lists of this request are compared with the stored ones,
     // which name the declarations of the generator's list
     // (`IncrementalShadow.listed`).
-    final unwrappedApi = genes.incremental.ModuleFingerprint.unwrapTypes(haxeApi.types);
     IncrementalShadow.listPreview(haxeApi.types, unwrappedApi);
     final toGenerate = typesPerModule(haxeApi.types, unwrappedApi);
     final guardedApi = WarmFeatureGuard.beginRequest(haxeApi, toGenerate,
@@ -1530,7 +1545,7 @@ class Generator {
     endStage4Timer();
     checkSeconds += haxe.Timer.stamp() - stage4Start;
     final files = IncrementalShadow.recordedModule(target).files;
-    final kept = ModuleRequest.keptLines(declarations).length;
+    final kept = ModuleRequest.keptLinesDeclarations(targetDecls).length;
     if (refusal != null) {
       finishRefusal(refusal);
       return;
@@ -1556,15 +1571,36 @@ class Generator {
    * True when `declarations` contains at least one declaration that
    * `typesPerModule` keeps (a non-extern class, non-extern enum, or typedef).
    */
-  static function hasEmittableDeclarations(declarations: Array<Type>): Bool {
-    for (type in declarations)
-      switch type {
-        case TInst(_.get() => {isExtern: false}, _) |
-          TEnum(_.get() => {isExtern: false}, _) | TType(_, _):
+  static function hasEmittableUnwrapped(declarations: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): Bool {
+    for (decl in declarations)
+      switch decl {
+        case UDClass(cls) if (!cls.isExtern):
+          return true;
+        case UDEnum(enm) if (!enm.isExtern):
+          return true;
+        case UDTypedef(_):
           return true;
         default:
       }
     return false;
+  }
+
+  static inline final SENTINEL_KEY_CACHE_LIMIT = 64;
+  @:persistent static var sentinelKeyCache: Map<String, String> = new Map();
+  @:persistent static var sentinelKeyCacheCount = 0;
+
+  static function sentinelKeyFor(absPath: String): String {
+    final cached = sentinelKeyCache.get(absPath);
+    if (cached != null)
+      return cached;
+    final key = Sha256.encode(absPath).substr(0, 20);
+    if (sentinelKeyCacheCount >= SENTINEL_KEY_CACHE_LIMIT) {
+      sentinelKeyCache = new Map();
+      sentinelKeyCacheCount = 0;
+    }
+    sentinelKeyCache.set(absPath, key);
+    sentinelKeyCacheCount++;
+    return key;
   }
 
   /**
@@ -1576,7 +1612,7 @@ class Generator {
     final known = generationNonceValue;
     if (known != null)
       return known;
-    final created = Sha256.encode(Std.string(Sys.time())
+    final created = Sha1.encode(Std.string(Sys.time())
       + ':'
       + Std.string(Std.random(0x3FFFFFFF))
       + ':'
@@ -1947,17 +1983,20 @@ class Generator {
       // A second `Generator.use()` in one request must not register a second
       // capture: each module list would then hold every declaration twice.
       if (!alreadyInstalled) {
+        AfterTypingPasses.endWaveUnwrap();
         TypedModuleInventory.install();
         WarmMonomorphGuard.installCommitOnly();
         WarmMacroDefinerGuard.installCommitOnly();
-        // Share one `ref.get()` pass across `WarmMacroDefinerGuard` and
-        // `WarmMonomorphGuard` in their exact original order; neither calls
-        // `Context.error` or relies on duplicate registration.
+        Context.onAfterTyping(_ -> AfterTypingPasses.endWaveUnwrap());
+        // Share one `ref.get()` pass across `AfterTypingPasses`,
+        // `ModuleDirectivePlan`, `WarmMacroDefinerGuard`, and
+        // `WarmMonomorphGuard` in their exact original order; neither warm
+        // guard calls `Context.error` or relies on duplicate registration.
         Context.onAfterTyping(types -> {
           if (!WarmMacroDefinerGuard.isEnabled()
             && !WarmMonomorphGuard.isEnabled())
             return;
-          final unwrapped = genes.incremental.ModuleFingerprint.unwrapModuleTypes(types);
+          final unwrapped = AfterTypingPasses.unwrapWave(types);
           WarmMacroDefinerGuard.onAfterTypingUnwrapped(types, unwrapped);
           WarmMonomorphGuard.onAfterTypingUnwrapped(unwrapped);
         });
@@ -1969,7 +2008,7 @@ class Generator {
       // Kept outside `if (!alreadyInstalled)` with its own `onAfterTyping`
       // callback so `Context.error` on invalid directives stays isolated from
       // other guards and double `Generator.use()` keeps its diagnostic order.
-      ModuleDirectivePlan.install();
+      ModuleDirectivePlan.install(!alreadyInstalled);
       // TypeScript implementation output and classic declaration output both
       // need source-level signatures captured before runtime-oriented DCE.
       if (Context.defined('genes.ts') || Context.defined('dts')
@@ -1977,6 +2016,8 @@ class Generator {
         genes.PublicSurface.install();
         genes.ts.SignatureCache.install();
       }
+      if (!alreadyInstalled)
+        Context.onAfterTyping(_ -> AfterTypingPasses.beginWaveUnwrap());
       Compiler.include('genes.Register');
       final typeScriptProfile = Context.defined('genes.ts');
       Context.onGenerate(types -> {
@@ -2189,7 +2230,7 @@ class Generator {
     // previously good Genes tree.
     final sentinelSeed = requestedOutput.trim().length == 0
       || requestedOutput.indexOf('\x00') >= 0 ? compilerOutput : requestedOutput;
-    final key = Sha256.encode(absolutePath(sentinelSeed)).substr(0, 20);
+    final key = sentinelKeyFor(absolutePath(sentinelSeed));
     compilerSentinelFile = Path.join([temporaryRoot, 'genes-haxe-output-$key.tmp']);
     Compiler.setOutput(compilerSentinelFile);
     validateOutputDescriptor(descriptorRead);

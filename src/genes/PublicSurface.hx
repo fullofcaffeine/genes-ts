@@ -577,15 +577,19 @@ class PublicSurface {
   /** Captures the typedefs of the `onAfterTyping` declaration list. */
   static function captureTypedefs(declarations: AfterTypingDeclarations): Void {
     final stamps = declarations.stamps;
+    final unwrapped = declarations.unwrapped;
     for (index => type in declarations.types) {
       switch type {
         case TTypeDecl(ref):
+          final def = if (unwrapped != null) switch unwrapped[index] {
+            case UDTypedef(resolved): resolved;
+            default: ref.get();
+          } else ref.get();
           final stamp = stamps == null ? null : stamps[index];
           if (stamp == null) {
-            final def = ref.get();
             surfaces.set(fullName(def), captureTypedef(def));
           } else {
-            visit(stamp, type, noMembers, () -> captureTypedef(ref.get()));
+            visit(stamp, type, noMembers, () -> captureTypedef(def));
           }
         default:
       }
@@ -724,10 +728,19 @@ class PublicSurface {
           for (cl in pendingInterfaceRetain)
             retainInterfaceContract(cl);
         } else {
-          for (type in types) {
-            switch type {
-              case TClassDecl(ref): retainInterfaceContract(ref.get());
-              default:
+          final unwrapped = declarations.unwrapped;
+          if (unwrapped != null && unwrapped.length == types.length) {
+            for (decl in unwrapped)
+              switch decl {
+                case UDClass(cl): retainInterfaceContract(cl);
+                default:
+              }
+          } else {
+            for (type in types) {
+              switch type {
+                case TClassDecl(ref): retainInterfaceContract(ref.get());
+                default:
+              }
             }
           }
         }

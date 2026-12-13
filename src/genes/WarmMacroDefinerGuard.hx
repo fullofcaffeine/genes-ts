@@ -160,7 +160,15 @@ class WarmMacroDefinerGuard {
     if (afterTypingWave > 1)
       return;
 
-    final projectRoots = projectClassPathRoots();
+    var projectRoots: Null<Array<String>> = null;
+    function ensureProjectRoots(): Array<String> {
+      final existing = projectRoots;
+      if (existing != null)
+        return existing;
+      final computed = projectClassPathRoots();
+      projectRoots = computed;
+      return computed;
+    }
     final requestFiles = new Map<String, Bool>();
     final moduleToFile = new Map<String, String>();
     final presentModules = new Map<String, Bool>();
@@ -216,7 +224,7 @@ class WarmMacroDefinerGuard {
         continue;
 
       if ((file == null || !fileMatchesModule(file, base.module))
-        && !moduleHasSourceFile(base.module, projectRoots)) {
+        && !moduleHasSourceFile(base.module, ensureProjectRoots())) {
         if (!syntheticMap.exists(base.module)) {
           syntheticMap.set(base.module, {
             module: base.module,
@@ -253,7 +261,7 @@ class WarmMacroDefinerGuard {
     final referencesBySynthetic = collectSyntheticReferences(types,
       syntheticSet);
     final macroCallerFiles = detectMacroCallerFiles(types, requestFiles,
-      moduleToFile, projectRoots);
+      moduleToFile, ensureProjectRoots());
 
     final macroCallerModules = new Map<String, Bool>();
     for (mod => file in moduleToFile) {
@@ -1088,7 +1096,7 @@ class WarmMacroDefinerGuard {
             target;
         }
     ];
-    return haxe.crypto.Sha256.encode(cwd
+    return haxe.crypto.Sha1.encode(cwd
       + '\n'
       + cps.join('\n')
       + '\n--\n'

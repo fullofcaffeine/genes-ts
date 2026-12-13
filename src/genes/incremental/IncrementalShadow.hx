@@ -1,7 +1,6 @@
 package genes.incremental;
 
 #if macro
-import haxe.Json;
 import haxe.io.Path;
 import haxe.macro.Context;
 import haxe.macro.Type;
@@ -1631,6 +1630,24 @@ class IncrementalShadow {
     final groupedExterns = new Map<String, Null<Array<ClassType>>>();
     final order = [];
     final resolvedDecls = unwrapped != null ? unwrapped : ModuleFingerprint.unwrapTypes(types);
+    final allSnapshot = TypedModuleInventory.allModulesWithFreshUnwrap();
+    final classNamesByRef: Null<Map<String,
+      Null<String>>> = if (allSnapshot == null
+      || allSnapshot.unwrapped != null) {
+      final map = new Map<String, Null<String>>();
+      if (resolvedDecls.length == types.length)
+        ModuleFingerprint.addClassNamesByTypes(map, types, resolvedDecls);
+      if (allSnapshot != null && allSnapshot.unwrapped != null) {
+        for (module => list in allSnapshot.modules) {
+          final uList = allSnapshot.unwrapped.get(module);
+          if (uList != null && uList.length == list.length)
+            ModuleFingerprint.addClassNamesByTypes(map, list, uList);
+        }
+      }
+      map;
+    } else {
+      null;
+    };
     for (decl in resolvedDecls) {
       var base: Null<BaseType> = null;
       var externCls: Null<ClassType> = null;
@@ -1681,14 +1698,13 @@ class IncrementalShadow {
         continue;
       }
       shadow.fingerprints.set(module,
-        fingerprintOfDeclarations(module, list, exposed));
+        fingerprintOfDeclarations(module, list, exposed, classNamesByRef));
     }
     // Every other declaration that Haxe typed (genes-f8vc.9.27): a printer
     // can read the metadata of a declaration that dead-code elimination
     // removed (`ModuleFingerprint.unlisted`). A module whose declarations
     // were all removed gets a fingerprint of this part only, so rule 6 sees
     // it too.
-    final allSnapshot = TypedModuleInventory.allModulesWithFreshUnwrap();
     if (allSnapshot != null) {
       final isListed = (base: BaseType) ->
         shadow.listedDeclarations.exists(listedKey(base));
@@ -1696,7 +1712,8 @@ class IncrementalShadow {
       for (module => list in allSnapshot.modules) {
         final uList = freshUnwrapped == null ? null : freshUnwrapped.get(module);
         final text = uList != null ? ModuleFingerprint.unlistedDeclarations(uList,
-          isListed) : ModuleFingerprint.unlisted(list, isListed);
+          isListed,
+          classNamesByRef) : ModuleFingerprint.unlisted(list, isListed);
         if (text.length == 0)
           continue;
         final known = shadow.fingerprints.get(module);
@@ -2655,7 +2672,7 @@ class IncrementalShadow {
       measure: RequestMeasure.report()
     };
     try {
-      File.saveContent(reportFile, Json.stringify(report, null, '  ') + '\n');
+      File.saveContent(reportFile, JsonWriter.encodeShadowReport(report));
     } catch (error:haxe.Exception) {
       Context.warning('[GENES-INCREMENTAL-REPORT-002] Genes cannot write the generation report $reportFile ('
         + error.message
@@ -3109,7 +3126,8 @@ class IncrementalShadow {
 
   static function fingerprintOfDeclarations(module: String,
       declarations: Array<ModuleFingerprint.UnwrappedDeclaration>,
-      exposed: Map<String, Array<String>>): String {
+      exposed: Map<String, Array<String>>,
+      ?classNamesByRef: Map<String, Null<String>>): String {
     final directives = [
       for (directive in ModuleDirectivePlan.forModule(module).directives)
         directive.value
@@ -3118,7 +3136,7 @@ class IncrementalShadow {
     final sortedNames = names == null ? [] : names.copy();
     sortedNames.sort(compareStrings);
     return ModuleFingerprint.ofDeclarations(declarations, directives,
-      sortedNames);
+      sortedNames, classNamesByRef);
   }
 
   /**

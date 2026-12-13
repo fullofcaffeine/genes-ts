@@ -1945,6 +1945,8 @@ class ModuleRequest {
    * (`ProgramRoots.beginRequest`).
    */
   static function noteDeclarationless(): Void {
+    if (!ProgramRoots.hasBeginListed())
+      return;
     final files = ProgramRoots.declarationless(GenerationChangeSet.observedModules());
     if (files.length == 0)
       return;
@@ -2229,25 +2231,64 @@ class ModuleRequest {
    * Times are milliseconds, and Haxe's JSON keeps them exactly.
    */
   static function encodeCacheFacts(): String {
-    final files = [for (file in typedDigests.keys()) file];
+    return encodeCacheFactsPayload(CACHE_FACTS_FORMAT, cacheFactsKey,
+      cacheFactsToken, typedDigests, typedAlone, leftoverRoots, deferredFiles);
+  }
+
+  /**
+   * Direct typed JSON serializer for `CacheFacts` (`encodeCacheFacts`),
+   * matching `haxe.Json.stringify` without dynamic reflection or boxed
+   * `EitherType` arrays.
+   */
+  public static function encodeCacheFactsPayload(format: Int, defines: String,
+      process: String, digests: Map<String, SourceContent>,
+      alone: Array<String>, roots: Array<String>,
+      deferred: Array<String>): String {
+    final files = [for (file in digests.keys()) file];
     files.sort(compareStrings);
-    final typed: Array<Array<haxe.extern.EitherType<String, Float>>> = [];
+    final buf = new StringBuf();
+    buf.add('{"format":');
+    buf.add(format);
+    buf.add(',"defines":');
+    JsonWriter.addString(buf, defines);
+    buf.add(',"process":');
+    JsonWriter.addString(buf, process);
+    buf.add(',"typed":[');
+    var first = true;
     for (file in files) {
-      final content = typedDigests.get(file);
+      final content = digests.get(file);
       if (content == null)
         continue;
+      if (!first)
+        buf.add(',');
+      first = false;
+      buf.add('[');
+      JsonWriter.addString(buf, file);
+      buf.add(',');
+      JsonWriter.addString(buf, content.digest);
       final stat = content.stat;
-      typed.push(stat == null ? [file, content.digest] : [file, content.digest, stat.size, stat.mtime, stat.ctime, stat.ino, stat.readAt]);
+      if (stat != null) {
+        buf.add(',');
+        buf.add(stat.size);
+        buf.add(',');
+        JsonWriter.addFloat(buf, stat.mtime);
+        buf.add(',');
+        JsonWriter.addFloat(buf, stat.ctime);
+        buf.add(',');
+        buf.add(stat.ino);
+        buf.add(',');
+        JsonWriter.addFloat(buf, stat.readAt);
+      }
+      buf.add(']');
     }
-    return Json.stringify({
-      format: CACHE_FACTS_FORMAT,
-      defines: cacheFactsKey,
-      process: cacheFactsToken,
-      typed: typed,
-      typedAlone: typedAlone,
-      leftoverRoots: leftoverRoots,
-      deferred: deferredFiles
-    }) + '\n';
+    buf.add('],"typedAlone":');
+    JsonWriter.addCompactStringArray(buf, alone);
+    buf.add(',"leftoverRoots":');
+    JsonWriter.addCompactStringArray(buf, roots);
+    buf.add(',"deferred":');
+    JsonWriter.addCompactStringArray(buf, deferred);
+    buf.add('}\n');
+    return buf.toString();
   }
 
   /**
@@ -2529,6 +2570,8 @@ class ModuleRequest {
    * `mr/Fresh.hx`, saved with its modification time kept, was parsed again.
    */
   static function keptStaleModules(): Array<String> {
+    if (!invalidatedFiles.keys().hasNext())
+      return [];
     return [
       for (module in GenerationChangeSet.keptModules())
         if (invalidatedFiles.exists(Path.normalize(moduleFiles.get(module) ?? '')))
@@ -3025,6 +3068,7 @@ class ModuleRequest {
       || descriptor.moduleRecords == true;
     final stdProfile = DceStdUses.stdProfile();
     final grouped = new Map<String, Array<Type>>();
+    final externOnlyModules = new Map<String, Bool>();
     if (!needFacts) {
       for (type in types) {
         final module = moduleOf(type);
@@ -3054,11 +3098,20 @@ class ModuleRequest {
       final macroCached = new Map<String, Bool>();
       final macroFound = new Map<String, Bool>();
       final abstractImpls = new Map<String, Array<Ref<ClassType>>>();
+      final classNamesByRef = new Map<String, Null<String>>();
+      final deferredClassFacts: Array<{
+        module: String,
+        cls: ClassType,
+        parts: ModuleFingerprint.ClassParts,
+        walkText: String,
+        beforeDceMeta: String
+      }> = [];
       function registerModule(module: String, type: Type,
-          pos: haxe.macro.Expr.Position): Void {
+          pos: haxe.macro.Expr.Position, isExternCls: Bool): Void {
         final list = grouped.get(module);
         if (list == null) {
           grouped.set(module, [type]);
+          externOnlyModules.set(module, isExternCls);
           loadedModules.set(module, true);
           moduleFiles.set(module, Context.getPosInfos(pos).file);
           targetTextsByModule.set(module, []);
@@ -3073,6 +3126,8 @@ class ModuleRequest {
           }
         } else {
           list.push(type);
+          if (!isExternCls)
+            externOnlyModules.set(module, false);
         }
       }
       for (type in types)
@@ -3080,18 +3135,19 @@ class ModuleRequest {
           case TInst(reference, _):
             final cls = reference.get();
             final module = cls.module;
-            registerModule(module, type, cls.pos);
+            registerModule(module, type, cls.pos, cls.isExtern);
+            ModuleFingerprint.recordClassRefName(classNamesByRef,
+              reference.toString(), TypeUtil.baseTypeFullName(cls));
             final parts = ModuleFingerprint.classParts(cls);
             final metaPair = ModuleFingerprint.metaTextPair(cls.meta);
             final walkText = WalkTarget.classInputsText(cls, metaPair.full);
-            final buffer = new StringBuf();
-            buffer.add(walkText);
-            buffer.add('\n');
-            ModuleFingerprint.addClassDeclaration(buffer, cls, parts,
-              metaPair.beforeDce);
-            final targetTexts = targetTextsByModule.get(module);
-            if (targetTexts != null)
-              targetTexts.push(buffer.toString());
+            deferredClassFacts.push({
+              module: module,
+              cls: cls,
+              parts: parts,
+              walkText: walkText,
+              beforeDceMeta: metaPair.beforeDce
+            });
             final declTexts = declTextsByModule.get(module);
             if (declTexts != null)
               declTexts.push(walkText);
@@ -3113,7 +3169,7 @@ class ModuleRequest {
           case TEnum(reference, _):
             final enm = reference.get();
             final module = enm.module;
-            registerModule(module, type, enm.pos);
+            registerModule(module, type, enm.pos, false);
             final metaPair = ModuleFingerprint.metaTextPair(enm.meta);
             final walkText = WalkTarget.enumInputsText(enm, metaPair.full);
             final buffer = new StringBuf();
@@ -3135,7 +3191,7 @@ class ModuleRequest {
           case TType(reference, _):
             final def = reference.get();
             final module = def.module;
-            registerModule(module, type, def.pos);
+            registerModule(module, type, def.pos, false);
             final metaPair = ModuleFingerprint.metaTextPair(def.meta);
             final walkText = WalkTarget.typedefInputsText(def, metaPair.full);
             final buffer = new StringBuf();
@@ -3152,7 +3208,7 @@ class ModuleRequest {
           case TAbstract(reference, _):
             final abs = reference.get();
             final module = abs.module;
-            registerModule(module, type, abs.pos);
+            registerModule(module, type, abs.pos, false);
             final metaPair = ModuleFingerprint.metaTextPair(abs.meta);
             final walkText = WalkTarget.abstractInputsText(abs, metaPair.full);
             final buffer = new StringBuf();
@@ -3179,6 +3235,16 @@ class ModuleRequest {
             }
           default:
         }
+      for (item in deferredClassFacts) {
+        final buffer = new StringBuf();
+        buffer.add(item.walkText);
+        buffer.add('\n');
+        ModuleFingerprint.addClassDeclaration(buffer, item.cls, item.parts,
+          item.beforeDceMeta, classNamesByRef);
+        final targetTexts = targetTextsByModule.get(item.module);
+        if (targetTexts != null)
+          targetTexts.push(buffer.toString());
+      }
       final macroByModule = new Map<String, Bool>();
       for (module => _ in grouped) {
         final targetTexts = targetTextsByModule.get(module) ?? [];
@@ -3333,7 +3399,7 @@ class ModuleRequest {
             shapes.set(module, cached.shape);
             continue;
           }
-          if (list.foreach(isExternClass))
+          if (needFacts ? externOnlyModules.get(module) == true : list.foreach(isExternClass))
             continue;
           final shape = shapeOf(list);
           shapesComputed++;
@@ -5605,24 +5671,49 @@ class ModuleRequest {
    * Returns the `import.hx` paths that can apply to `sources`: one in each
    * folder from the folder of a source up to the class path that holds it.
    */
-  static function importFilesOf(sources: Array<String>): Array<String> {
-    final roots = [
-      for (entry in Context.getClassPath())
-        PathUtil.normalize(FileSystem.absolutePath(entry.length == 0 ? '.' : entry))
-    ];
+  public static function importFilesOf(sources: Array<String>): Array<String> {
+    final roots: Array<{root: String, prefix: String}> = [];
+    for (entry in Context.getClassPath()) {
+      final norm = PathUtil.normalize(FileSystem.absolutePath(entry.length == 0 ? '.' : entry));
+      final prefix = StringTools.endsWith(norm, '/') ? norm : norm + '/';
+      roots.push({root: norm, prefix: prefix});
+    }
     final found = new Map<String, Bool>();
+    final seenSourceDirs = new Map<String, Bool>();
+    final walkedFolders = new Map<String, Bool>();
     for (source in sources) {
+      final baseName = Path.withoutDirectory(source);
+      final rawDir = Path.directory(source);
+      final canDedupeDir = source.length > 0
+        && baseName.length > 0
+        && !StringTools.endsWith(source, '/')
+        && !StringTools.endsWith(source, '\\')
+        && baseName != '.'
+        && baseName != '..'
+        && (rawDir.length > 0 || source.indexOf(':') < 0);
+      if (canDedupeDir) {
+        if (seenSourceDirs.exists(rawDir))
+          continue;
+        seenSourceDirs.set(rawDir, true);
+      }
       final absolute = PathUtil.normalize(FileSystem.absolutePath(source));
       var root: Null<String> = null;
       for (candidate in roots)
-        if (StringTools.startsWith(absolute, candidate + '/')
-          && (root == null || candidate.length > root.length))
-          root = candidate;
+        if (StringTools.startsWith(absolute, candidate.prefix)
+          && (root == null || candidate.root.length > root.length))
+          root = candidate.root;
       if (root == null)
         continue;
       var folder = Path.directory(absolute);
       while (folder.length >= root.length) {
-        found.set(Path.join([folder, 'import.hx']), true);
+        final walkKey = folder + '\x00' + root;
+        if (walkedFolders.exists(walkKey))
+          break;
+        walkedFolders.set(walkKey, true);
+        found.set(StringTools.endsWith(folder, '/') ? folder
+          + 'import.hx' : folder
+          + '/import.hx',
+          true);
         if (folder == root)
           break;
         folder = Path.directory(folder);
@@ -5734,7 +5825,8 @@ class ModuleRequest {
    */
   public static function decideBeforePlan(module: String, rootModule: String,
       targetTypes: Array<Type>, allTypes: Array<Type>, outputFolder: String,
-      hasMain: Bool): PrePlanDecision {
+      hasMain: Bool,
+      ?unwrappedAll: Array<ModuleFingerprint.UnwrappedDeclaration>): PrePlanDecision {
     function stop(code: String, reason: String): PrePlanDecision {
       return {
         refusal: {code: code, reason: reason},
@@ -5806,9 +5898,13 @@ class ModuleRequest {
     for (name in GenerationChangeSet.retypedModules()) {
       if (name == module)
         continue;
-      final declarations = typesOf(allTypes, name);
       final stored = GenerationCache.storedFingerprint(name);
-      final externs = externClassesOf(declarations);
+      final externs = if (unwrappedAll != null
+        && unwrappedAll.length == allTypes.length) {
+        externClassesOfUnwrapped(unwrappedAll, name);
+      } else {
+        externClassesOf(typesOf(allTypes, name));
+      };
       if (externs != null && stored != null
         && IncrementalShadow.previewExternFingerprint(name, externs) == stored)
         redefined.set(name, true);
@@ -7372,7 +7468,7 @@ class ModuleRequest {
     };
     settleRetypeMark(descriptor.path);
     save(IncrementalRequest.generationReportPath(descriptor.path),
-      Json.stringify(report, null, '  ') + '\n');
+      JsonWriter.encodeModuleRequestReport(report));
     writeRecordsText(descriptor);
   }
 
@@ -7398,7 +7494,7 @@ class ModuleRequest {
       measure: RequestMeasure.report()
     };
     save(descriptor.path + '.module-records.json',
-      Json.stringify(report, null, '  ') + '\n');
+      JsonWriter.encodeModuleRecordsReport(report));
   }
 
   /** The suffix of the records text (`recordsText`), after the descriptor path. */
@@ -7712,7 +7808,7 @@ class ModuleRequest {
     return keptLinesDeclarations(ModuleFingerprint.unwrapTypes(types));
   }
 
-  static function keptLinesDeclarations(declarations: Array<ModuleFingerprint.UnwrappedDeclaration>): Array<String> {
+  public static function keptLinesDeclarations(declarations: Array<ModuleFingerprint.UnwrappedDeclaration>): Array<String> {
     final lines = [];
     for (decl in declarations)
       switch decl {
@@ -8217,6 +8313,26 @@ class ModuleRequest {
    * is an extern class, or `null` otherwise.
    * `IncrementalShadow.previewExternFingerprint` reads the classes.
    */
+  static function externClassesOfUnwrapped(declarations: Array<ModuleFingerprint.UnwrappedDeclaration>,
+      module: String): Null<Array<ClassType>> {
+    final classes: Array<ClassType> = [];
+    for (decl in declarations)
+      switch decl {
+        case UDClass(cls) if (cls.module == module):
+          if (!cls.isExtern)
+            return null;
+          classes.push(cls);
+        case UDEnum(enm) if (enm.module == module):
+          return null;
+        case UDTypedef(def) if (def.module == module):
+          return null;
+        case UDAbstract(abs) if (abs.module == module):
+          return null;
+        default:
+      }
+    return classes.length == 0 ? null : classes;
+  }
+
   static function externClassesOf(types: Array<Type>): Null<Array<ClassType>> {
     if (types.length == 0)
       return null;

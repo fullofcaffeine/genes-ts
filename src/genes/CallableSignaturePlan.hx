@@ -35,6 +35,8 @@ import haxe.macro.Type;
  * in TypeScript and therefore never receive free parameters from this plan.
  */
 class CallableSignaturePlan {
+  static final EMPTY = new CallableSignaturePlan([]);
+
   final parameterValues: Array<TypeParameter>;
   final names = new ObjectMap<ClassType, String>();
   final namesByStableIdentity: Map<String, String> = [];
@@ -52,6 +54,8 @@ class CallableSignaturePlan {
       for (name in enclosing.usedNames.keys())
         usedNames.set(name, true);
     parameterValues = parameters.copy();
+    if (parameterValues.length == 0)
+      return;
     final counts: Map<String, Int> = [];
     for (parameter in parameterValues) {
       final declaration = typeParameterDeclaration(parameter.t);
@@ -85,13 +89,18 @@ class CallableSignaturePlan {
   public static function build(owner: ClassType, type: Type,
       declared: Array<TypeParameter>,
       projectFreeParameters: Bool): CallableSignaturePlan {
+    if (!projectFreeParameters && declared.length == 0)
+      return EMPTY;
     final freeParameters: Array<TypeParameter> = [];
     if (projectFreeParameters) {
-      final bound: Map<String, Bool> = [];
-      for (parameter in declared) {
-        final declaration = typeParameterDeclaration(parameter.t);
-        if (declaration != null)
-          bound.set(stableIdentity(declaration), true);
+      var bound: Null<Map<String, Bool>> = null;
+      if (declared.length > 0) {
+        bound = new Map();
+        for (parameter in declared) {
+          final declaration = typeParameterDeclaration(parameter.t);
+          if (declaration != null)
+            bound.set(stableIdentity(declaration), true);
+        }
       }
 
       collectFreeParameters(type, bound, freeParameters);
@@ -104,22 +113,27 @@ class CallableSignaturePlan {
           freeParameters);
         index++;
       }
+      if (freeParameters.length == 0 && declared.length == 0)
+        return EMPTY;
     }
 
     final parameters: Array<TypeParameter> = [];
-    // Haxe owner declaration order is more stable and readable than whichever
-    // part of a compound signature happened to mention an owner parameter
-    // first.
-    for (ownerParameter in owner.params)
-      if (containsParameter(freeParameters, ownerParameter.t))
-        parameters.push(ownerParameter);
-    for (parameter in freeParameters)
-      if (!containsParameter(parameters, parameter.t))
-        parameters.push(parameter);
+    if (freeParameters.length > 0) {
+      // Haxe owner declaration order is more stable and readable than whichever
+      // part of a compound signature happened to mention an owner parameter
+      // first.
+      for (ownerParameter in owner.params)
+        if (containsParameter(freeParameters, ownerParameter.t))
+          parameters.push(ownerParameter);
+      for (parameter in freeParameters)
+        if (!containsParameter(parameters, parameter.t))
+          parameters.push(parameter);
+    }
     for (parameter in declared)
       if (!containsParameter(parameters, parameter.t))
         parameters.push(parameter);
-    return new CallableSignaturePlan(parameters);
+    return
+      parameters.length == 0 ? EMPTY : new CallableSignaturePlan(parameters);
   }
 
   /**
@@ -135,7 +149,8 @@ class CallableSignaturePlan {
       for (parameter in plan.parameterValues)
         if (!containsParameter(parameters, parameter.t))
           parameters.push(parameter);
-    return new CallableSignaturePlan(parameters);
+    return
+      parameters.length == 0 ? EMPTY : new CallableSignaturePlan(parameters);
   }
 
   /** Keeps local binders distinct from visible class and enclosing function parameters.
@@ -173,6 +188,8 @@ class CallableSignaturePlan {
    * same-named parameters declared at different positions.
    */
   public function nameFor(parameter: ClassType): Null<String> {
+    if (parameterValues.length == 0)
+      return enclosing == null ? null : enclosing.nameFor(parameter);
     final exact = names.get(parameter);
     final own = exact != null ? exact : namesByStableIdentity.get(stableIdentity(parameter));
     return
@@ -180,7 +197,8 @@ class CallableSignaturePlan {
   }
 
   static function collectParameterConstraints(parameter: TypeParameter,
-      bound: Map<String, Bool>, freeParameters: Array<TypeParameter>): Void {
+      bound: Null<Map<String, Bool>>,
+      freeParameters: Array<TypeParameter>): Void {
     switch parameter.t {
       case TInst(_.get() => {kind: KTypeParameter(constraints)}, _):
         for (constraint in constraints)
@@ -189,57 +207,53 @@ class CallableSignaturePlan {
     }
   }
 
-  static function collectFreeParameters(type: Type, bound: Map<String, Bool>,
-      freeParameters: Array<TypeParameter>,
-      ?seenAnonymous: ObjectMap<Ref<AnonType>, Bool>, depth = 0): Void {
-    if (depth > 64)
-      return;
-    if (seenAnonymous == null)
-      seenAnonymous = new ObjectMap();
-    switch type {
-      case TInst(reference, parameters):
-        final declaration = reference.get();
-        if (declaration.kind.match(KTypeParameter(_))
-          && !bound.exists(stableIdentity(declaration))
-          && !containsParameter(freeParameters, type))
-          freeParameters.push({
-            name: declaration.name,
-            t: type
-          });
-        for (parameter in parameters)
-          collectFreeParameters(parameter, bound, freeParameters,
-            seenAnonymous, depth + 1);
-      case TEnum(_, parameters) | TType(_, parameters) |
-        TAbstract(_, parameters):
-        for (parameter in parameters)
-          collectFreeParameters(parameter, bound, freeParameters,
-            seenAnonymous, depth + 1);
-      case TFun(arguments, result):
-        for (argument in arguments)
-          collectFreeParameters(argument.t, bound, freeParameters,
-            seenAnonymous, depth + 1);
-        collectFreeParameters(result, bound, freeParameters, seenAnonymous,
-          depth + 1);
-      case TAnonymous(reference):
-        if (seenAnonymous.exists(reference))
-          return;
-        seenAnonymous.set(reference, true);
-        for (field in reference.get().fields)
-          collectFreeParameters(field.type, bound, freeParameters,
-            seenAnonymous, depth + 1);
-      case TDynamic(inner):
-        if (inner != null)
-          collectFreeParameters(inner, bound, freeParameters, seenAnonymous,
-            depth + 1);
-      case TMono(reference):
-        final inner = reference.get();
-        if (inner != null)
-          collectFreeParameters(inner, bound, freeParameters, seenAnonymous,
-            depth + 1);
-      case TLazy(resolve):
-        collectFreeParameters(resolve(), bound, freeParameters, seenAnonymous,
-          depth + 1);
+  static function collectFreeParameters(type: Type,
+      bound: Null<Map<String, Bool>>,
+      freeParameters: Array<TypeParameter>): Void {
+    var seenAnonymous: Null<ObjectMap<Ref<AnonType>, Bool>> = null;
+    function visit(current: Type, depth: Int): Void {
+      if (depth > 64)
+        return;
+      switch current {
+        case TInst(reference, parameters):
+          final declaration = reference.get();
+          if (declaration.kind.match(KTypeParameter(_))
+            && (bound == null || !bound.exists(stableIdentity(declaration)))
+            && !containsParameter(freeParameters, current))
+            freeParameters.push({
+              name: declaration.name,
+              t: current
+            });
+          for (parameter in parameters)
+            visit(parameter, depth + 1);
+        case TEnum(_, parameters) | TType(_, parameters) |
+          TAbstract(_, parameters):
+          for (parameter in parameters)
+            visit(parameter, depth + 1);
+        case TFun(arguments, result):
+          for (argument in arguments)
+            visit(argument.t, depth + 1);
+          visit(result, depth + 1);
+        case TAnonymous(reference):
+          if (seenAnonymous == null)
+            seenAnonymous = new ObjectMap();
+          if (seenAnonymous.exists(reference))
+            return;
+          seenAnonymous.set(reference, true);
+          for (field in reference.get().fields)
+            visit(field.type, depth + 1);
+        case TDynamic(inner):
+          if (inner != null)
+            visit(inner, depth + 1);
+        case TMono(reference):
+          final inner = reference.get();
+          if (inner != null)
+            visit(inner, depth + 1);
+        case TLazy(resolve):
+          visit(resolve(), depth + 1);
+      }
     }
+    visit(type, 0);
   }
 
   static function containsParameter(parameters: Array<TypeParameter>,

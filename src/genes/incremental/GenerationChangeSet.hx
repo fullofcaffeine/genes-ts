@@ -6,7 +6,8 @@ import genes.incremental.IncrementalRequest.AfterTypingReuse;
 import genes.incremental.IncrementalRequest.GenerationReuse;
 import genes.incremental.IncrementalRequest.IncrementalDescriptor;
 import genes.incremental.KeptRecords.KeptRecordsReport;
-import haxe.crypto.Sha256;
+import genes.util.TypeUtil;
+import haxe.crypto.Sha1;
 import haxe.io.Path;
 import haxe.macro.Compiler;
 import haxe.macro.Context;
@@ -64,6 +65,9 @@ typedef ObservedDeclaration = {
    * walk does not copy them again; `null` when it did not read them.
    */
   final parts: Null<ModuleFingerprint.ClassParts>;
+
+  /** The already-unwrapped declaration so after-typing declaration passes skip a second `ref.get()`. */
+  final unwrapped: ModuleFingerprint.UnwrappedDeclaration;
 }
 
 /** Why the keep rule rejects a record. */
@@ -409,6 +413,7 @@ class GenerationChangeSet {
   static var rttiAborted = false;
   static var objectProofs: Map<String, String> = new Map();
   static var objectFailures: Map<String, Bool> = new Map();
+  static var requestTypeParamMasks: Map<String, Int> = new Map();
   static var metadataChangedModules: Array<String> = [];
 
   /**
@@ -464,6 +469,7 @@ class GenerationChangeSet {
       duplicateDeclarationKeys = new Map();
       objectProofs = new Map();
       objectFailures = new Map();
+      requestTypeParamMasks = new Map();
       IncrementalRequest.turnOff('the program has an @:rtti class: Haxe '
         + 'prints its metadata into __rtti, so a stamp would reach output');
       stampSeconds += haxe.Timer.stamp() - started;
@@ -476,7 +482,8 @@ class GenerationChangeSet {
               default: null;
             },
             stamp: null,
-            parts: null
+            parts: null,
+            unwrapped: decl
           }
       ];
     }
@@ -558,10 +565,16 @@ class GenerationChangeSet {
       parts.push(read);
       if (first)
         precomputedMetas.push(ModuleFingerprint.beforeDceMetaText(metaEntries));
-      observed.push({type: record, stamp: stamped, parts: read});
+      observed.push({
+        type: record,
+        stamp: stamped,
+        parts: read,
+        unwrapped: decl
+      });
     }
     if (first) {
-      beginRequest(descriptor, waveUnwrapped, parts, precomputedMetas, kept);
+      beginRequest(descriptor, types, waveUnwrapped, parts, precomputedMetas,
+        kept);
       keySeconds = sessionKeySeconds;
     }
     reservedDigest = null;
@@ -777,7 +790,7 @@ class GenerationChangeSet {
       return known;
     final names = [for (name in reservedNames.keys()) name];
     names.sort(compareStrings);
-    final computed = Sha256.encode(names.join('\n'));
+    final computed = Sha1.encode(names.join('\n'));
     reservedDigest = computed;
     return computed;
   }
@@ -895,6 +908,19 @@ class GenerationChangeSet {
     if (proof == null || epoch == null)
       return null;
     return '$epoch@$proof';
+  }
+
+  /**
+   * Returns the current-request member type-parameter presence mask computed
+   * during wave 1 `compareMetadata` for `key`, or `null` when incremental
+   * observation did not run, aborted on `@:rtti`, or saw `key` more than once
+   * or with a foreign stamp.
+   */
+  public static function requestTypeParamMask(key: String): Null<Int> {
+    if (requestNumber == 0 || rttiAborted
+      || duplicateDeclarationKeys.exists(key))
+      return null;
+    return requestTypeParamMasks.get(key);
   }
 
   /**
@@ -1140,7 +1166,7 @@ class GenerationChangeSet {
     };
     final file = IncrementalRequest.afterTypingReportPath(path);
     try {
-      File.saveContent(file, haxe.Json.stringify(report, null, ' ') + '\n');
+      File.saveContent(file, JsonWriter.encodeAfterTypingReport(report));
     } catch (error:haxe.Exception) {
       if (!reportWarned) {
         reportWarned = true;
@@ -1167,11 +1193,12 @@ class GenerationChangeSet {
    * fields (for a class), and `kept` whether it arrived with its stamp.
    */
   static function beginRequest(descriptor: IncrementalDescriptor,
+      types: Array<ModuleType>,
       unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>,
       parts: Array<Null<ModuleFingerprint.ClassParts>>,
       precomputedMetas: Array<Null<String>>, kept: Array<Bool>): Void {
     final started = haxe.Timer.stamp();
-    compareMetadata(unwrapped, parts, precomputedMetas, kept);
+    compareMetadata(types, unwrapped, parts, precomputedMetas, kept);
     final key = sessionKeyOf(descriptor);
     sessionKeySeconds = haxe.Timer.stamp() - started;
     final earlier = lastSessionKey;
@@ -1242,25 +1269,48 @@ class GenerationChangeSet {
    *   records are never kept, but a value that another declaration derived
    *   from its metadata is not guarded here.
    */
-  static function compareMetadata(unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>,
+  static function compareMetadata(types: Array<ModuleType>,
+      unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>,
       parts: Array<Null<ModuleFingerprint.ClassParts>>,
       precomputedMetas: Array<Null<String>>, kept: Array<Bool>): Void {
+    final classNamesByRef = ModuleFingerprint.buildClassNamesByModuleTypes(types,
+      unwrapped);
     // The text of each declaration on its own, with its arrival: the module
     // text is their concatenation in Haxe's order.
+    requestTypeParamMasks = new Map();
     final texts = new Map<String, Array<{text: String, kept: Bool}>>();
     for (index => decl in unwrapped) {
       final buffer = new StringBuf();
       final precomputedMeta = precomputedMetas[index];
+      final noRealPath = precomputedMeta != null
+        && precomputedMeta.indexOf('@:realPath') < 0;
       final module = switch decl {
         case UDClass(cls):
-          ModuleFingerprint.addClassDeclaration(buffer, cls, parts[index],
-            precomputedMeta);
+          final mask = ModuleFingerprint.addClassDeclarationWithMask(buffer,
+            cls, parts[index], precomputedMeta, classNamesByRef);
+          if (noRealPath) {
+            final key = 'class:' + TypeUtil.baseTypeFullName(cls);
+            if (!duplicateDeclarationKeys.exists(key))
+              requestTypeParamMasks.set(key, mask);
+          }
           cls.module;
         case UDEnum(enm):
-          ModuleFingerprint.addEnumDeclaration(buffer, enm, precomputedMeta);
+          final mask = ModuleFingerprint.addEnumDeclarationWithMask(buffer,
+            enm, precomputedMeta);
+          if (noRealPath) {
+            final key = 'enum:' + TypeUtil.baseTypeFullName(enm);
+            if (!duplicateDeclarationKeys.exists(key))
+              requestTypeParamMasks.set(key, mask);
+          }
           enm.module;
         case UDTypedef(def):
-          ModuleFingerprint.addTypedefDeclaration(buffer, def, precomputedMeta);
+          final mask = ModuleFingerprint.addTypedefDeclarationWithMask(buffer,
+            def, precomputedMeta);
+          if (noRealPath) {
+            final key = 'typedef:' + TypeUtil.baseTypeFullName(def);
+            if (!duplicateDeclarationKeys.exists(key))
+              requestTypeParamMasks.set(key, mask);
+          }
           def.module;
         case UDAbstract(abs):
           ModuleFingerprint.addAbstractDeclaration(buffer, abs,
@@ -1643,7 +1693,7 @@ class GenerationChangeSet {
     final known = nonce;
     if (known != null)
       return known;
-    final created = Sha256.encode(Std.string(Sys.time())
+    final created = Sha1.encode(Std.string(Sys.time())
       + ':'
       + Std.string(Std.random(0x3FFFFFFF))
       + ':'
