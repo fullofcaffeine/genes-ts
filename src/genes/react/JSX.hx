@@ -37,6 +37,9 @@ class JSX {
    * it to typed TSX/createElement, type-erased JSX, or classic runtime calls.
    */
   public static macro function jsx(template: Expr): Expr {
+    // The list-key check reads only classes whose markup Haxe expands in
+    // this request; see `ReactDiagnosticsMacro.markupClasses`.
+    genes.react.ReactDiagnosticsMacro.noteMarkupClass();
     final pos = template.pos;
     final source = switch template.expr {
       case EConst(CString(s, _)):

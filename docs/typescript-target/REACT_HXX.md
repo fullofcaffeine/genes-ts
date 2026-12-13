@@ -884,6 +884,86 @@ families, browser and ordinary Haxe target inheritance, narrow/sibling
 rejection, canonical TypeScript 5/6/7 output, both runtimes, and failed-build
 rollback.
 
+## List items need a key
+
+React matches the items of an array between two renders by their `key`. When
+an item has no key, React prints "Each child in a list should have a unique
+key prop" in the browser console, and it can give one item's state and DOM
+node to another item when the list is reordered or filtered. TypeScript
+projects find this before they run, with the `react/jsx-key` lint rule. Genes
+finds it while Haxe compiles:
+
+```haxe
+// Warning GTS-REACT-KEY-001 at `li` (an error with
+// -D genes.react.list_keys=error).
+return <ul>{todos.map(todo -> <li>{todo.title}</li>)}</ul>;
+
+// Accepted.
+return <ul>{todos.map(todo -> <li key={todo.id}>{todo.title}</li>)}</ul>;
+```
+
+The diagnostic points at the tag of the element (or at the whole fragment). It
+reports an authored HXX element or fragment that Haxe stores in an `Array`:
+
+- an item of an array literal, `[<li key="a">A</li>, <li key="b">B</li>]`;
+- a value given to `Array.push` or `Array.unshift`;
+- a value of an array comprehension, `[for (todo in todos) <li ... />]`,
+  including the last expression of a block and both branches of an `if`;
+- the result of a function literal given to `Array.map`, `Lambda.map`, or
+  `genes.js.ArrayCallbacks.mapWithIndex`, including each `if`, `?:`, and
+  `switch` branch that it returns;
+- the value of an indexed write, `items[index] = <li ... />`.
+
+A component element needs a key in the same way as a host element such as
+`<li>`. The `<>...</>` shorthand cannot carry a key, so a list item that is a
+group of elements needs the named form, for example React's `Fragment`
+imported with `@:jsRequire("react", "Fragment")` and written as
+`<Fragment key={todo.id}>...</Fragment>`. A key may also arrive through a
+spread whose type declares `key`, because React reads it there. React 19's
+automatic JSX runtime still warns about a key inside a spread, so prefer a
+direct `key={...}` attribute.
+
+Elements that are not list items never need a key: fixed children such as
+`<ul><li>One</li><li>Two</li></ul>`, a single child `{<span />}`, a
+conditional child `{ready ? <A /> : <B />}`, an element in a property, and an
+element kept in a local and rendered once. The check does not follow an
+element through a local before it reaches the array, or a callback given by
+name (`todos.map(renderRow)`); React's runtime warning still covers those. It
+reads only markup written as HXX; the low-level markers that ts2hx emits keep
+the behavior of the TSX they came from.
+
+The default severity is a warning: the build reports every missing key and
+continues. Unlike the other HXX checks, this one arrived after projects had
+already built lists, and a missing key is a React runtime warning rather than
+a type error, so upgrading Genes does not fail a build that worked before.
+A project that wants the compile-time guarantee that `react/jsx-key` gives a
+TypeScript project opts into an error:
+
+```hxml
+# Fail the build at the first list item without a key.
+-D genes.react.list_keys=error
+
+# Do not check list keys (for example, for a JSX runtime without keys).
+-D genes.react.list_keys=off
+```
+
+`warning` names the default explicitly. Any other value stops the build with
+`GTS-REACT-KEY-002`. Because an error stops the build at the first item, a
+project that adopts `error` can build once with the default first to see
+every missing key at once.
+
+On a Haxe compilation server, the check reads a module only in a request in
+which Haxe types it (after the module or a module that it uses changed). An
+unchanged module passed the same check when Haxe last typed it, so with
+`error` a warm build fails exactly when a cold build fails. A warning for an
+unchanged module is not shown again on the next warm request; a cold build
+or an edit of the module shows it again.
+
+`yarn test:react-hooks` owns this check. Every unkeyed form above reports its
+own line and tag, React's development renderer confirms that it warns for each
+of those lists and for none of the keyed lists and single children, and a
+warm-server sequence proves the behavior described above.
+
 ## React 19 form actions
 
 React 19 accepts either a URL or a function on `<form action>`,

@@ -78,6 +78,24 @@ or runtime-marker bug.
 
 See `docs/typescript-target/REACT_HXX.md`.
 
+## “GTS-REACT-KEY-001: ... is an item of an array but has no key”
+
+This is a warning by default, and an error with
+`-D genes.react.list_keys=error`. An HXX element or fragment goes into an array (an array literal, `push`, an
+array comprehension, or a `map` callback) without a `key`. React would print
+"Each child in a list should have a unique key prop" at runtime and can mix up
+the items' state when the list changes. Add a key that identifies the item:
+
+```haxe
+<ul>{todos.map(todo -> <li key={todo.id}>{todo.title}</li>)}</ul>
+```
+
+A `<>...</>` fragment cannot carry a key; use one keyed element or a keyed
+fragment component instead. Set `-D genes.react.list_keys=error` to make a
+missing key fail the build, or `-D genes.react.list_keys=off` for a JSX
+runtime that has no keys. See
+`docs/typescript-target/REACT_HXX.md`, section "List items need a key".
+
 ## “TypeScript says `@ts-expect-error` is unused in snapshots”
 
 This usually means the generated TS became “too loose” (e.g. an `any` leaked) and
