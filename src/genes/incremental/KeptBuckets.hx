@@ -30,6 +30,12 @@ private typedef KeptBucket<T> = {
    * .declarationProofs`).
    */
   final writtenIn: Int;
+
+  /**
+   * The `GenerationChangeSet.observe` wave that supplied `declaration`, so
+   * multiple passes reading the same wave reuse one same-object test.
+   */
+  final writtenWave: Int;
 }
 
 /** A kept bucket that passed the keep rule in this request. */
@@ -152,7 +158,8 @@ class KeptBuckets<T> {
       return null;
     }
     return switch records.decide(declaration, members, () -> {
-      final same = GenerationChangeSet.sameObject(bucket.declaration, current);
+      final same = GenerationChangeSet.sameObjectCached(declaration.key,
+        bucket.writtenWave, bucket.declaration, current);
       GenerationChangeSet.recordSameObject(declaration.key, same,
         bucket.writtenIn);
       same;
@@ -184,7 +191,8 @@ class KeptBuckets<T> {
       value: value,
       firstRead: declaration.arrival == TypedAgain,
       seenIn: request,
-      writtenIn: request
+      writtenIn: request,
+      writtenWave: GenerationChangeSet.waveForKey(declaration.key)
     });
     records.write(declaration, members, true);
     GenerationChangeSet.recordBucketWritten(declaration.key);

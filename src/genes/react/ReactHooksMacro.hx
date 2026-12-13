@@ -319,8 +319,11 @@ private function snapshotMemo(calculate: Expr, dependencies: Array<Expr>,
   }
   if (callback.value.args.length != dependencies.length) {
     fail(SNAPSHOT_DIAGNOSTIC,
-      'Memo calculation declares ${callback.value.args.length} dependency '
-      + 'parameter(s), but deps(...) supplies ${dependencies.length}. '
+      'Memo calculation declares '
+      + callback.value.args.length
+      + ' dependency parameter(s), but deps(...) supplies '
+      + dependencies.length
+      + '. '
       + "Declare exactly one parameter for each dependency in the same "
       + "order.",
       calculate.pos);
@@ -332,16 +335,20 @@ private function snapshotMemo(calculate: Expr, dependencies: Array<Expr>,
     final argument = callback.value.args[index];
     if (argument.opt || argument.value != null) {
       fail(SNAPSHOT_DIAGNOSTIC,
-        'Memo dependency parameter `${argument.name}` cannot be optional ' +
-        "or have a default value.",
+        'Memo dependency parameter `'
+        + argument.name
+        + '` cannot be optional '
+        + "or have a default value.",
         calculate.pos);
     }
     final metadata = argument.meta;
     if (metadata != null && metadata.length != 0) {
       fail(SNAPSHOT_DIAGNOSTIC,
-        'Memo dependency parameter `${argument.name}` cannot carry ' +
-        "parameter metadata or rest semantics because it becomes one " +
-        "render-local scalar.",
+        'Memo dependency parameter `'
+        + argument.name
+        + '` cannot carry '
+        + "parameter metadata or rest semantics because it becomes one "
+        + "render-local scalar.",
         calculate.pos);
     }
     final dependency = dependencies[index];
@@ -350,16 +357,22 @@ private function snapshotMemo(calculate: Expr, dependencies: Array<Expr>,
       final expected = Context.resolveType(argument.type, calculate.pos);
       if (abstractIdentity(expected, "haxe.Rest", "Rest")) {
         fail(SNAPSHOT_DIAGNOSTIC,
-          'Memo dependency parameter `${argument.name}` cannot use rest ' +
-          "semantics because it represents exactly one dependency scalar.",
+          'Memo dependency parameter `'
+          + argument.name
+          + '` cannot use rest '
+          + "semantics because it represents exactly one dependency scalar.",
           calculate.pos);
       }
       if (!Context.unify(actual,
         expected) || !Context.unify(expected, actual)) {
         fail(SNAPSHOT_DIAGNOSTIC,
-          'Memo dependency parameter `${argument.name}` expects exactly ' +
-          '${expected.toString()}, but its dependency has ' +
-          '${actual.toString()}.',
+          'Memo dependency parameter `'
+          + argument.name
+          + '` expects exactly '
+          + expected.toString()
+          + ', but its dependency has '
+          + actual.toString()
+          + '.',
           dependency.pos);
       }
     }

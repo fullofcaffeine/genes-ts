@@ -17,7 +17,9 @@ private typedef RequestFeatureState = {
   final toGenerate: Map<String, Array<Type>>;
   final keptClasses: Map<String, Bool>;
   final keptClassCounts: Map<String, Int>;
-  final keptFields: Map<String, Bool>;
+  final keptClassObjects: Array<ClassType>;
+  var keptFieldsComputed: Bool;
+  var keptFields: Null<Map<String, Bool>>;
   final addedThisRequest: Map<String, Bool>;
   final isWarmRequest: Bool;
   final isModuleRequest: Bool;
@@ -51,8 +53,10 @@ private typedef RequestFeatureState = {
  * - On a cold build (`!isWarmRequest`), `api.hasFeature` is trusted directly,
  *   and `DependencyPlanBuilder` passively records each kept module's
  *   `__define_feature__` calls into a persistent plain-string cache keyed by
- *   the module's post-DCE member list (`keptKey`) and the first
- *   `:genes.generate` typing generation stamp (`stampKey`) of its classes.
+ *   the module's post-DCE member list (`keptKey`) and each kept class's
+ *   validated stamp (`stampKey`: `GenerationChangeSet.provenDeclarationStamp`
+ *   when `-D genes.dev_incremental` is active, else the oldest valid
+ *   `:genes.generate(N, nonce, key)` stamp).
  * - On a warm build, when `api.hasFeature(feature)` returns `true` for a
  *   feature known to come from `__define_feature__` (and not added during this
  *   request via `api.addFeature`), `WarmFeatureGuard` computes the exact set
@@ -91,6 +95,21 @@ class WarmFeatureGuard {
   @:persistent static var moduleCache: Map<String,
     CachedModuleFeatures> = new Map();
 
+  /**
+   * Per-declaration cached member type-parameter presence masks (plain strings
+   * and ints only, active only under `-D genes.dev_incremental`, keyed by
+   * declaration key and validated exclusively against
+   * `GenerationChangeSet.provenDeclarationStamp` — requiring a unique,
+   * non-foreign, `sameObject`-proven stamp) so `clearTypeParamUsed` skips
+   * `fields.get()` / `statics.get()` / `constructor.get()` / `overloads.get()`
+   * / `anonRef.get()` on proven-unchanged declarations whose members have no
+   * type parameters.
+   */
+  @:persistent static var typeParamMaskCache: Map<String, {
+    final stamp: String;
+    final mask: Int;
+  }> = new Map();
+
   /** All features ever seen in `__define_feature__` plus `STD_DEFINED_FEATURES`. */
   @:persistent static var knownDefinedFeatures: Null<Map<String, Bool>> = null;
 
@@ -111,16 +130,22 @@ class WarmFeatureGuard {
     active = null;
   }
 
+  /** True when `onGenerateTypes` already ran during this request. */
+  public static function hasRunOnGenerate(): Bool {
+    return onGenerateSeen;
+  }
+
   /**
    * Runs inside `Context.onGenerate` before Haxe's dead-code elimination.
    * Clears stale `:used` marks left on `KTypeParameter` classes by an earlier
    * warm request on the compilation server.
    */
-  public static function onGenerateTypes(types: Array<Type>): Void {
+  public static function onGenerateTypes(types: Array<Type>,
+      ?unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): Void {
     if (onGenerateSeen)
       return;
     onGenerateSeen = true;
-    clearTypeParamUsed(types);
+    clearTypeParamUsed(types, unwrapped);
   }
 
   /**
@@ -129,32 +154,41 @@ class WarmFeatureGuard {
    */
   public static function beginRequest(api: JSGenApi,
       toGenerate: Map<String, Array<Type>>, isWarmRequest: Bool,
-      isModuleRequest: Bool): JSGenApi {
+      isModuleRequest: Bool,
+      ?unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): JSGenApi {
     ensureKnownFeatures();
     final keptClasses = new Map<String, Bool>();
     final keptClassCounts = new Map<String, Int>();
-    final keptFields = new Map<String, Bool>();
-    for (module => types in toGenerate) {
-      var classCount = 0;
-      for (type in types) {
-        switch type {
-          case TInst(ref, _):
-            final cls = ref.get();
-            if (!cls.isExtern && !cls.isInterface) {
-              classCount++;
-              final fullName = TypeUtil.baseTypeFullName(cls);
-              keptClasses.set(fullName, true);
-              final dotPath = realDotPath(cls);
-              for (field in cls.statics.get())
-                keptFields.set('$dotPath.${field.name}', true);
-              for (field in cls.fields.get())
-                keptFields.set('$dotPath.${field.name}', true);
-            }
+    final keptClassObjects: Array<ClassType> = [];
+    if (unwrapped != null) {
+      for (decl in unwrapped) {
+        switch decl {
+          case UDClass(cls) if (!cls.isExtern && !cls.isInterface):
+            keptClassObjects.push(cls);
+            keptClasses.set(TypeUtil.baseTypeFullName(cls), true);
+            final module = cls.module;
+            keptClassCounts.set(module, (keptClassCounts.get(module) ?? 0) + 1);
           default:
         }
       }
-      if (classCount > 0)
-        keptClassCounts.set(module, classCount);
+    } else {
+      for (module => types in toGenerate) {
+        var classCount = 0;
+        for (type in types) {
+          switch type {
+            case TInst(ref, _):
+              final cls = ref.get();
+              if (!cls.isExtern && !cls.isInterface) {
+                classCount++;
+                keptClassObjects.push(cls);
+                keptClasses.set(TypeUtil.baseTypeFullName(cls), true);
+              }
+            default:
+          }
+        }
+        if (classCount > 0)
+          keptClassCounts.set(module, classCount);
+      }
     }
 
     final state: RequestFeatureState = {
@@ -162,7 +196,9 @@ class WarmFeatureGuard {
       toGenerate: toGenerate,
       keptClasses: keptClasses,
       keptClassCounts: keptClassCounts,
-      keptFields: keptFields,
+      keptClassObjects: keptClassObjects,
+      keptFieldsComputed: false,
+      keptFields: null,
       addedThisRequest: new Map(),
       isWarmRequest: isWarmRequest,
       isModuleRequest: isModuleRequest,
@@ -280,9 +316,32 @@ class WarmFeatureGuard {
     final live = ensureLiveDefinedFeatures(state);
     if (live.exists(feature))
       return true;
-    if (state.keptFields.exists(feature))
+    if (ensureKeptFields(state).exists(feature))
       return true;
     return false;
+  }
+
+  /**
+   * Builds the `<realDotPath>.<field>` set lazily on demand: only warm
+   * requests asking `hasFeature` for a known `__define_feature__` absent from
+   * `liveDefinedFeatures` ever consult it.
+   */
+  static function ensureKeptFields(state: RequestFeatureState): Map<String,
+    Bool> {
+    final existing = state.keptFields;
+    if (state.keptFieldsComputed && existing != null)
+      return existing;
+    final fields = new Map<String, Bool>();
+    for (cls in state.keptClassObjects) {
+      final dotPath = realDotPath(cls);
+      for (field in cls.statics.get())
+        fields.set('$dotPath.' + field.name, true);
+      for (field in cls.fields.get())
+        fields.set('$dotPath.' + field.name, true);
+    }
+    state.keptFields = fields;
+    state.keptFieldsComputed = true;
+    return fields;
   }
 
   static function ensureLiveDefinedFeatures(state: RequestFeatureState): Map<String,
@@ -420,12 +479,17 @@ class WarmFeatureGuard {
   }
 
   /**
-   * Returns a key formed from each kept class's first `:genes.generate(N)`
-   * stamp (the generation in which Haxe typed that class fresh), or `null` if
-   * any kept class carries no stamp (for example an `@:rtti` class or a module
-   * request where stamps were skipped).
+   * Returns a key formed from each kept class's validated stamp: when
+   * incremental tracking is active, requires the `sameObject`-proven stamp
+   * from `GenerationChangeSet.provenDeclarationStamp`; otherwise uses the
+   * oldest valid `:genes.generate(N, nonce, key)` stamp for the current
+   * macro-interpreter nonce and declaration key. Returns `null` if any kept
+   * class lacks a valid stamp (for example `@:rtti`, a copied foreign stamp,
+   * an interpreter-restart stamp, or a failed `sameObject` proof).
    */
   static function moduleStampKey(types: Array<Type>): Null<String> {
+    final incremental = genes.incremental.GenerationChangeSet.isIncrementalActive();
+    final currentNonce = incremental ? '' : Generator.generatorNonce();
     final buf = new StringBuf();
     for (type in types) {
       switch type {
@@ -433,12 +497,15 @@ class WarmFeatureGuard {
           final cls = ref.get();
           if (cls.isExtern || cls.isInterface)
             continue;
-          final firstStamp = firstGenerationStamp(cls.meta);
-          if (firstStamp == null)
+          final fullName = originalClassFullName(cls);
+          final declKey = 'class:' + fullName;
+          final stamp = incremental ? genes.incremental.GenerationChangeSet.provenDeclarationStamp(declKey) : oldestGenerationStamp(cls.meta,
+            currentNonce, declKey);
+          if (stamp == null)
             return null;
-          buf.add(TypeUtil.baseTypeFullName(cls));
+          buf.add(fullName);
           buf.add('=');
-          buf.add(firstStamp);
+          buf.add(stamp);
           buf.add(';');
         default:
       }
@@ -446,18 +513,44 @@ class WarmFeatureGuard {
     return buf.toString();
   }
 
-  static function firstGenerationStamp(meta: MetaAccess): Null<String> {
+  /**
+   * True when `meta` already carries a `:genes.generate(N, nonce, key)` entry
+   * matching the current macro-interpreter `currentNonce` and `declKey`.
+   */
+  public static function hasValidGenerationStamp(meta: MetaAccess,
+      currentNonce: String, declKey: String): Bool {
+    return oldestGenerationStamp(meta, currentNonce, declKey) != null;
+  }
+
+  /**
+   * Returns `<currentNonce>:<minN>` for the oldest `:genes.generate(N, nonce, key)`
+   * stamp on `meta` matching `currentNonce` and `declKey`, or `null` when none
+   * matches. Matching both `currentNonce` and `declKey` rejects stamps left
+   * over from an earlier macro interpreter or copied from another declaration.
+   */
+  static function oldestGenerationStamp(meta: MetaAccess,
+      currentNonce: String, declKey: String): Null<String> {
+    var bestValue: Null<String> = null;
+    var bestInt = 0;
     for (entry in meta.extract(':genes.generate')) {
       final params = entry.params;
-      if (params != null && params.length == 1) {
-        switch params[0].expr {
-          case EConst(CInt(value)):
-            return value;
+      if (params != null && params.length == 3) {
+        switch params {
+          case [
+            {expr: EConst(CInt(value))},
+            {expr: EConst(CString(stampNonce, _))},
+            {expr: EConst(CString(stampKey, _))}
+          ] if (stampNonce == currentNonce && stampKey == declKey):
+            final parsed = Std.parseInt(value);
+            if (parsed != null && (bestValue == null || parsed < bestInt)) {
+              bestInt = parsed;
+              bestValue = value;
+            }
           default:
         }
       }
     }
-    return null;
+    return bestValue == null ? null : '$currentNonce:$bestValue';
   }
 
   static function uniqueSorted(values: Array<String>): Array<String> {
@@ -475,7 +568,13 @@ class WarmFeatureGuard {
     return unique;
   }
 
-  static function clearTypeParamUsed(types: Array<Type>): Void {
+  static function typeParamStamp(declKey: String): Null<String> {
+    return
+      genes.incremental.GenerationChangeSet.provenDeclarationStamp(declKey);
+  }
+
+  static function clearTypeParamUsed(types: Array<Type>,
+      ?unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): Void {
     function clearParams(params: Array<TypeParameter>): Void {
       for (param in params) {
         switch param.t {
@@ -487,63 +586,304 @@ class WarmFeatureGuard {
         }
       }
     }
+    function applyClassMask(cls: ClassType, mask: Int): Void {
+      if (mask == 0)
+        return;
+      final checkOverloads = (mask & 8) != 0;
+      if ((mask & 1) != 0) {
+        final ctor = cls.constructor;
+        if (ctor != null) {
+          final c = ctor.get();
+          if (c.params.length > 0)
+            clearParams(c.params);
+          if (checkOverloads)
+            for (ov in c.overloads.get())
+              if (ov.params.length > 0)
+                clearParams(ov.params);
+        }
+      }
+      if ((mask & 2) != 0) {
+        for (field in cls.statics.get()) {
+          if (field.params.length > 0)
+            clearParams(field.params);
+          if (checkOverloads && field.kind.match(FMethod(_)))
+            for (ov in field.overloads.get())
+              if (ov.params.length > 0)
+                clearParams(ov.params);
+        }
+      }
+      if ((mask & 4) != 0) {
+        for (field in cls.fields.get()) {
+          if (field.params.length > 0)
+            clearParams(field.params);
+          if (checkOverloads && field.kind.match(FMethod(_)))
+            for (ov in field.overloads.get())
+              if (ov.params.length > 0)
+                clearParams(ov.params);
+        }
+      }
+    }
     function clearClass(cls: ClassType): Void {
-      clearParams(cls.params);
+      if (cls.params.length > 0)
+        clearParams(cls.params);
+      final hasRealPath = cls.meta.has(':realPath');
+      final declKey = hasRealPath ? '' : 'class:'
+        + TypeUtil.baseTypeFullName(cls);
+      if (!hasRealPath) {
+        final reqMask = genes.incremental.GenerationChangeSet.requestTypeParamMask(declKey);
+        if (reqMask != null) {
+          applyClassMask(cls, reqMask);
+          return;
+        }
+      }
+      final stamp = hasRealPath ? null : typeParamStamp(declKey);
+      final cached = stamp != null ? typeParamMaskCache.get(declKey) : null;
+      if (cached != null && cached.stamp == stamp) {
+        applyClassMask(cls, cached.mask);
+        return;
+      }
+      var mask = 0;
       final ctor = cls.constructor;
       if (ctor != null) {
         final c = ctor.get();
-        clearParams(c.params);
+        if (c.params.length > 0) {
+          mask |= 1;
+          clearParams(c.params);
+        }
         for (ov in c.overloads.get())
-          clearParams(ov.params);
+          if (ov.params.length > 0) {
+            mask |= 1 | 8;
+            clearParams(ov.params);
+          }
       }
       for (field in cls.statics.get()) {
-        clearParams(field.params);
-        for (ov in field.overloads.get())
-          clearParams(ov.params);
+        if (field.params.length > 0) {
+          mask |= 2;
+          clearParams(field.params);
+        }
+        if (field.kind.match(FMethod(_)))
+          for (ov in field.overloads.get())
+            if (ov.params.length > 0) {
+              mask |= 2 | 8;
+              clearParams(ov.params);
+            }
       }
       for (field in cls.fields.get()) {
-        clearParams(field.params);
-        for (ov in field.overloads.get())
-          clearParams(ov.params);
+        if (field.params.length > 0) {
+          mask |= 4;
+          clearParams(field.params);
+        }
+        if (field.kind.match(FMethod(_)))
+          for (ov in field.overloads.get())
+            if (ov.params.length > 0) {
+              mask |= 4 | 8;
+              clearParams(ov.params);
+            }
+      }
+      if (stamp != null)
+        typeParamMaskCache.set(declKey, {stamp: stamp, mask: mask});
+    }
+    function clearEnum(enm: EnumType): Void {
+      if (enm.params.length > 0)
+        clearParams(enm.params);
+      final hasRealPath = enm.meta.has(':realPath');
+      final declKey = hasRealPath ? '' : 'enum:'
+        + TypeUtil.baseTypeFullName(enm);
+      if (!hasRealPath) {
+        final reqMask = genes.incremental.GenerationChangeSet.requestTypeParamMask(declKey);
+        if (reqMask != null) {
+          if (reqMask == 0)
+            return;
+          for (construct in enm.constructs)
+            if (construct.params.length > 0)
+              clearParams(construct.params);
+          return;
+        }
+      }
+      final stamp = hasRealPath ? null : typeParamStamp(declKey);
+      final cached = stamp != null ? typeParamMaskCache.get(declKey) : null;
+      if (cached != null && cached.stamp == stamp) {
+        if (cached.mask == 0)
+          return;
+        for (construct in enm.constructs)
+          if (construct.params.length > 0)
+            clearParams(construct.params);
+        return;
+      }
+      var mask = 0;
+      for (construct in enm.constructs)
+        if (construct.params.length > 0) {
+          mask = 1;
+          clearParams(construct.params);
+        }
+      if (stamp != null)
+        typeParamMaskCache.set(declKey, {stamp: stamp, mask: mask});
+    }
+    function clearTypedef(def: DefType): Void {
+      if (def.params.length > 0)
+        clearParams(def.params);
+      switch def.type {
+        case TAnonymous(anonRef):
+          final hasRealPath = def.meta.has(':realPath');
+          final declKey = hasRealPath ? '' : 'typedef:'
+            + TypeUtil.baseTypeFullName(def);
+          if (!hasRealPath) {
+            final reqMask = genes.incremental.GenerationChangeSet.requestTypeParamMask(declKey);
+            if (reqMask != null) {
+              if (reqMask == 0)
+                return;
+              for (field in anonRef.get().fields)
+                if (field.params.length > 0)
+                  clearParams(field.params);
+              return;
+            }
+          }
+          final stamp = hasRealPath ? null : typeParamStamp(declKey);
+          final cached = stamp != null ? typeParamMaskCache.get(declKey) : null;
+          if (cached != null && cached.stamp == stamp) {
+            if (cached.mask == 0)
+              return;
+            for (field in anonRef.get().fields)
+              if (field.params.length > 0)
+                clearParams(field.params);
+            return;
+          }
+          var mask = 0;
+          for (field in anonRef.get().fields)
+            if (field.params.length > 0) {
+              mask = 1;
+              clearParams(field.params);
+            }
+          if (stamp != null)
+            typeParamMaskCache.set(declKey, {stamp: stamp, mask: mask});
+        default:
       }
     }
+    // Deduplicate classes by `TypeUtil.baseTypeFullName(cls)` so same-package
+    // `private class` declarations with identical `ref.toString()` never skip
+    // clearing. Track `KAbstractImpl` ref paths only when unique so `abs.impl`
+    // skips `impl.get()` when already cleared as a `UDClass` (if two impl refs
+    // ever collide, poison to `null` and fall through to `impl.get()`).
+    final seenClasses = new Map<String, Bool>();
+    if (unwrapped != null && unwrapped.length == types.length) {
+      final seenImplRefs = new Map<String, Null<String>>();
+      final abstractImpls: Array<Ref<ClassType>> = [];
+      for (index => decl in unwrapped) {
+        switch decl {
+          case UDClass(cls):
+            final fullName = TypeUtil.baseTypeFullName(cls);
+            if (!seenClasses.exists(fullName)) {
+              seenClasses.set(fullName, true);
+              clearClass(cls);
+            }
+            if (cls.kind.match(KAbstractImpl(_))) {
+              switch types[index] {
+                case TInst(ref, _):
+                  genes.incremental.ModuleFingerprint.recordClassRefName(seenImplRefs,
+                    ref.toString(), fullName);
+                default:
+              }
+            }
+          case UDEnum(enm):
+            clearEnum(enm);
+          case UDTypedef(def):
+            clearTypedef(def);
+          case UDAbstract(abs):
+            if (abs.params.length > 0)
+              clearParams(abs.params);
+            final impl = abs.impl;
+            if (impl != null)
+              abstractImpls.push(impl);
+          case UDOther:
+        }
+      }
+      for (impl in abstractImpls) {
+        final knownFullName = seenImplRefs.get(impl.toString());
+        if (knownFullName != null && seenClasses.exists(knownFullName))
+          continue;
+        final implCls = impl.get();
+        final fullName = TypeUtil.baseTypeFullName(implCls);
+        if (!seenClasses.exists(fullName)) {
+          seenClasses.set(fullName, true);
+          clearClass(implCls);
+        }
+      }
+      return;
+    }
+    final seenImplRefs = new Map<String, Null<String>>();
+    final abstractImpls: Array<Ref<ClassType>> = [];
     for (type in types) {
       switch type {
         case TInst(ref, _):
-          clearClass(ref.get());
-        case TEnum(ref, _):
-          final enm = ref.get();
-          clearParams(enm.params);
-          for (construct in enm.constructs)
-            clearParams(construct.params);
-        case TType(ref, _):
-          final def = ref.get();
-          clearParams(def.params);
-          switch def.type {
-            case TAnonymous(anonRef):
-              for (field in anonRef.get().fields)
-                clearParams(field.params);
-            default:
+          final cls = ref.get();
+          final fullName = TypeUtil.baseTypeFullName(cls);
+          if (!seenClasses.exists(fullName)) {
+            seenClasses.set(fullName, true);
+            clearClass(cls);
           }
+          if (cls.kind.match(KAbstractImpl(_)))
+            genes.incremental.ModuleFingerprint.recordClassRefName(seenImplRefs,
+              ref.toString(), fullName);
+        case TEnum(ref, _):
+          clearEnum(ref.get());
+        case TType(ref, _):
+          clearTypedef(ref.get());
         case TAbstract(ref, _):
           final abs = ref.get();
-          clearParams(abs.params);
+          if (abs.params.length > 0)
+            clearParams(abs.params);
           final impl = abs.impl;
           if (impl != null)
-            clearClass(impl.get());
+            abstractImpls.push(impl);
         default:
+      }
+    }
+    for (impl in abstractImpls) {
+      final knownFullName = seenImplRefs.get(impl.toString());
+      if (knownFullName != null && seenClasses.exists(knownFullName))
+        continue;
+      final implCls = impl.get();
+      final fullName = TypeUtil.baseTypeFullName(implCls);
+      if (!seenClasses.exists(fullName)) {
+        seenClasses.set(fullName, true);
+        clearClass(implCls);
       }
     }
   }
 
+  /**
+   * Returns `cls`'s pre-`Filters.rename_types` `module.name` key by reading
+   * the declared name segment from `:realPath` when Haxe renamed a `@:native`
+   * class before generation.
+   */
+  static function originalClassFullName(cls: ClassType): String {
+    if (cls.meta.has(':realPath')) {
+      for (entry in cls.meta.extract(':realPath')) {
+        final params = entry.params;
+        if (params != null && params.length == 1) {
+          switch params[0].expr {
+            case EConst(CString(path, _)):
+              final dot = path.lastIndexOf('.');
+              final declaredName = dot >= 0 ? path.substr(dot + 1) : path;
+              return cls.module + '.' + declaredName;
+            default:
+          }
+        }
+      }
+    }
+    return TypeUtil.baseTypeFullName(cls);
+  }
+
   static function realDotPath(cls: ClassType): String {
-    for (entry in cls.meta.extract(':realPath')) {
-      final params = entry.params;
-      if (params != null && params.length == 1) {
-        switch params[0].expr {
-          case EConst(CString(path, _)):
-            return path;
-          default:
+    if (cls.meta.has(':realPath')) {
+      for (entry in cls.meta.extract(':realPath')) {
+        final params = entry.params;
+        if (params != null && params.length == 1) {
+          switch params[0].expr {
+            case EConst(CString(path, _)):
+              return path;
+            default:
+          }
         }
       }
     }

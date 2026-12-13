@@ -43,6 +43,9 @@ class JSX {
    * the authored expression under the cursor.
    */
   public static macro function jsx(template: Expr): Expr {
+    // The list-key check reads only classes whose markup Haxe expands in
+    // this request; see `ReactDiagnosticsMacro.markupClasses`.
+    genes.react.ReactDiagnosticsMacro.noteMarkupClass();
     final pos = template.pos;
     final source = switch template.expr {
       case EConst(CString(s, _)) | EDisplay({expr: EConst(CString(s, _))}, _):
@@ -617,7 +620,7 @@ private class Parser {
 
   function expect(s: String) {
     if (eof() || peek() != s)
-      Context.error('Expected `${s}` in jsx()', sourcePosition(i, i + 1));
+      Context.error('Expected `' + s + '` in jsx()', sourcePosition(i, i + 1));
     i++;
   }
 

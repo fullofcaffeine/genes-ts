@@ -253,9 +253,11 @@ class JsxTypeChecker {
             };
           case ComponentTag(expression):
             final contract = componentContract(expression);
-            final nestedChildrenSupplyRequiredProperty = validateProps('component `${componentName(expression)}`',
-              contract.schema, [],
-              props, children, contract.bindings, expression.pos);
+            final nestedChildrenSupplyRequiredProperty = validateProps('component `'
+              + componentName(expression)
+              + '`',
+              contract.schema, [], props, children, contract.bindings,
+              expression.pos);
             {
               componentPropsType: specializedComponentPropsType(contract),
               nestedChildrenSupplyRequiredProperty: nestedChildrenSupplyRequiredProperty
@@ -298,14 +300,17 @@ class JsxTypeChecker {
           if (name == 'key') {
             if (!isNullLiteral(value) && !isKey(value.t))
               fail('GTS-HXX-PROP-002',
-                '$label property `key` expects ' +
-                '`String | Int | Float` but received `${typeName(value.t)}`',
+                '$label property `key` expects `String | Int | Float` but received `' +
+                typeName(value.t) + '`',
                 value.pos);
           } else if (field != null) {
             requireAssignable(value.t, field.type, bindings,
               'GTS-HXX-PROP-002',
-              '$label property `$name` expects `${typeName(field.type)}` but ' +
-              'received `${typeName(value.t)}`',
+              '$label property `$name` expects `'
+              + typeName(field.type)
+              + '` but received `'
+              + typeName(value.t)
+              + '`',
               value.pos,
               isNullLiteral(value), field.optional && (field.allowsUndefined
                 || schema.optionalValuesAllowUndefined));
@@ -316,9 +321,11 @@ class JsxTypeChecker {
                 '$label does not declare a `$name` ' + 'property', value.pos);
             requireAssignable(value.t, prefix.type, bindings,
               'GTS-HXX-PROP-002',
-              '$label prefixed property `$name` expects ' +
-              '`${typeName(prefix.type)}` but received ' +
-              '`${typeName(value.t)}`',
+              '$label prefixed property `$name` expects `'
+              + typeName(prefix.type)
+              + '` but received `'
+              + typeName(value.t)
+              + '`',
               value.pos, isNullLiteral(value), prefix.allowsUndefined);
           }
         case SpreadProp(expression, _):
@@ -337,9 +344,10 @@ class JsxTypeChecker {
             if (name == 'key') {
               if (!isKey(actual.type))
                 fail('GTS-HXX-SPREAD-002',
-                  '$label spread property `key` ' +
-                  'expects `String | Int | Float` but received ' +
-                  '`${typeName(actual.type)}`',
+                  '$label spread property `key` '
+                  + 'expects `String | Int | Float` but received `'
+                  + typeName(actual.type)
+                  + '`',
                   expression.pos);
             } else if (expected != null) {
               // An optional spread field cannot satisfy a required property,
@@ -355,9 +363,11 @@ class JsxTypeChecker {
                   && actual.allowsUndefined ? actual.presentType : actual.type;
                 requireAssignable(actualType, expected.type, bindings,
                   'GTS-HXX-SPREAD-002',
-                  '$label spread property `$name` expects ' +
-                  '`${typeName(expected.type)}` but received ' +
-                  '`${typeName(actualType)}`',
+                  '$label spread property `$name` expects `'
+                  + typeName(expected.type)
+                  + '` but received `'
+                  + typeName(actualType)
+                  + '`',
                   expression.pos,
                   false, expected.optional && (expected.allowsUndefined
                     || schema.optionalValuesAllowUndefined));
@@ -370,9 +380,11 @@ class JsxTypeChecker {
                   expression.pos);
               requireAssignable(actual.type, prefix.type, bindings,
                 'GTS-HXX-SPREAD-002',
-                '$label spread property `$name` expects ' +
-                '`${typeName(prefix.type)}` but received ' +
-                '`${typeName(actual.type)}`',
+                '$label spread property `$name` expects `'
+                + typeName(prefix.type)
+                + '` but received `'
+                + typeName(actual.type)
+                + '`',
                 expression.pos, false, prefix.allowsUndefined);
             }
           }
@@ -424,8 +436,8 @@ class JsxTypeChecker {
     if (children.length == 0) {
       if (!field.optional)
         fail('GTS-HXX-CHILD-002',
-          '$label requires a child compatible with ' +
-          '`${typeName(field.type)}`',
+          '$label requires a child compatible with `' + typeName(field.type) +
+          '`',
           tagPos);
       return;
     }
@@ -452,10 +464,13 @@ class JsxTypeChecker {
         if (!isAssignable(expression.t, expected, directBindings, 0, false,
           isNullLiteral(expression)))
           fail('GTS-HXX-CHILD-003',
-            '$label requires an array-valued child compatible with '
-            + '`${typeName(expected)}` when only one child is nested. '
-            + 'Supply the array expression itself, or provide two or more '
-            + 'separate children compatible with `${typeName(elementType)}`',
+            '$label requires an array-valued child compatible with `'
+            + typeName(expected)
+            + '` when only one child is nested. '
+            +
+            'Supply the array expression itself, or provide two or more separate children compatible with `'
+            + typeName(elementType)
+            + '`',
             expression.pos);
         for (key => value in directBindings)
           bindings.set(key, value);
@@ -465,22 +480,30 @@ class JsxTypeChecker {
         final expression = childExpression(child);
         requireAssignable(expression.t, elementType, bindings,
           'GTS-HXX-CHILD-003',
-          '$label child expects ' +
-          '`${typeName(elementType)}` but received ' +
-          '`${typeName(expression.t)}`',
+          '$label child expects `'
+          + typeName(elementType)
+          + '` but received `'
+          + typeName(expression.t)
+          + '`',
           expression.pos, isNullLiteral(expression));
       }
       return;
     }
     if (children.length != 1)
       fail('GTS-HXX-CHILD-003',
-        '$label accepts one child of type ' +
-        '`${typeName(expected)}`, not ${children.length} children',
+        '$label accepts one child of type `'
+        + typeName(expected)
+        + '`, not '
+        + children.length
+        + ' children',
         childExpression(children[1]).pos);
     final expression = childExpression(children[0]);
     requireAssignable(expression.t, expected, bindings, 'GTS-HXX-CHILD-003',
-      '$label child expects `${typeName(expected)}` ' +
-      'but received `${typeName(expression.t)}`',
+      '$label child expects `'
+      + typeName(expected)
+      + '` but received `'
+      + typeName(expression.t)
+      + '`',
       expression.pos, isNullLiteral(expression));
   }
 
@@ -503,8 +526,8 @@ class JsxTypeChecker {
       final expression = childExpression(child);
       if (!isNullLiteral(expression) && !isRenderable(expression.t, 0))
         fail('GTS-HXX-CHILD-003',
-          '$label cannot render a child of type ' +
-          '`${typeName(expression.t)}`',
+          '$label cannot render a child of type `' + typeName(expression.t) +
+          '`',
           expression.pos);
     }
   }
@@ -515,21 +538,26 @@ class JsxTypeChecker {
       case TFun(arguments, result):
         if (arguments.length > 1)
           fail('GTS-HXX-TAG-002',
-            'Component `${componentName(expression)}` ' +
-            'must accept zero or one property argument, not ' +
-            '${arguments.length}',
+            'Component `'
+            + componentName(expression)
+            + '` '
+            + 'must accept zero or one property argument, not '
+            + arguments.length,
             expression.pos);
         if (!isComponentResult(result))
           fail('GTS-HXX-TAG-003',
-            'Component `${componentName(expression)}` ' +
-            'returns `${typeName(result)}`; HXX components must return a ' +
-            'React node or `Promise` of one',
+            'Component `'
+            + componentName(expression)
+            + '` returns `'
+            + typeName(result)
+            + '`; HXX components must return a '
+            + 'React node or `Promise` of one',
             expression.pos);
         final schema = arguments.length == 0 ? {
           fields: new Map<String, JsxPropField>(),
           optionalValuesAllowUndefined: false
         } : propSchema(arguments[0].t, expression.pos,
-          'component `${componentName(expression)}` properties');
+          'component `' + componentName(expression) + '` properties');
         {
           schema: schema,
           bindings: new Map<String, Type>(),
@@ -576,9 +604,12 @@ class JsxTypeChecker {
 
   function failInvalidComponent(expression: TypedExpr): JsxComponentContract {
     return fail('GTS-HXX-TAG-002',
-      '`${componentName(expression)}` has type ' +
-      '`${typeName(expression.t)}`, which is not a callable component or ' +
-      'a type annotated with `@:genes.jsxComponentProps(indexOrTypePath)`',
+      '`'
+      + componentName(expression)
+      + '` has type `'
+      + typeName(expression.t)
+      + '`, which is not a callable component or '
+      + 'a type annotated with `@:genes.jsxComponentProps(indexOrTypePath)`',
       expression.pos);
   }
 
@@ -586,7 +617,7 @@ class JsxTypeChecker {
       parameters: Array<Type>, pos: Position): JsxComponentContract {
     final propsType = componentPropsMetadataType(base, parameters, pos);
     return {
-      schema: propSchema(propsType, pos, '${base.name} properties'),
+      schema: propSchema(propsType, pos, '' + base.name + ' properties'),
       bindings: new Map<String, Type>(),
       // Metadata-backed wrappers already carry their property type in their
       // emitted React component type. Keeping the utility-type path also means
@@ -603,8 +634,11 @@ class JsxTypeChecker {
         final index = Std.parseInt(value);
         if (index == null || index < 0 || index >= parameters.length)
           fail('GTS-HXX-TAG-004',
-            '${base.name} declares property parameter index ' +
-            '$value but has ${parameters.length} type parameters',
+            ''
+            + base.name
+            + ' declares property parameter index $value but has '
+            + parameters.length
+            + ' type parameters',
             pos);
         parameters[index];
       case [{params: [{expr: EConst(CString(path, _))}]}]
@@ -623,14 +657,16 @@ class JsxTypeChecker {
     final fields = objectFields(type, false, 0);
     if (fields == null)
       fail('GTS-HXX-TAG-005',
-        '$label must be a closed anonymous structure or ' +
-        'an extern/interface property contract; received `${typeName(type)}`',
+        '$label must be a closed anonymous structure or an extern/interface property contract; received `' +
+        typeName(type) + '`',
         pos);
     for (name => field in fields)
       if (isUnsafeSchema(field.type))
         fail('GTS-HXX-SCHEMA-008',
-          '$label declares `$name` with weak type `${typeName(field.type)}`. ' +
-          'HXX property contracts must use resolved concrete Haxe types',
+          '$label declares `$name` with weak type `'
+          + typeName(field.type)
+          + '`. '
+          + 'HXX property contracts must use resolved concrete Haxe types',
           field.pos);
     // Haxe represents `@:optional var href:String` as `Null<String>` in the
     // typed tree. React's declaration means something narrower:
@@ -655,8 +691,8 @@ class JsxTypeChecker {
     final fields = objectFields(type, true, 0);
     if (fields == null)
       fail('GTS-HXX-SPREAD-001',
-        'HXX spread values must have a closed typed ' +
-        'property structure; received `${typeName(type)}`',
+        'HXX spread values must have a closed typed property structure; received `' +
+        typeName(type) + '`',
         pos);
     return {fields: fields, optionalValuesAllowUndefined: false};
   }
@@ -1041,15 +1077,17 @@ class JsxTypeChecker {
           else if (StringTools.startsWith(prefix, existing.prefix)
             || StringTools.startsWith(existing.prefix, prefix))
             fail('GTS-HXX-SCHEMA-009',
-              '$path declares overlapping attribute prefixes ' +
-              '`${existing.prefix}` and `$prefix`. One property could match ' +
-              'both contracts, so use non-overlapping prefixes',
+              '$path declares overlapping attribute prefixes `'
+              + existing.prefix
+              + '` and `$prefix`. One property could match '
+              + 'both contracts, so use non-overlapping prefixes',
               prefixMetadata.pos);
         if (isUnsafe(field.type))
           fail('GTS-HXX-SCHEMA-008',
-            '$path declares attribute prefix `$prefix` with weak type ' +
-            '`${typeName(field.type)}`. Prefix contracts must use a resolved ' +
-            'concrete Haxe type',
+            '$path declares attribute prefix `$prefix` with weak type `'
+            + typeName(field.type)
+            + '`. Prefix contracts must use a resolved '
+            + 'concrete Haxe type',
             prefixMetadata.pos);
         final contract = {
           prefix: prefix,
@@ -1064,7 +1102,7 @@ class JsxTypeChecker {
     for (entry in pending) {
       if (intrinsics.exists(entry.name))
         fail('GTS-HXX-SCHEMA-004',
-          'Intrinsic `${entry.name}` is declared by ' +
+          'Intrinsic `' + entry.name + '` is declared by ' +
           'more than one provider',
           entry.pos);
       intrinsics.set(entry.name, {
@@ -1964,8 +2002,8 @@ class JsxTypeChecker {
   static function rejectUnsafe(type: Type, pos: Position): Void {
     if (isUnsafe(type))
       fail('GTS-HXX-TYPE-001',
-        'HXX values must have a resolved concrete Haxe ' +
-        'type; received `${typeName(type)}`',
+        'HXX values must have a resolved concrete Haxe type; received `' +
+        typeName(type) + '`',
         pos);
   }
 
@@ -1992,8 +2030,8 @@ class JsxTypeChecker {
       return;
     if (hasObservableUnsafeType(actual, expected, 0))
       fail('GTS-HXX-TYPE-001',
-        'HXX values must have a resolved concrete Haxe ' +
-        'type; received `${typeName(actual)}`',
+        'HXX values must have a resolved concrete Haxe type; received `' +
+        typeName(actual) + '`',
         pos);
   }
 
@@ -2168,7 +2206,14 @@ class JsxTypeChecker {
 
   static function typeParameterKey(type: ClassType): String {
     final info = Context.getPosInfos(type.pos);
-    return '${type.module}:${type.name}:${info.file}:${info.min}';
+    return ''
+      + type.module
+      + ':'
+      + type.name
+      + ':'
+      + info.file
+      + ':'
+      + info.min;
   }
 
   static function typeName(type: Type): String {

@@ -29,12 +29,22 @@ class StdTypesSupport {
    * one TypeScript program, while duplicate global `const` declarations would
    * fail with TS2451. No index signature or broad escape type is introduced.
    */
-  public static function emitWebIdlGaps(writer: Writer,
-      indent = '  '): Void {
-    writer.write('${indent}interface PositionError { readonly code: number; readonly message: string }\n');
-    writer.write('${indent}var PositionError: { readonly PERMISSION_DENIED: 1; readonly POSITION_UNAVAILABLE: 2; readonly TIMEOUT: 3; readonly prototype: PositionError };\n');
-    writer.write('${indent}interface FetchObserver { readonly state: "requesting" | "responding" | "aborted" | "errored" | "complete"; onstatechange: Function; onrequestprogress: Function; onresponseprogress: Function }\n');
-    writer.write('${indent}var FetchObserver: { readonly prototype: FetchObserver };\n');
+  public static function emitWebIdlGaps(writer: Writer, indent = '  '): Void {
+    writer.write(''
+      + indent
+      +
+      'interface PositionError { readonly code: number; readonly message: string }\n');
+    writer.write(''
+      + indent
+      +
+      'var PositionError: { readonly PERMISSION_DENIED: 1; readonly POSITION_UNAVAILABLE: 2; readonly TIMEOUT: 3; readonly prototype: PositionError };\n');
+    writer.write(''
+      + indent
+      +
+      'interface FetchObserver { readonly state: "requesting" | "responding" | "aborted" | "errored" | "complete"; onstatechange: Function; onrequestprogress: Function; onresponseprogress: Function }\n');
+    writer.write(''
+      + indent
+      + 'var FetchObserver: { readonly prototype: FetchObserver };\n');
   }
 
   /**

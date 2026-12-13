@@ -329,6 +329,13 @@ JSX/TSX:
 - `-D genes.react.jsx_runtime_module=<module>` — select the React-compatible
   namespace used by `.ts`, dynamic TSX tags, and classic JS JSX lowering
   (default `react`). `none` makes those capabilities fail before output.
+- `-D genes.react.list_keys=warning|error|off` — what happens when an HXX
+  element or `<>...</>` fragment that Haxe stores in an `Array` has no `key`
+  (`GTS-REACT-KEY-001`). `warning` (the default) reports every such item and
+  continues; `error` fails the build at the first one; `off` skips the
+  check. Any other value fails with
+  `GTS-REACT-KEY-002`. See `docs/typescript-target/REACT_HXX.md`, section
+  "List items need a key".
 
 - `-D genes.react_refresh_modules` — split each React module that has a
   `@:genes.reactComponent` function and another runtime declaration into

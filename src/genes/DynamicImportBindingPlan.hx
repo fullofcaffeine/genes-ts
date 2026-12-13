@@ -116,7 +116,8 @@ class DynamicImportBindingPlan {
           Context.error('GENES-DYNAMIC-IMPORT-BINDING-COLLISION-002: '
             + 'Genes.dynamicImport cannot create two callback-local bindings '
             + 'named "$localName" ($description and '
-            + '${conflicting.originDescription()})',
+            + conflicting.originDescription()
+            + ')',
             pos);
       }
     for (candidate in candidates) {
@@ -127,9 +128,12 @@ class DynamicImportBindingPlan {
         entries.push(candidate);
       } else if (prior.originKey() != candidate.originKey()) {
         Context.error('GENES-DYNAMIC-IMPORT-BINDING-COLLISION-002: '
-          + 'Genes.dynamicImport cannot create two callback-local bindings '
-          + 'named "$localName" (${prior.originDescription()} and '
-          + '${candidate.originDescription()})',
+          +
+          'Genes.dynamicImport cannot create two callback-local bindings named "$localName" ('
+          + prior.originDescription()
+          + ' and '
+          + candidate.originDescription()
+          + ')',
           pos);
       }
     }

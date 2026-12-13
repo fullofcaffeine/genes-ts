@@ -161,7 +161,7 @@ class ExprEmitter extends Emitter {
       local, initializer);
     if (props == null)
       return false;
-    write('${localDeclaration(local, true)} ');
+    write('' + localDeclaration(local, true) + ' ');
     emitLocalVar(local);
     write(' = {');
     for (prop in join(props, write.bind(', '))) {
@@ -303,7 +303,7 @@ class ExprEmitter extends Emitter {
       || !reactStateProjectionPlan.projectsDeclaration(declaration, local,
         initializer))
       return false;
-    write('${localDeclaration(local, true)} [');
+    write('' + localDeclaration(local, true) + ' [');
     final usesCurrentValue = reactStateProjectionPlan.usesCurrentValue(local);
     final usesDispatcher = reactStateProjectionPlan.usesDispatcher(local);
     if (usesCurrentValue)
@@ -1055,10 +1055,10 @@ class ExprEmitter extends Emitter {
       case TMeta({name: ':loopLabel', params: [{expr: EConst(CInt(n))}]}, e):
         switch (e.expr) {
           case TWhile(_, _, _), TFor(_, _, _):
-            write('_hx_loop${n}: ');
+            write('_hx_loop' + n + ': ');
             emitExpr(e);
           case TBreak:
-            write('break _hx_loop${n}');
+            write('break _hx_loop' + n);
           case _: throw 'assert';
         }
       case TMeta(_, e):
@@ -1204,7 +1204,7 @@ class ExprEmitter extends Emitter {
           case ExistingIterator(local):
             localName(local);
           case TemporaryIterator(temp):
-            write('$declare ${getLocalIdent(temp.name)} = ');
+            write('$declare ' + getLocalIdent(temp.name) + ' = ');
             emitValue(temp.initializer);
             writeNewline();
             getLocalIdent(temp.name);
@@ -1214,7 +1214,7 @@ class ExprEmitter extends Emitter {
         write('.hasNext()) {');
         increaseIndent();
         writeNewline();
-        write('${localDeclaration(lowered.variable, true)} ');
+        write('' + localDeclaration(lowered.variable, true) + ' ');
         emitLocalVar(lowered.variable);
         write(' = ');
         write(iteratorName);
@@ -1272,6 +1272,8 @@ class ExprEmitter extends Emitter {
       callExpression: Null<TypedExpr> = null) {
     if (emitPlannedTemplateLiteralCall(e, params))
       return;
+    if (emitLeadingCommentCall(e, params))
+      return;
     if (emitPlannedJsxCall(callExpression, e, params))
       return;
     final dynamicImportType = CompilerInternal.dynamicImportTypeMarkerPath(e,
@@ -1296,7 +1298,7 @@ class ExprEmitter extends Emitter {
         write('console.log(');
         switch info.expr {
           case TObjectDecl(posInfo(_) => info) if (info != null):
-            write('"${info.file}:${info.line}:",');
+            write('"' + info.file + ':' + info.line + ':",');
           default:
         }
         emitValue(e);
@@ -1365,6 +1367,79 @@ class ExprEmitter extends Emitter {
         write('(');
         emitCallParams(e, params);
         write(')');
+    }
+  }
+
+  /**
+   * Prints a `genes.LeadingComment.value` marker as its comment and value.
+   *
+   * Why: tools that read the generated program, such as gettext extractors,
+   * attach a block comment to the expression that directly follows it. The
+   * marker must therefore disappear completely: the comment, a space, and the
+   * value take the place of the call, in both output profiles.
+   *
+   * What: the value is emitted once, where the call was, with the same
+   * destination type. A call is a primary expression, so a value that is not
+   * one (an operator, a conditional, a function, an assertion) is grouped in
+   * parentheses; otherwise `2 * marker(a + b)` would print as `2 * a + b`.
+   * A Haxe call that prints as raw syntax, such as `genes.js.Async.await(x)`
+   * (`await x`), is grouped too, so `marker(await(x)).length` prints
+   * `(await x).length` rather than `await x.length`.
+   *
+   * How: `CompilerInternal.leadingCommentMarkerCall` decodes the marker. The
+   * macro is its only producer and already checked the comment, so a failure
+   * here means the internal marker was called directly; it stops before the
+   * output transaction publishes anything. Returning `false` leaves every
+   * other call on the ordinary path.
+   */
+  function emitLeadingCommentCall(callee: TypedExpr,
+      arguments: Array<TypedExpr>): Bool {
+    if (!CompilerInternal.isLeadingCommentMarkerCallee(callee))
+      return false;
+    final marker = CompilerInternal.leadingCommentMarkerCall(callee, arguments);
+    if (marker == null)
+      CompilerDiagnostic.fail('GENES-LEADING-COMMENT-MARKER-001: the compiler-owned leading-comment '
+        +
+        'marker requires a one-line string literal that holds text and cannot end the block comment, '
+        + 'and one value; use genes.LeadingComment.value.',
+        callee.pos);
+    emitPos(callee.pos);
+    write('/* ' + marker.text + ' */ ');
+    // A call that prints as raw syntax, such as native `await x`, is not primary either.
+    final group = !isPrimaryForLeadingComment(marker.value)
+      || rawSyntaxReceiverNeedsParens(marker.value);
+    if (group)
+      write('(');
+    emitValue(marker.value);
+    if (group)
+      write(')');
+    return true;
+  }
+
+  /**
+   * Reports whether a value prints as a primary expression, which can take a
+   * call's place without parentheses: a constant, a local, a field or array
+   * read, a call, a `new`, an array literal, a type reference, or an already
+   * parenthesized value. Metadata and untyped casts are looked through,
+   * because they print their inner value unchanged.
+   */
+  static function isPrimaryForLeadingComment(value: TypedExpr): Bool {
+    return switch value.expr {
+      case TMeta(_, inner) | TCast(inner, null):
+        isPrimaryForLeadingComment(inner);
+      // Syntax intrinsics can emit operators even without template arguments.
+      // Keep their entire result together without parsing the raw text.
+      case TCall({expr: TField(_, FStatic(owner, _))}, _)
+        if (owner.get().module == 'js.Syntax'):
+        false;
+      case TCall({expr: TIdent('__js__' | '__typeof__')}, _):
+        false;
+      case TConst(_) | TLocal(_) | TField(_, _) | TArray(_, _) | TCall(_, _) |
+        TNew(_, _, _) | TArrayDecl(_) | TTypeExpr(_) | TParenthesis(_) |
+        TIdent(_):
+        true;
+      default:
+        false;
     }
   }
 
@@ -1708,7 +1783,9 @@ class ExprEmitter extends Emitter {
     switch method {
       case 'plainCode':
         if (args.length != 1)
-          CompilerDiagnostic.fail('Unknown js.Syntax method `plainCode` with ${args.length} arguments',
+          CompilerDiagnostic.fail('Unknown js.Syntax method `plainCode` with '
+            + args.length
+            + ' arguments',
             callPos == null ? Context.currentPos() : callPos);
         switch args[0].expr {
           case TConst(TString(code)):
@@ -1790,16 +1867,16 @@ class ExprEmitter extends Emitter {
         emitExpr(thrown);
         return;
       }
-      write('${result.name} = ');
+      write('' + result.name + ' = ');
       emitValue(e);
     }
     write("(function($this) {");
     increaseIndent();
-    write('var ${result.name}');
+    write('var ' + result.name);
     writeNewline();
     assigner(assign);
     writeNewline();
-    write('return ${result.name}');
+    write('return ' + result.name);
     decreaseIndent();
     write('})');
     this.valueIifeDepth = valueIifeDepth;
@@ -2042,9 +2119,9 @@ class ExprEmitter extends Emitter {
   public function emitConstant(c: TConstant)
     switch (c) {
       case TInt(i):
-        write('${i}');
+        write('' + i);
       case TFloat(s):
-        write('${s}');
+        write('' + s);
       case TString(s):
         emitString(s);
       case TBool(b):
@@ -2183,7 +2260,7 @@ class ExprEmitter extends Emitter {
       write(name)
     else if (IdentifierPolicy.isAsciiIdentifier(name)
       && !IdentifierPolicy.isKeyword(name))
-      write('.${name}');
+      write('.' + name);
     else {
       write('[');
       emitString(name);
@@ -2250,7 +2327,7 @@ class ExprEmitter extends Emitter {
       return;
     if (eo != null && emitSourceJsxPropsCarrier(declaration, v, eo))
       return;
-    write('${localDeclaration(v, eo != null)} ');
+    write('' + localDeclaration(v, eo != null) + ' ');
     emitLocalVar(v);
     switch (eo) {
       case null:

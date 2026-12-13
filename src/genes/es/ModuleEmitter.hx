@@ -217,8 +217,8 @@ class ModuleEmitter extends ExprEmitter {
         for (def in join(defs, write.bind(', '))) {
           emitPos(def.pos);
           write(def.name
-            + if (def.alias != null && def.alias != def.name)
-              ' as ${def.alias}' else '');
+            + if (def.alias != null && def.alias != def.name) ' as '
+              + def.alias else '');
         }
         write('}');
     }
@@ -718,7 +718,7 @@ class ModuleEmitter extends ExprEmitter {
     increaseIndent();
     writeNewline();
     if (ctx.hasFeature('js.Boot.isEnum')) {
-      write('__ename__: "${id}",');
+      write('__ename__: "' + id + '",');
       writeNewline();
     }
     for (name in join(et.names, () -> {
@@ -736,7 +736,7 @@ class ModuleEmitter extends ExprEmitter {
           write('.assign((');
           for (param in join(args, write.bind(', ')))
             emitLocalIdent(param.name);
-          write(') => ({_hx_index: ${c.index}, __enum__: "${id}", ');
+          write(') => ({_hx_index: ' + c.index + ', __enum__: "' + id + '", ');
           for (param in join(args, write.bind(', '))) {
             emitString(param.name);
             write(': ');
@@ -748,12 +748,18 @@ class ModuleEmitter extends ExprEmitter {
             write(': ');
             emitString(name);
           }
-          write('}), {_hx_name: "${name}", __params__: [');
+          write('}), {_hx_name: "' + name + '", __params__: [');
           for (param in join(args, write.bind(', ')))
             emitString(param.name);
           write(']})');
         default:
-          write('{_hx_name: "${name}", _hx_index: ${c.index}, __enum__: "${id}"');
+          write('{_hx_name: "'
+            + name
+            + '", _hx_index: '
+            + c.index
+            + ', __enum__: "'
+            + id
+            + '"');
           if (discriminator != null) {
             write(', ');
             emitString(discriminator);

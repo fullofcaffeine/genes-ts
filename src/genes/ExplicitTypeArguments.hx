@@ -208,14 +208,16 @@ class ExplicitTypeArguments {
     if (carriedArguments != null) {
       if (carriedArguments.length != declaration.params.length) {
         fail('TypeArguments.call(...) requires exactly '
-          + '${declaration.params.length} type witness'
+          + declaration.params.length + ' type witness'
           + (declaration.params.length == 1 ? '' : 'es')
-          + ', received ${carriedArguments.length}',
+          + (', received ' + carriedArguments.length),
           callee.pos);
       }
       for (index in 0...carriedArguments.length) {
         if (!isSafeTypeArgument(carriedArguments[index].type)) {
-          fail('TypeArguments.call(...) witness ${index + 1} is unresolved or broad; '
+          fail('TypeArguments.call(...) witness '
+            + (index + 1)
+            + ' is unresolved or broad; '
             + 'explicit TypeScript type arguments must remain precise',
             callee.pos);
         }
@@ -235,13 +237,13 @@ class ExplicitTypeArguments {
       final key = typeParameterKey(parameter.t);
       final argument = bindings.get(key);
       if (argument == null) {
-        fail('cannot recover the Haxe-selected type argument for method '
-          + 'parameter ${parameter.name}',
+        fail('cannot recover the Haxe-selected type argument for method parameter '
+          + parameter.name,
           callee.pos);
       }
       if (!isSafeTypeArgument(argument)) {
         fail('the Haxe-selected argument for method parameter '
-          + '${parameter.name} is unresolved or broad; explicit TypeScript '
+          + parameter.name + ' is unresolved or broad; explicit TypeScript '
           + 'type arguments must remain precise',
           callee.pos);
       }
@@ -290,7 +292,9 @@ class ExplicitTypeArguments {
     for (index in 0...witnesses.length) {
       final argument = Context.typeof(witnesses[index]);
       if (!isSafeTypeArgument(argument)) {
-        fail('TypeArguments.call(...) witness ${index + 1} is unresolved or broad; '
+        fail('TypeArguments.call(...) witness '
+          + (index + 1)
+          + ' is unresolved or broad; '
           + 'explicit TypeScript type arguments must remain precise',
           witnesses[index].pos);
       }
@@ -529,8 +533,8 @@ class ExplicitTypeArguments {
         if (previous == null) {
           bindings.set(key, instantiation);
         } else if (!sameType(previous, instantiation)) {
-          fail('Haxe produced inconsistent instantiations for method type '
-            + 'parameter ${parameter.get().name}',
+          fail('Haxe produced inconsistent instantiations for method type parameter '
+            + parameter.get().name,
             parameter.get().pos);
         }
       case TFun(declaredArguments, declaredResult):
@@ -626,7 +630,14 @@ class ExplicitTypeArguments {
         if (reference.get().kind.match(KTypeParameter(_))):
         final parameter = reference.get();
         final info = Context.getPosInfos(parameter.pos);
-        '${parameter.module}:${parameter.name}:${info.file}:${info.min}';
+        ''
+        + parameter.module
+        + ':'
+        + parameter.name
+        + ':'
+        + info.file
+        + ':'
+        + info.min;
       default:
         TypeTools.toString(type);
     }

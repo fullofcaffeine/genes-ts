@@ -79,8 +79,13 @@ enum JsxIntent {
   FragmentIntent(children: Array<JsxChildIntent>, pos: Position);
 }
 
-/** The typed calls in the internal JSX marker protocol. */
-private enum JsxMarkerKind {
+/**
+ * The typed calls in the internal JSX marker protocol.
+ *
+ * `genes.react.ReactDiagnosticsMacro` reads the HXX root kinds to find an
+ * authored element or fragment that becomes a list item.
+ */
+enum JsxMarkerKind {
   ElementMarker;
   FragmentMarker;
   HxxElementMarker;
@@ -524,7 +529,9 @@ class JsxCapabilityPolicy {
   public function validate(plan: JsxPlan): Void {
     if (!requiresRuntimeNamespace(plan) || runtimeModule != null)
       return;
-    CompilerDiagnostic.fail('[GTS-JSX-CAPABILITY-001] JSX profile `${profile}` requires '
+    CompilerDiagnostic.fail('[GTS-JSX-CAPABILITY-001] JSX profile `'
+      + profile
+      + '` requires '
       + 'a React-compatible namespace exposing createElement and Fragment. '
       + 'Remove `-D genes.react.jsx_runtime_module=none` or configure that '
       + 'define with a compatible module specifier.',
@@ -555,9 +562,9 @@ class JsxCapabilityPolicy {
       return binding;
     }
     return
-      CompilerDiagnostic.fail('[GTS-JSX-CAPABILITY-002] JSX runtime dependency was not '
-      +
-        'projected for profile `${profile}`. This is a compiler planning error.',
+      CompilerDiagnostic.fail('[GTS-JSX-CAPABILITY-002] JSX runtime dependency was not projected for profile `'
+      + profile
+      + '`. This is a compiler planning error.',
       plan.firstPosition);
   }
 }
@@ -893,7 +900,7 @@ class JsxPlan {
    * declaration, about 10 microseconds). The text of a class reference is
    * its package and name; the text of a field reference is the field name.
    */
-  static function markerKind(callee: TypedExpr): Null<JsxMarkerKind> {
+  public static function markerKind(callee: TypedExpr): Null<JsxMarkerKind> {
     return switch unwrap(callee).expr {
       case TField(_, FStatic(owner, field))
         if (owner.toString() == 'genes.react.internal.Jsx'):

@@ -6,6 +6,7 @@ import haxe.macro.Context;
 import haxe.macro.Expr.Constant;
 import haxe.macro.Expr.ExprDef;
 import haxe.macro.Type;
+import haxe.crypto.Sha1;
 import haxe.crypto.Sha256;
 import haxe.io.Path;
 import genes.es.ModuleEmitter;
@@ -106,6 +107,7 @@ class Generator {
   static inline final OUTPUT_DESCRIPTOR_HEADER = 'genes.output-descriptor-v1';
 
   @:persistent static var generation = 0;
+  @:persistent static var generationNonceValue: Null<String> = null;
   static var warmServerRequest = false;
   static var configuredOutputFile: Null<String>;
   static var compilerSentinelFile: Null<String>;
@@ -174,8 +176,10 @@ class Generator {
         outputTransaction.abort();
         removeCompilerSentinel();
       } catch (rollbackError:haxe.Exception) {
-        throw new haxe.Exception('Genes failed to restore compiler output after '
-          + '"${error.message}": ${rollbackError.message}',
+        throw new haxe.Exception('Genes failed to restore compiler output after "'
+          + error.message
+          + '": '
+          + rollbackError.message,
           rollbackError);
       }
       throw error;
@@ -249,10 +253,12 @@ class Generator {
     #if genes.compile_stage_profile
     final endInventoryTypesTimer = planTimer('genes.plan.inventory.types');
     #end
-    final toGenerate = given != null ? given.toGenerate : typesPerModule(api.types);
+    final unwrappedApi = given != null ? null : genes.incremental.ModuleFingerprint.unwrapTypes(api.types);
+    final toGenerate = given != null ? given.toGenerate : typesPerModule(api.types,
+      unwrappedApi);
     if (!rerun)
       api = WarmFeatureGuard.beginRequest(api, toGenerate, warmServerRequest,
-        false);
+        false, unwrappedApi);
     #if genes.compile_stage_profile
     endInventoryTypesTimer();
     final endInventoryExportsTimer = planTimer('genes.plan.inventory.exports');
@@ -281,68 +287,107 @@ class Generator {
           .max == Context.getPosInfos(duplicate.pos)
           .max)
           return;
-        Context.warning('Trying to @:expose ${export.name} ...', export.pos);
+        Context.warning('Trying to @:expose ' + export.name + ' ...',
+          export.pos);
         CompilerDiagnostic.fail('... but there\'s already an export by that name',
           duplicate.pos);
       }
       expose.set(export.name, export);
     }
     // The live pass after a pass with stored edges has these facts already.
-    final programTypes: Array<Type> = rerun ? [] : api.types;
-    for (type in programTypes) {
-      switch type {
-        #if (haxe_ver >= 4.2)
-        case TInst(ownerRef, _)
-          if (ownerRef.get().kind.match(KModuleFields(_))):
-          final owner = ownerRef.get();
-          final module = owner.module;
-          final fields = owner.statics.get();
-          for (field in fields) {
-            final exposed = field.meta.has(':expose');
-            // Only an exposed field can become a root export, so no other
-            // field needs its module-function request here. The request
-            // calls `Module.fieldsOf(owner)`, which copies every typed
-            // function body of the module. Asking for each
-            // `@:genes.moduleFunction` field (each React component) cost
-            // seconds in a large build.
-            //
-            // The request also checks the marker. For a field without
-            // `@:expose`, the module's `ModuleFunctionRequestPlan` does the
-            // same check later, with the same diagnostic and before any
-            // output is published. That plan skips compiler-internal
-            // fields, so such a field keeps its check here.
-            if (!exposed && !CompilerInternal.isField(field.meta))
-              continue;
-            // A selected genuine module field is exported by its own ESM
-            // module. It is not a compilation-root barrel export: separate
-            // modules may intentionally own the same conventional binding
-            // (for example `render`) without competing globally.
-            final request = ModuleFunctionRequestPlan.fromTypedFieldValues(owner,
-              field);
-            if (exposed && request == null)
+    if (!rerun) {
+      final decls = unwrappedApi != null ? unwrappedApi : genes.incremental.ModuleFingerprint.unwrapTypes(api.types);
+      for (index => decl in decls) {
+        switch decl {
+          case UDClass(owner):
+            #if (haxe_ver >= 4.2)
+            if (owner.kind.match(KModuleFields(_))) {
+              final module = owner.module;
+              final fields = owner.statics.get();
+              for (field in fields) {
+                final exposed = field.meta.has(':expose');
+                // Only an exposed field can become a root export, so no other
+                // field needs its module-function request here. The request
+                // calls `Module.fieldsOf(owner)`, which copies every typed
+                // function body of the module. Asking for each
+                // `@:genes.moduleFunction` field (each React component) cost
+                // seconds in a large build.
+                //
+                // The request also checks the marker. For a field without
+                // `@:expose`, the module's `ModuleFunctionRequestPlan` does the
+                // same check later, with the same diagnostic and before any
+                // output is published. That plan skips compiler-internal
+                // fields, so such a field keeps its check here.
+                if (!exposed && !CompilerInternal.isField(field.meta))
+                  continue;
+                // A selected genuine module field is exported by its own ESM
+                // module. It is not a compilation-root barrel export: separate
+                // modules may intentionally own the same conventional binding
+                // (for example `render`) without competing globally.
+                final request = ModuleFunctionRequestPlan.fromTypedFieldValues(owner,
+                  field);
+                if (exposed && request == null)
+                  export({
+                    name: field.name,
+                    pos: field.pos,
+                    isType: false,
+                    module: module
+                  });
+              }
+            } else {
+              if (owner.meta.has(':expose') || LibraryProfile.isRoot(owner))
+                export({
+                  name: owner.name,
+                  pos: owner.pos,
+                  isType: false,
+                  module: owner.module
+                });
+            }
+            #else
+            if (owner.meta.has(':expose') || LibraryProfile.isRoot(owner))
               export({
-                name: field.name,
-                pos: field.pos,
+                name: owner.name,
+                pos: owner.pos,
                 isType: false,
-                module: module
+                module: owner.module
               });
-          }
-        #end
-        default:
-          final base = TypeUtil.typeToBaseType(type);
-          if (base.meta.has(':expose') || LibraryProfile.isRoot(base))
-            export({
-              name: base.name,
-              pos: base.pos,
-              isType: type.match(TType(_, _)),
-              module: base.module
-            });
-      }
-      switch type {
-        case TEnum((_.get() : BaseType) => t, _) |
-          TInst((_.get() : BaseType) => t, _):
-          concrete.push(TypeUtil.baseTypeFullName(t));
-        default:
+            #end
+            concrete.push(TypeUtil.baseTypeFullName(owner));
+          case UDEnum(enm):
+            if (enm.meta.has(':expose') || LibraryProfile.isRoot(enm))
+              export({
+                name: enm.name,
+                pos: enm.pos,
+                isType: false,
+                module: enm.module
+              });
+            concrete.push(TypeUtil.baseTypeFullName(enm));
+          case UDTypedef(def):
+            if (def.meta.has(':expose') || LibraryProfile.isRoot(def))
+              export({
+                name: def.name,
+                pos: def.pos,
+                isType: true,
+                module: def.module
+              });
+          case UDAbstract(abs):
+            if (abs.meta.has(':expose') || LibraryProfile.isRoot(abs))
+              export({
+                name: abs.name,
+                pos: abs.pos,
+                isType: false,
+                module: abs.module
+              });
+          case UDOther:
+            final base = TypeUtil.typeToBaseType(api.types[index]);
+            if (base.meta.has(':expose') || LibraryProfile.isRoot(base))
+              export({
+                name: base.name,
+                pos: base.pos,
+                isType: api.types[index].match(TType(_, _)),
+                module: base.module
+              });
+        }
       }
     }
     // The program facts before any `Module` adds a concrete name: the live
@@ -363,13 +408,18 @@ class Generator {
     }
     for (module => _ in toGenerate)
       if (module.toLowerCase() == output.toLowerCase())
-        CompilerDiagnostic.fail('Genes: Module name "${module}" is the same as the output file name "${output}".',
+        CompilerDiagnostic.fail('Genes: Module name "'
+          + module
+          + '" is the same as the output file name "'
+          + output
+          + '".',
           Context.currentPos());
     #if genes.compile_stage_profile
     endInventoryExportsTimer();
     final endInventoryShadowTimer = planTimer('genes.plan.inventory.shadow');
     #end
-    IncrementalShadow.inventory(api.types, exposedByModule, output);
+    IncrementalShadow.inventory(api.types, exposedByModule, output,
+      unwrappedApi);
     #if genes.compile_stage_profile
     endInventoryShadowTimer();
     final endInventoryModulesTimer = planTimer('genes.plan.inventory.modules');
@@ -480,7 +530,8 @@ class Generator {
       reactRefreshSplitOf: reactRefreshSplitOf,
       recordConcreteCheck: (moduleName, concreteName, present) -> {
         if (recordingConcreteModule == moduleName)
-          recordedConcreteChecks.set('$concreteName=${present ? 1 : 0}', true);
+          recordedConcreteChecks.set('$concreteName=' + (present ? 1 : 0),
+            true);
       }
     };
     function addModule(module: String, types: Array<Type>,
@@ -612,9 +663,8 @@ class Generator {
           || target.getMember(typeName()) != null;
         if (!hasMember)
           fail('Genes DependencyPlan ($profile) retained '
-            +
-            '${step.key.substr(step.key.indexOf(":") + 1)} but could not materialize '
-            + 'its emitted declaration');
+            + step.key.substr(step.key.indexOf(":") + 1)
+            + ' but could not materialize its emitted declaration');
 
         if (!reachable.exists(step.module))
           enqueue(step.module);
@@ -692,8 +742,9 @@ class Generator {
           if (referencedType == null) {
             if (edge.importSpec != null)
               CompilerDiagnostic.fail('Genes DependencyPlan ($profile) has an internal '
-                + 'import without a typed declaration '
-                + '[${edge.provenance.rule}]',
+                + 'import without a typed declaration ['
+                + edge.provenance.rule
+                + ']',
                 edge.provenance.sourcePosition);
             continue;
           }
@@ -710,8 +761,10 @@ class Generator {
           final targetModule = switch inputs.module {
             case null | '':
               CompilerDiagnostic.fail('Genes DependencyPlan ($profile) cannot resolve '
-                + '${inputs.name} to an output module '
-                + '[${edge.provenance.rule}]',
+                + inputs.name
+                + ' to an output module ['
+                + edge.provenance.rule
+                + ']',
                 edge.provenance.sourcePosition);
             case module: module;
           }
@@ -737,7 +790,7 @@ class Generator {
             readTypeName,
             () -> DependencyPlan.moduleTypeToType(referencedType),
             (message: String) -> {
-              CompilerDiagnostic.fail('$message [${edge.provenance.rule}]',
+              CompilerDiagnostic.fail('$message [' + edge.provenance.rule + ']',
                 edge.provenance.sourcePosition);
               return;
             });
@@ -1005,7 +1058,7 @@ class Generator {
 
     if (tsMode) {
       final endSupportTimer = timer('genes.emit.tsSupport');
-      final stdTypesPath = Path.join([outputDir, 'StdTypes'])
+      final stdTypesPath = joinOutputPath(outputDir, 'StdTypes')
         + Genes.outExtension;
       // The normal manifest diff retires source maps produced by an older
       // Genes build. A historical filename alone is not ownership evidence:
@@ -1106,7 +1159,8 @@ class Generator {
     // With `"moduleRecords": true`, keep the facts that a later module
     // request checks (G3); otherwise this returns at once.
     final endRecordsTimer = timer('genes.records.store');
-    ModuleRequest.programCommitted(api.types, api.main, outputFile);
+    ModuleRequest.programCommitted(api.types, api.main, outputFile,
+      unwrappedApi);
     endRecordsTimer();
   }
 
@@ -1143,12 +1197,27 @@ class Generator {
     endRootsTimer();
     final outputFolder = ModuleRequest.absoluteFolder(outputFile);
     final hasMain = haxeApi.main != null;
-    final declarations = ModuleRequest.typesOf(haxeApi.types, target);
-    final hasOwn = hasEmittableDeclarations(declarations);
+    final unwrappedApi = genes.incremental.ModuleFingerprint.unwrapTypes(haxeApi.types);
+    final declarations: Array<Type> = [];
+    final targetDecls: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration> = [];
+    for (index => decl in unwrappedApi) {
+      final declModule: Null<String> = switch decl {
+        case UDClass(cls): cls.module;
+        case UDEnum(enm): enm.module;
+        case UDTypedef(def): def.module;
+        case UDAbstract(abs): abs.module;
+        case UDOther: null;
+      };
+      if (declModule == target) {
+        declarations.push(haxeApi.types[index]);
+        targetDecls.push(decl);
+      }
+    }
+    final hasOwn = hasEmittableUnwrapped(targetDecls);
     final targetTypes = (hasOwn && target != output) ? declarations : [];
     var checkSeconds = 0.0;
     function finishRefusal(refusal: genes.incremental.ModuleRequest.ModuleRefusal): Void {
-      final kept = ModuleRequest.keptLines(declarations).length;
+      final kept = ModuleRequest.keptLinesDeclarations(targetDecls).length;
       outputTransaction.abort();
       // Leave no file of an earlier preview in the folder: publish an empty
       // tree, but only into a folder that is not the program's.
@@ -1166,7 +1235,7 @@ class Generator {
     final stage1Start = haxe.Timer.stamp();
     final endStage1Timer = timer('genes.module.check');
     final prePlan = ModuleRequest.decideBeforePlan(target, output,
-      targetTypes, haxeApi.types, outputFolder, hasMain);
+      targetTypes, haxeApi.types, outputFolder, hasMain, unwrappedApi);
     endStage1Timer();
     checkSeconds += haxe.Timer.stamp() - stage1Start;
     if (prePlan.refusal != null) {
@@ -1196,10 +1265,10 @@ class Generator {
     // The member lists of this request are compared with the stored ones,
     // which name the declarations of the generator's list
     // (`IncrementalShadow.listed`).
-    IncrementalShadow.listPreview(haxeApi.types);
-    final toGenerate = typesPerModule(haxeApi.types);
+    IncrementalShadow.listPreview(haxeApi.types, unwrappedApi);
+    final toGenerate = typesPerModule(haxeApi.types, unwrappedApi);
     final guardedApi = WarmFeatureGuard.beginRequest(haxeApi, toGenerate,
-      warmServerRequest, true);
+      warmServerRequest, true, unwrappedApi);
     // The program of this request is only a part of the full program: answer
     // feature questions as a full build would (`featureAnswer`), after
     // filtering any sticky `__define_feature__` flag left on cached modules.
@@ -1222,10 +1291,11 @@ class Generator {
     final outputDir = Path.directory(outputFile);
     Genes.outExtension = extension.length > 0 ? '.$extension' : extension;
     final concrete = [];
-    for (type in api.types)
-      switch type {
-        case TEnum((_.get() : BaseType) => t, _) |
-          TInst((_.get() : BaseType) => t, _):
+    for (decl in unwrappedApi)
+      switch decl {
+        case UDEnum(t):
+          concrete.push(TypeUtil.baseTypeFullName(t));
+        case UDClass(t):
           concrete.push(TypeUtil.baseTypeFullName(t));
         default:
       }
@@ -1241,7 +1311,7 @@ class Generator {
       jsonTypeDefinitions: new genes.JsonTypeSupport.JsonTypeDefinitionAnswers(),
       recordConcreteCheck: (moduleName, concreteName, present) -> {
         if (recordingPreviewConcrete && moduleName == target)
-          previewConcreteChecks.set('$concreteName=${present ? 1 : 0}', true);
+          previewConcreteChecks.set('$concreteName=' + (present ? 1 : 0), true);
       }
     }
     function typesOf(name: String): Array<Type>
@@ -1330,8 +1400,8 @@ class Generator {
           if (referencedType == null) {
             if (edge.importSpec != null)
               CompilerDiagnostic.fail('Genes DependencyPlan (module request) has an internal '
-                + 'import without a typed declaration '
-                + '[${edge.provenance.rule}]',
+                + 'import without a typed declaration ['
+                + edge.provenance.rule + ']',
                 edge.provenance.sourcePosition);
             continue;
           }
@@ -1343,8 +1413,8 @@ class Generator {
           final moduleName = switch inputs.module {
             case null | '':
               CompilerDiagnostic.fail('Genes DependencyPlan (module request) cannot resolve '
-                + '${inputs.name} to an output module '
-                + '[${edge.provenance.rule}]',
+                + inputs.name + ' to an output module ['
+                + edge.provenance.rule + ']',
                 edge.provenance.sourcePosition);
             case name: name;
           }
@@ -1374,8 +1444,9 @@ class Generator {
           if (targetModule.getMember(base.name) == null
             && targetModule.getMember(TypeUtil.baseTypeName(base)) == null)
             CompilerDiagnostic.fail('Genes DependencyPlan (module request) retained '
-              + '${TypeUtil.baseTypeFullName(base)} but could not materialize '
-              + 'its emitted declaration [${edge.provenance.rule}]',
+              + TypeUtil.baseTypeFullName(base)
+              + ' but could not materialize its emitted declaration ['
+              + edge.provenance.rule + ']',
               edge.provenance.sourcePosition);
           if (state != null) {
             visitSteps.push({
@@ -1474,7 +1545,7 @@ class Generator {
     endStage4Timer();
     checkSeconds += haxe.Timer.stamp() - stage4Start;
     final files = IncrementalShadow.recordedModule(target).files;
-    final kept = ModuleRequest.keptLines(declarations).length;
+    final kept = ModuleRequest.keptLinesDeclarations(targetDecls).length;
     if (refusal != null) {
       finishRefusal(refusal);
       return;
@@ -1488,7 +1559,7 @@ class Generator {
     // made while the shadow still holds what this request recorded.
     final endRecordsTimer = timer('genes.records.advance');
     final entry = IncrementalShadow.previewEntry(target, api.types,
-      facts.members, facts.rootFlags);
+      facts.members, facts.rootFlags, unwrappedApi);
     IncrementalShadow.committed();
     ModuleRequest.previewCommitted(facts, entry);
     endRecordsTimer();
@@ -1500,15 +1571,55 @@ class Generator {
    * True when `declarations` contains at least one declaration that
    * `typesPerModule` keeps (a non-extern class, non-extern enum, or typedef).
    */
-  static function hasEmittableDeclarations(declarations: Array<Type>): Bool {
-    for (type in declarations)
-      switch type {
-        case TInst(_.get() => {isExtern: false}, _) |
-          TEnum(_.get() => {isExtern: false}, _) | TType(_, _):
+  static function hasEmittableUnwrapped(declarations: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>): Bool {
+    for (decl in declarations)
+      switch decl {
+        case UDClass(cls) if (!cls.isExtern):
+          return true;
+        case UDEnum(enm) if (!enm.isExtern):
+          return true;
+        case UDTypedef(_):
           return true;
         default:
       }
     return false;
+  }
+
+  static inline final SENTINEL_KEY_CACHE_LIMIT = 64;
+  @:persistent static var sentinelKeyCache: Map<String, String> = new Map();
+  @:persistent static var sentinelKeyCacheCount = 0;
+
+  static function sentinelKeyFor(absPath: String): String {
+    final cached = sentinelKeyCache.get(absPath);
+    if (cached != null)
+      return cached;
+    final key = Sha256.encode(absPath).substr(0, 20);
+    if (sentinelKeyCacheCount >= SENTINEL_KEY_CACHE_LIMIT) {
+      sentinelKeyCache = new Map();
+      sentinelKeyCacheCount = 0;
+    }
+    sentinelKeyCache.set(absPath, key);
+    sentinelKeyCacheCount++;
+    return key;
+  }
+
+  /**
+   * Returns a 16-hex identifier unique to this macro-interpreter life so
+   * `:genes.generate(N, nonce, key)` stamps left on cached declarations from
+   * an earlier macro interpreter never collide after a restart.
+   */
+  public static function generatorNonce(): String {
+    final known = generationNonceValue;
+    if (known != null)
+      return known;
+    final created = Sha1.encode(Std.string(Sys.time())
+      + ':'
+      + Std.string(Std.random(0x3FFFFFFF))
+      + ':'
+      + Std.string(Std.random(0x3FFFFFFF)))
+      .substr(0, 16);
+    generationNonceValue = created;
+    return created;
   }
 
   /**
@@ -1516,27 +1627,34 @@ class Generator {
    *
    * Why: a warm Haxe compilation server may reuse typed declarations and their
    * metadata across requests. `onGenerate` stamps every type with this
-   * generator's current request number, but older stamps can remain attached
-   * to a cached type. Requiring exactly one stamp caused later builds to omit
-   * otherwise current modules such as dynamic-import chunks and standard
-   * library support.
+   * generator's current request number and interpreter nonce, but older stamps
+   * can remain attached to a cached type. Requiring exactly one stamp caused
+   * later builds to omit otherwise current modules such as dynamic-import
+   * chunks and standard library support.
    *
    * What/How: exposed and main modules remain direct roots. Other declarations
    * qualify when any `@:genes.generate` entry matches the current `generation`
-   * number. Old request stamps are ignored; they neither retain stale modules
-   * nor hide a type that was visited again in this request.
+   * number and `generatorNonce()`. Old request or prior-interpreter stamps are
+   * ignored; they neither retain stale modules nor hide a type that was visited
+   * again in this request.
    */
   static function needsGen(module: Module) {
     if (module.expose.length > 0)
       return true;
+    final currentGeneration = Std.string(generation);
+    final currentNonce = generatorNonce();
     for (member in module.members) {
       switch member {
         case MClass({meta: meta}, _, _) | MEnum({meta: meta}, _) |
           MType({meta: meta}, _):
           for (entry in meta.extract(':genes.generate')) {
             switch entry.params {
-              case [{expr: EConst(CInt(stampedGeneration))}]
-                if (stampedGeneration == Std.string(generation)):
+              case [
+                {expr: EConst(CInt(stampedGeneration))},
+                {expr: EConst(CString(stampedNonce, _))},
+                _
+              ] if (stampedGeneration == currentGeneration
+                && stampedNonce == currentNonce):
                 return true;
               default:
             }
@@ -1559,8 +1677,9 @@ class Generator {
    * number on a warm compilation server. The same source then gave different
    * output on a warm server.
    *
-   * What/How: the TypeScript profile never reads the stamp (its roots come
-   * from `isTypedImplementationRoot`), so it does not stamp such a class.
+   * What/How: on the TypeScript profile, only `WarmFeatureGuard` reads
+   * `:genes.generate` (for non-extern, non-interface classes; its roots come
+   * from `isTypedImplementationRoot`), so it does not stamp `@:rtti` classes.
    * Removing the stamp later is not possible: Haxe prints `__rtti` after
    * dead-code elimination and before the custom generator runs, and the
    * classic profile reads the stamp in that generator (`needsGen`). The
@@ -1698,31 +1817,41 @@ class Generator {
     };
   }
 
-  static function typesPerModule(types: Array<Type>) {
+  static function typesPerModule(types: Array<Type>,
+      ?unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>) {
     final modules = new Map<String, Array<Type>>();
-    for (type in types) {
+    final decls = unwrapped != null ? unwrapped : genes.incremental.ModuleFingerprint.unwrapTypes(types);
+    for (index => type in types) {
       RequestMeasure.generateDeclaration();
-      switch type {
-        case TInst(_.get() => {
-          module: module,
-          isExtern: true,
-          init: init
-        }, _) if (init != null):
-          #if (genes.extern_init_warning)
-          Context.warning('Extern __init__ methods are not supported in genes. See https://github.com/benmerckx/genes/issues/13.',
-            init.pos);
-          #end
-        case TInst(_.get() => {
-          module: module,
-          isExtern: false
-        }, _) | TEnum(_.get() => {
-          module: module,
-          isExtern: false
-        }, _) | TType(_.get() => {
-          module: module
-        }, _):
-          if (modules.exists(module))
-            modules.get(module).push(type);
+      switch decls[index] {
+        case UDClass(cls):
+          if (cls.isExtern) {
+            if (cls.init != null) {
+              #if (genes.extern_init_warning)
+              Context.warning('Extern __init__ methods are not supported in genes. See https://github.com/benmerckx/genes/issues/13.',
+                cls.init.pos);
+              #end
+            }
+          } else {
+            final module = cls.module;
+            final list = modules.get(module);
+            if (list != null)
+              list.push(type);
+            else
+              modules.set(module, [type]);
+          }
+        case UDEnum(enm) if (!enm.isExtern):
+          final module = enm.module;
+          final list = modules.get(module);
+          if (list != null)
+            list.push(type);
+          else
+            modules.set(module, [type]);
+        case UDTypedef(def):
+          final module = def.module;
+          final list = modules.get(module);
+          if (list != null)
+            list.push(type);
           else
             modules.set(module, [type]);
         default:
@@ -1731,13 +1860,22 @@ class Generator {
     return modules;
   }
 
+  static function joinOutputPath(outputDir: String, child: String): String {
+    if (outputDir.length == 0 || outputDir == '.')
+      return child;
+    return StringTools.endsWith(outputDir, '/')
+      || StringTools.endsWith(outputDir,
+        '\\') ? outputDir + child : outputDir + '/' + child;
+  }
+
   static function generateImplementation(api: JSGenApi, module: Module,
       outputDir: String, outputTransaction: OutputTransaction) {
     // Validate exact module bindings before this module opens even a staged
     // writer. OutputTransaction still protects earlier staged modules if a
     // later module fails, while the diagnostic points at the source metadata.
     module.moduleFunctionPlan;
-    final path = Path.join([outputDir, module.path]) + Genes.outExtension;
+    final basePath = joinOutputPath(outputDir, module.path);
+    final path = basePath + Genes.outExtension;
     final ctx = module.createContext(api);
     final moduleEmitter = switch haxe.macro.Context.defined('genes.ts') {
       case true:
@@ -1751,7 +1889,7 @@ class Generator {
         if (module.reactRefreshSplitOf(module.module) != null) {
           // The sibling holds every declaration except the components. It is
           // written first, so the component file knows what to import.
-          final fieldsPath = ReactRefreshModulePlan.fieldsPath(Path.join([outputDir, module.path]),
+          final fieldsPath = ReactRefreshModulePlan.fieldsPath(basePath,
             Genes.outExtension);
           fieldsEmitter = new TsModuleEmitter(module.createContext(api),
             outputTransaction.writer(fieldsPath));
@@ -1788,7 +1926,7 @@ class Generator {
   #if dts
   static function generateDefinition(api: JSGenApi, module: Module,
       outputDir: String, outputTransaction: OutputTransaction) {
-    final definition = [Path.join([outputDir, module.path]), 'd.ts'].join('.');
+    final definition = joinOutputPath(outputDir, module.path) + '.d.ts';
     final ctx = module.createContext(api);
     final definitionEmitter = new DefinitionEmitter(ctx,
       outputTransaction.writer(definition));
@@ -1845,15 +1983,32 @@ class Generator {
       // A second `Generator.use()` in one request must not register a second
       // capture: each module list would then hold every declaration twice.
       if (!alreadyInstalled) {
+        AfterTypingPasses.endWaveUnwrap();
         TypedModuleInventory.install();
-        WarmMonomorphGuard.install();
-        WarmMacroDefinerGuard.install();
+        WarmMonomorphGuard.installCommitOnly();
+        WarmMacroDefinerGuard.installCommitOnly();
+        Context.onAfterTyping(_ -> AfterTypingPasses.endWaveUnwrap());
+        // Share one `ref.get()` pass across `AfterTypingPasses`,
+        // `ModuleDirectivePlan`, `WarmMacroDefinerGuard`, and
+        // `WarmMonomorphGuard` in their exact original order; neither warm
+        // guard calls `Context.error` or relies on duplicate registration.
+        Context.onAfterTyping(types -> {
+          if (!WarmMacroDefinerGuard.isEnabled()
+            && !WarmMonomorphGuard.isEnabled())
+            return;
+          final unwrapped = AfterTypingPasses.unwrapWave(types);
+          WarmMacroDefinerGuard.onAfterTypingUnwrapped(types, unwrapped);
+          WarmMonomorphGuard.onAfterTypingUnwrapped(unwrapped);
+        });
         // Module requests (G3) only; without the incremental define this
         // registers nothing. Registered here, after the other installers,
         // as before; `ModuleRequest.begin` above only read the files.
         ModuleRequest.install();
       }
-      ModuleDirectivePlan.install();
+      // Kept outside `if (!alreadyInstalled)` with its own `onAfterTyping`
+      // callback so `Context.error` on invalid directives stays isolated from
+      // other guards and double `Generator.use()` keeps its diagnostic order.
+      ModuleDirectivePlan.install(!alreadyInstalled);
       // TypeScript implementation output and classic declaration output both
       // need source-level signatures captured before runtime-oriented DCE.
       if (Context.defined('genes.ts') || Context.defined('dts')
@@ -1861,37 +2016,101 @@ class Generator {
         genes.PublicSurface.install();
         genes.ts.SignatureCache.install();
       }
+      if (!alreadyInstalled)
+        Context.onAfterTyping(_ -> AfterTypingPasses.beginWaveUnwrap());
       Compiler.include('genes.Register');
       final typeScriptProfile = Context.defined('genes.ts');
       Context.onGenerate(types -> {
         generation++;
-        WarmFeatureGuard.onGenerateTypes(types);
-        genes.ts.SignatureCache.onGenerateTypes();
-        // A module request (G3) runs only on the TypeScript profile, which
-        // never reads the stamp; skip the loop over every declaration.
-        if (ModuleRequest.skipsGenerationStamps())
+        final skipStamps = ModuleRequest.skipsGenerationStamps();
+        if (skipStamps && WarmFeatureGuard.hasRunOnGenerate()) {
+          genes.ts.SignatureCache.onGenerateTypes();
           return;
-        final pos = Context.currentPos();
-        final endStamps = RequestMeasure.open('genes.on-generate.stamps');
-        for (type in types) {
-          RequestMeasure.generateDeclaration();
-          switch type {
-            case TInst(_.get() => cls, _)
-              if (typeScriptProfile && hasRuntimeTypeInfo(cls)):
-              // See `hasRuntimeTypeInfo`: the stamp would reach `__rtti`.
-            case TEnum((_.get() : BaseType) => base, _) |
-              TInst((_.get() : BaseType) => base, _) |
-              TType((_.get() : BaseType) => base, _):
-              base.meta.add(':genes.generate', [
-                {
-                  expr: ExprDef.EConst(CInt(Std.string(generation))),
-                  pos: pos
-                }
-              ], pos);
-            default:
-          }
         }
-        endStamps();
+        final unwrapped = genes.incremental.ModuleFingerprint.unwrapTypes(types);
+        // A module request (G3) runs on the TypeScript profile with
+        // `WarmFeatureGuard.moduleCache` disabled (`isModuleRequest`), so no
+        // consumer reads `:genes.generate`; skip the stamp loop.
+        if (!skipStamps) {
+          final pos = Context.currentPos();
+          final currentNonce = generatorNonce();
+          final genExpr = {
+            expr: ExprDef.EConst(CInt(Std.string(generation))),
+            pos: pos
+          };
+          final nonceExpr = {
+            expr: ExprDef.EConst(CString(currentNonce, DoubleQuotes)),
+            pos: pos
+          };
+          final endStamps = RequestMeasure.open('genes.on-generate.stamps');
+          if (typeScriptProfile) {
+            // On the TypeScript profile, only `WarmFeatureGuard`
+            // (`moduleStampKey`, `hasValidGenerationStamp`) reads
+            // `:genes.generate`, and only on non-extern, non-interface,
+            // non-`@:rtti` classes. Including `(nonce, declKey)` rejects
+            // stamps left from an earlier macro interpreter or copied from
+            // another declaration.
+            for (decl in unwrapped) {
+              RequestMeasure.generateDeclaration();
+              switch decl {
+                case UDClass(cls)
+                  if (!cls.isExtern && !cls.isInterface
+                    && !hasRuntimeTypeInfo(cls)):
+                  final declKey = 'class:' + TypeUtil.baseTypeFullName(cls);
+                  if (!WarmFeatureGuard.hasValidGenerationStamp(cls.meta,
+                    currentNonce, declKey)) cls.meta.add(':genes.generate', [
+                      genExpr,
+                      nonceExpr,
+                      {
+                        expr: ExprDef.EConst(CString(declKey, DoubleQuotes)),
+                        pos: pos
+                      }
+                    ], pos);
+                default:
+              }
+            }
+          } else {
+            for (decl in unwrapped) {
+              RequestMeasure.generateDeclaration();
+              switch decl {
+                case UDClass(cls):
+                  final declKey = 'class:' + TypeUtil.baseTypeFullName(cls);
+                  cls.meta.add(':genes.generate', [
+                    genExpr,
+                    nonceExpr,
+                    {
+                      expr: ExprDef.EConst(CString(declKey, DoubleQuotes)),
+                      pos: pos
+                    }
+                  ], pos);
+                case UDEnum(enm):
+                  final declKey = 'enum:' + TypeUtil.baseTypeFullName(enm);
+                  enm.meta.add(':genes.generate', [
+                    genExpr,
+                    nonceExpr,
+                    {
+                      expr: ExprDef.EConst(CString(declKey, DoubleQuotes)),
+                      pos: pos
+                    }
+                  ], pos);
+                case UDTypedef(def):
+                  final declKey = 'typedef:' + TypeUtil.baseTypeFullName(def);
+                  def.meta.add(':genes.generate', [
+                    genExpr,
+                    nonceExpr,
+                    {
+                      expr: ExprDef.EConst(CString(declKey, DoubleQuotes)),
+                      pos: pos
+                    }
+                  ], pos);
+                default:
+              }
+            }
+          }
+          endStamps();
+        }
+        WarmFeatureGuard.onGenerateTypes(types, unwrapped);
+        genes.ts.SignatureCache.onGenerateTypes();
       });
       Context.onAfterGenerate(removeCompilerSentinel);
       Compiler.setCustomJSGenerator(Generator.generate);
@@ -2011,7 +2230,7 @@ class Generator {
     // previously good Genes tree.
     final sentinelSeed = requestedOutput.trim().length == 0
       || requestedOutput.indexOf('\x00') >= 0 ? compilerOutput : requestedOutput;
-    final key = Sha256.encode(absolutePath(sentinelSeed)).substr(0, 20);
+    final key = sentinelKeyFor(absolutePath(sentinelSeed));
     compilerSentinelFile = Path.join([temporaryRoot, 'genes-haxe-output-$key.tmp']);
     Compiler.setOutput(compilerSentinelFile);
     validateOutputDescriptor(descriptorRead);

@@ -310,7 +310,10 @@ class Imports {
     final module = expectStringLiteral(moduleExpr, 'module');
     final importAttributeType = expectStringLiteral(importAttributeTypeExpr,
       'importType');
-    final valueExpr: Expr = macro js.Syntax.code($v{'import(${tsStringLiteral(module)} as string, { with: { type: ${tsStringLiteral(importAttributeType)} } })'});
+    final valueExpr: Expr = macro js.Syntax.code($v{
+      'import(' + tsStringLiteral(module) + ' as string, { with: { type: ' +
+      tsStringLiteral(importAttributeType) + ' } })'
+    });
     final expected = Context.getExpectedType();
     final ct = expected != null ? expected.toComplexType() : null;
     if (ct == null)
@@ -502,7 +505,7 @@ class Imports {
 
     final hash = Md5.encode(key).substr(0, 12);
     final pack = HOLDER_PACKAGE.split('.');
-    final name = 'Import_${hash}';
+    final name = 'Import_' + hash;
     final fullName = pack.join('.') + '.' + name;
 
     try {
