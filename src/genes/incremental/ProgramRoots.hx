@@ -443,15 +443,19 @@ class ProgramRoots {
           after.set(name, true);
         for (name in now)
           if (!before.exists(name))
-            return '`${include.text}` now adds $name';
+            return '`' + include.text + '` now adds $name';
         for (name in include.modules)
           if (!after.exists(name))
-            return '`${include.text}` no longer adds $name';
+            return '`' + include.text + '` no longer adds $name';
         include.folders = walked.folders;
       }
       for (empty in include.empty)
         if (ModuleRequest.readSource(empty.file).digest != empty.digest)
-          return '`${include.text}` adds ${empty.module}, which had no '
+          return '`'
+            + include.text
+            + '` adds '
+            + empty.module
+            + ', which had no '
             + 'declaration, and its file changed';
     }
     return null;
@@ -494,9 +498,13 @@ class ProgramRoots {
     for (name in facts.classNames)
       buffer.add('root class $name\n');
     for (include in facts.includes) {
-      buffer.add('root include ${include.text} ${include.modules.join(' ')}\n');
+      buffer.add('root include '
+        + include.text
+        + ' '
+        + include.modules.join(' ')
+        + '\n');
       for (empty in include.empty)
-        buffer.add('root empty ${empty.module} ${empty.digest}\n');
+        buffer.add('root empty ' + empty.module + ' ' + empty.digest + '\n');
     }
     for (reason in facts.unknown)
       buffer.add('root unknown $reason\n');
@@ -535,7 +543,9 @@ class ProgramRoots {
       // that it parsed is the one read then, when the file is the same now.
       final listed = beginListed.get(found.file);
       if (earlyMacros && (listed == null || listed.again))
-        return Left('`$text` lists ${found.module}, which is not in the '
+        return Left('`$text` lists '
+          + found.module
+          + ', which is not in the '
           + 'program, and an init macro given before '
           + '`--macro genes.Generator.use()` can have loaded it from a parse '
           + 'that Genes has not proven');
@@ -548,8 +558,9 @@ class ProgramRoots {
         || stat == null
         || before.digest != content.digest
         || !ModuleRequest.sameStatus(beforeStat, stat))
-        return
-          Left('`$text` lists ${found.module}, which is not in the program, '
+        return Left('`$text` lists '
+          + found.module
+          + ', which is not in the program, '
           + 'and its file changed while the request ran');
       empty.push({
         module: found.module,

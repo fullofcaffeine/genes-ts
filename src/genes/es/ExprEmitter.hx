@@ -161,7 +161,7 @@ class ExprEmitter extends Emitter {
       local, initializer);
     if (props == null)
       return false;
-    write('${localDeclaration(local, true)} ');
+    write('' + localDeclaration(local, true) + ' ');
     emitLocalVar(local);
     write(' = {');
     for (prop in join(props, write.bind(', '))) {
@@ -303,7 +303,7 @@ class ExprEmitter extends Emitter {
       || !reactStateProjectionPlan.projectsDeclaration(declaration, local,
         initializer))
       return false;
-    write('${localDeclaration(local, true)} [');
+    write('' + localDeclaration(local, true) + ' [');
     final usesCurrentValue = reactStateProjectionPlan.usesCurrentValue(local);
     final usesDispatcher = reactStateProjectionPlan.usesDispatcher(local);
     if (usesCurrentValue)
@@ -1055,10 +1055,10 @@ class ExprEmitter extends Emitter {
       case TMeta({name: ':loopLabel', params: [{expr: EConst(CInt(n))}]}, e):
         switch (e.expr) {
           case TWhile(_, _, _), TFor(_, _, _):
-            write('_hx_loop${n}: ');
+            write('_hx_loop' + n + ': ');
             emitExpr(e);
           case TBreak:
-            write('break _hx_loop${n}');
+            write('break _hx_loop' + n);
           case _: throw 'assert';
         }
       case TMeta(_, e):
@@ -1204,7 +1204,7 @@ class ExprEmitter extends Emitter {
           case ExistingIterator(local):
             localName(local);
           case TemporaryIterator(temp):
-            write('$declare ${getLocalIdent(temp.name)} = ');
+            write('$declare ' + getLocalIdent(temp.name) + ' = ');
             emitValue(temp.initializer);
             writeNewline();
             getLocalIdent(temp.name);
@@ -1214,7 +1214,7 @@ class ExprEmitter extends Emitter {
         write('.hasNext()) {');
         increaseIndent();
         writeNewline();
-        write('${localDeclaration(lowered.variable, true)} ');
+        write('' + localDeclaration(lowered.variable, true) + ' ');
         emitLocalVar(lowered.variable);
         write(' = ');
         write(iteratorName);
@@ -1296,7 +1296,7 @@ class ExprEmitter extends Emitter {
         write('console.log(');
         switch info.expr {
           case TObjectDecl(posInfo(_) => info) if (info != null):
-            write('"${info.file}:${info.line}:",');
+            write('"' + info.file + ':' + info.line + ':",');
           default:
         }
         emitValue(e);
@@ -1708,7 +1708,9 @@ class ExprEmitter extends Emitter {
     switch method {
       case 'plainCode':
         if (args.length != 1)
-          CompilerDiagnostic.fail('Unknown js.Syntax method `plainCode` with ${args.length} arguments',
+          CompilerDiagnostic.fail('Unknown js.Syntax method `plainCode` with '
+            + args.length
+            + ' arguments',
             callPos == null ? Context.currentPos() : callPos);
         switch args[0].expr {
           case TConst(TString(code)):
@@ -1790,16 +1792,16 @@ class ExprEmitter extends Emitter {
         emitExpr(thrown);
         return;
       }
-      write('${result.name} = ');
+      write('' + result.name + ' = ');
       emitValue(e);
     }
     write("(function($this) {");
     increaseIndent();
-    write('var ${result.name}');
+    write('var ' + result.name);
     writeNewline();
     assigner(assign);
     writeNewline();
-    write('return ${result.name}');
+    write('return ' + result.name);
     decreaseIndent();
     write('})');
     this.valueIifeDepth = valueIifeDepth;
@@ -2042,9 +2044,9 @@ class ExprEmitter extends Emitter {
   public function emitConstant(c: TConstant)
     switch (c) {
       case TInt(i):
-        write('${i}');
+        write('' + i);
       case TFloat(s):
-        write('${s}');
+        write('' + s);
       case TString(s):
         emitString(s);
       case TBool(b):
@@ -2183,7 +2185,7 @@ class ExprEmitter extends Emitter {
       write(name)
     else if (IdentifierPolicy.isAsciiIdentifier(name)
       && !IdentifierPolicy.isKeyword(name))
-      write('.${name}');
+      write('.' + name);
     else {
       write('[');
       emitString(name);
@@ -2250,7 +2252,7 @@ class ExprEmitter extends Emitter {
       return;
     if (eo != null && emitSourceJsxPropsCarrier(declaration, v, eo))
       return;
-    write('${localDeclaration(v, eo != null)} ');
+    write('' + localDeclaration(v, eo != null) + ' ');
     emitLocalVar(v);
     switch (eo) {
       case null:

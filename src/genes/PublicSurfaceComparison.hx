@@ -148,7 +148,7 @@ class PublicSurfaceComparison {
               default:
                 '';
             };
-            '($constraints|${ModuleFingerprint.metaText(cl.meta, true)})';
+            '($constraints|' + ModuleFingerprint.metaText(cl.meta, true) + ')';
           default:
             '';
         };

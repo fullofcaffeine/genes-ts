@@ -43,16 +43,25 @@ private function typeIdentity(type: Type): String {
   return switch type {
     case TInst(reference, parameters):
       final value = reference.get();
-      '${value.module}.${value.name}<${parameters.map(typeIdentity).join(",")}>';
+      '' + value.module + '.' + value.name + '<' + parameters.map(typeIdentity)
+        .join(",") + '>';
     case TEnum(reference, parameters):
       final value = reference.get();
-      '${value.module}.${value.name}<${parameters.map(typeIdentity).join(",")}>';
+      '' + value.module + '.' + value.name + '<' + parameters.map(typeIdentity)
+        .join(",") + '>';
     case TType(reference, parameters):
       final value = reference.get();
-      '${value.module}.${value.name}<${parameters.map(typeIdentity).join(",")}>';
+      '' + value.module + '.' + value.name + '<' + parameters.map(typeIdentity)
+        .join(",") + '>';
     case TAbstract(reference, parameters):
       final value = reference.get();
-      '${value.module}.${value.name}<${parameters.map(typeIdentity).join(",")}>';
+      ''
+      + value.module
+      + '.'
+      + value.name
+      + '<'
+      + parameters.map(typeIdentity).join(",")
+      + '>';
     case TAnonymous(_): "anonymous";
     case TFun(_, _): "function";
     case TDynamic(_): "dynamic";

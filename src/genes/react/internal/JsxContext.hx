@@ -642,7 +642,14 @@ class JsxContext {
 
   static function typeParameterKey(type: ClassType): String {
     final info = Context.getPosInfos(type.pos);
-    return '${type.module}:${type.name}:${info.file}:${info.min}';
+    return ''
+      + type.module
+      + ':'
+      + type.name
+      + ':'
+      + info.file
+      + ':'
+      + info.min;
   }
 
   static function metadataString(meta: MetaAccess, name: String): Null<String> {

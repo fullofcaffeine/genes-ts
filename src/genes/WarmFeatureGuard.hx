@@ -335,9 +335,9 @@ class WarmFeatureGuard {
     for (cls in state.keptClassObjects) {
       final dotPath = realDotPath(cls);
       for (field in cls.statics.get())
-        fields.set('$dotPath.${field.name}', true);
+        fields.set('$dotPath.' + field.name, true);
       for (field in cls.fields.get())
-        fields.set('$dotPath.${field.name}', true);
+        fields.set('$dotPath.' + field.name, true);
     }
     state.keptFields = fields;
     state.keptFieldsComputed = true;

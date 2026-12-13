@@ -326,7 +326,10 @@ class DceStdUses {
               var depth = 0;
               while (current != null && depth++ < 64) {
                 if (!current.kind.match(KTypeParameter(_)))
-                  found.set('${TypeUtil.baseTypeFullName(current)} ${field.get().name}',
+                  found.set(''
+                    + TypeUtil.baseTypeFullName(current)
+                    + ' '
+                    + field.get().name,
                     true);
                 final parent = current.superClass;
                 current = parent == null ? null : parent.t.get();
@@ -401,15 +404,15 @@ class DceStdUses {
                   case EConst(CString(feature, _)):
                     found.push({
                       feature: feature,
-                      line: '${cls.module} class $name $label'
+                      line: '' + cls.module + ' class $name $label'
                     });
                   default:
                 }
           }
           for (field in cls.statics.get())
-            add(field, 's:${field.name}');
+            add(field, 's:' + field.name);
           for (field in cls.fields.get())
-            add(field, 'i:${field.name}');
+            add(field, 'i:' + field.name);
           final constructor = cls.constructor;
           if (constructor != null)
             add(constructor.get(), 'new');
@@ -573,7 +576,14 @@ class DceStdUses {
           final cls = owner.get();
           switch cls.kind {
             case KTypeParameter(constraints):
-              final key = '${cls.module} ${cls.pack.join('.')} ${cls.name} ${Context.getPosInfos(cls.pos).min}';
+              final key = ''
+                + cls.module
+                + ' '
+                + cls.pack.join('.')
+                + ' '
+                + cls.name
+                + ' '
+                + Context.getPosInfos(cls.pos).min;
               if (!seenParams.exists(key)) {
                 seenParams.set(key, true);
                 for (constraint in constraints)
@@ -1120,8 +1130,8 @@ private class DceStdWalk {
       return;
     markedClasses.set(key, true);
     if (DceStdUses.eligibleClass(cls))
-      lines.set('keep ${cls.module} class $key', true);
-    feature('${pathOf(cls)}.*');
+      lines.set('keep ' + cls.module + ' class $key', true);
+    feature('' + pathOf(cls) + '.*');
     // The initializer of a class that is kept whole was followed at its
     // entry; an extern class's is followed only here.
     if (cls.isExtern) {
@@ -1144,9 +1154,9 @@ private class DceStdWalk {
       return;
     markedEnums.set(key, true);
     if (DceStdUses.eligibleEnum(enm))
-      lines.set('keep ${enm.module} enum $key', true);
+      lines.set('keep ' + enm.module + ' enum $key', true);
     feature('has_enum');
-    feature('${pathOf(enm)}.*');
+    feature('' + pathOf(enm) + '.*');
     for (name in enm.names) {
       final construct = enm.constructs.get(name);
       if (construct != null)
@@ -1160,7 +1170,7 @@ private class DceStdWalk {
     if (markedAbstracts.exists(key))
       return;
     markedAbstracts.set(key, true);
-    feature('${pathOf(abs)}.*');
+    feature('' + pathOf(abs) + '.*');
   }
 
   /**
@@ -1203,7 +1213,9 @@ private class DceStdWalk {
           // Haxe marks a specialization (`find_multitype_specialization`)
           // that a macro cannot compute; name the abstract and its
           // arguments instead.
-          lines.set('multitype ${TypeUtil.baseTypeFullName(abs)} '
+          lines.set('multitype '
+            + TypeUtil.baseTypeFullName(abs)
+            + ' '
             + [for (param in params) TypeTools.toString(param)].join(','),
             true);
         } else {
@@ -1231,7 +1243,7 @@ private class DceStdWalk {
         // `return Int;` makes `Std.__init__` print `var Int = { };`.
         final abs = reference.get();
         markAbstract(abs);
-        lines.set('value ${pathOf(abs)}.*', true);
+        lines.set('value ' + pathOf(abs) + '.*', true);
       case TTypeDecl(_):
     }
   }
@@ -1247,7 +1259,8 @@ private class DceStdWalk {
       var depth = 0;
       while (current != null) {
         if (depth++ > LIMIT) {
-          unknown('a parent chain longer than $LIMIT above ${TypeUtil.baseTypeFullName(cls)}');
+          unknown('a parent chain longer than $LIMIT above '
+            + TypeUtil.baseTypeFullName(cls));
           return;
         }
         final constructor = current.constructor;
@@ -1279,19 +1292,19 @@ private class DceStdWalk {
       return;
     final label = field.name == 'new' ? 'new' : (isStatic ? 's:' : 'i:')
       + field.name;
-    final key = '${TypeUtil.baseTypeFullName(cls)} $label';
+    final key = '' + TypeUtil.baseTypeFullName(cls) + ' $label';
     if (markedFields.exists(key))
       return;
     markedFields.set(key, true);
     if (DceStdUses.eligibleClass(cls))
-      lines.set('keep ${cls.module} class $key', true);
+      lines.set('keep ' + cls.module + ' class $key', true);
     // A first mark of a field of an extern class or interface also marks the
     // overriding fields of its subclasses (`mark_dependent_fields`), and such
     // a subclass can be one that dead-code elimination may change
     // (`haxe.Exception` extends `js.lib.Error`; `DceStdUses.externBasesOf`).
     if (cls.isExtern)
       lines.set('dependent $key', true);
-    feature('${pathOf(cls)}.${field.name}');
+    feature('' + pathOf(cls) + '.' + field.name);
   }
 
   /**
@@ -1301,7 +1314,9 @@ private class DceStdWalk {
   function fieldByName(cls: ClassType, name: String, isStatic: Bool,
       depth: Int): Bool {
     if (depth > LIMIT) {
-      unknown('a field lookup deeper than $LIMIT levels: ${TypeUtil.baseTypeFullName(cls)}.$name');
+      unknown('a field lookup deeper than $LIMIT levels: '
+        + TypeUtil.baseTypeFullName(cls)
+        + '.$name');
       return false;
     }
     final found = if (name == 'new') {

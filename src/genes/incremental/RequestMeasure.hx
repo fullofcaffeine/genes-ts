@@ -282,7 +282,7 @@ class RequestMeasure {
       return;
     counts[BODY_READS]++;
     final place = haxe.macro.Context.getPosInfos(field.pos);
-    final key = '${place.file}:${place.min}:${field.name}';
+    final key = '' + place.file + ':' + place.min + ':' + field.name;
     if (!functions.exists(key)) {
       functions.set(key, true);
       counts[BODY_FUNCTIONS]++;

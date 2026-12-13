@@ -442,9 +442,9 @@ class PublicSurface {
           case FVar(read, write):
             final accessorNames = [];
             if (read == AccCall)
-              accessorNames.push('get_${field.name}');
+              accessorNames.push('get_' + field.name);
             if (write == AccCall)
-              accessorNames.push('set_${field.name}');
+              accessorNames.push('set_' + field.name);
             if (accessorNames.length == 0) Static; else
               Lambda.exists(statics != null ? statics : cl.statics.get(),
               candidate -> accessorNames.indexOf(candidate.name) != -1
@@ -613,9 +613,9 @@ class PublicSurface {
       switch member.kind {
         case FVar(read, write):
           if (read.match(AccCall))
-            names.set('get_${member.name}', true);
+            names.set('get_' + member.name, true);
           if (write.match(AccCall))
-            names.set('set_${member.name}', true);
+            names.set('set_' + member.name, true);
         case FMethod(_):
       }
     }
@@ -781,9 +781,10 @@ class PublicSurface {
 
   function validateConcreteTypes(concreteTypes: Array<Type>): Void {
     if (parameterValues.length != concreteTypes.length) {
-      CompilerDiagnostic.fail('PublicSurface generic arity mismatch for $module.$name: '
-        +
-        'expected ${parameterValues.length}, received ${concreteTypes.length}',
+      CompilerDiagnostic.fail('PublicSurface generic arity mismatch for $module.$name: expected '
+        + parameterValues.length
+        + ', received '
+        + concreteTypes.length,
         pos);
     }
   }

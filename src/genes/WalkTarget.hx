@@ -156,6 +156,10 @@ function formatInputsText(kind: StepTargetKind, isExtern: Bool,
     module: Null<String>, name: String, meta: MetaAccess,
     ?precomputedMeta: Null<String>): String {
   final metaPart = precomputedMeta != null ? precomputedMeta : ModuleFingerprint.metaText(meta);
-  return '$kind${isExtern ? ' extern' : ''} ' + '$module.$name' + metaPart;
+  return '$kind'
+    + (isExtern ? ' extern' : '')
+    + ' '
+    + '$module.$name'
+    + metaPart;
 }
 #end
