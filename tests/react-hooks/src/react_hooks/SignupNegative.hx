@@ -22,7 +22,8 @@ class SignupNegative {
     final retained = useConditionalSignup;
     #elseif react_signup_action_state_type
     final retained = useMismatchedSignup;
-    #elseif (react_signup_suspense_unknown || react_signup_suspense_name)
+    #elseif (react_signup_suspense_unknown || react_signup_suspense_name
+      || react_signup_suspense_null)
     final retained = InvalidBoundary;
     #else
     final retained = NestedId;
@@ -61,6 +62,13 @@ function useMismatchedSignup(): Bool {
 @:genes.reactComponent
 function InvalidBoundary(): Element {
   return <Suspense timeoutMs={100}><p>Ready</p></Suspense>;
+}
+
+#elseif react_signup_suspense_null
+/** Omitting a label is valid. A supplied null is outside React's name type. */
+@:genes.reactComponent
+function InvalidBoundary(): Element {
+  return <Suspense name={null}><p>Ready</p></Suspense>;
 }
 
 #elseif react_signup_suspense_name

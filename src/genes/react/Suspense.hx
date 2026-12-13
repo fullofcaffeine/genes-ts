@@ -10,13 +10,13 @@ package genes.react;
 @:ts.type("import('react').SuspenseProps")
 typedef SuspenseProps = {
   /** What to render when nothing inside the boundary is loading. */
-  @:optional final children: Node;
+  final ?children: Node;
 
   /** What to render while something inside the boundary is loading. */
-  @:optional final fallback: Node;
+  final ?fallback: Node;
 
-  /** A label that React DevTools shows for this boundary. */
-  @:optional final name: String;
+  /** DevTools label. React's types allow omission or undefined and exclude null. */
+  @:ts.optional final ?name: String;
 }
 
 /**

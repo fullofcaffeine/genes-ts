@@ -765,6 +765,9 @@ for (const [profile, extension, typed] of [
   }
 }
 const signupTsx = source("out/tsx/src-gen/react_hooks/Signup.tsx");
+ok(signupTsx.includes("namedBoundary(label: string | undefined)")
+  && signupTsx.includes("<Suspense name={label} />"),
+"Suspense accepts an explicitly undefined name without widening to null");
 ok(signupTsx.includes(
   '<form action={signup[1]}><label htmlFor={emailId}>Email</label>' +
     '<input id={emailId} name="email" /><button disabled={signup[2]}>Join</button>' +
@@ -974,7 +977,8 @@ for (const [define, diagnostic, label] of [
   ["react_signup_action_state_type", "String should be react_hooks.SignupResult",
     "useActionState"],
   ["react_signup_suspense_unknown", "GTS-HXX-PROP-001", "`timeoutMs`"],
-  ["react_signup_suspense_name", "GTS-HXX-PROP-002", "`name`"]
+  ["react_signup_suspense_name", "GTS-HXX-PROP-002", "`name`"],
+  ["react_signup_suspense_null", "GTS-HXX-PROP-002", "`name`"]
 ] as const) {
   const result = spawnSync("haxe", [
     "tests/react-hooks/build-signup-negative.hxml",

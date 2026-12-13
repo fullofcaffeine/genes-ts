@@ -8,6 +8,7 @@ import genes.react.React.useActionState;
 import genes.react.React.useId;
 import genes.react.React.useSyncExternalStore;
 import genes.react.Suspense;
+import genes.ts.Undefinable;
 import js.html.FormData;
 import js.lib.Promise;
 
@@ -33,14 +34,14 @@ typedef SignupPageProps = {
   final greeting: String;
 
   /** More content, such as a list that loads later. */
-  @:optional final children: Node;
+  final ?children: Node;
 }
 
 /** Components that read the visitor store; each is called after a change. */
 private final visitorListeners: Array<Void->Void> = [];
 
-/** A value that lives outside React, like a browser API or a shared cache. */
-private var visitorCount: Int = 0;
+/** Distinct from the server snapshot so the render test can detect a swap. */
+private var visitorCount: Int = 7;
 
 /** React calls this once per subscribed component; the result unsubscribes. */
 function subscribeVisitors(listener: Void->Void): Void->Void {
@@ -71,6 +72,11 @@ function acceptSignup(previous: SignupResult, form: FormData): SignupResult {
 function acceptSignupLater(previous: SignupResult,
     form: FormData): Promise<SignupResult> {
   return Promise.resolve(acceptSignup(previous, form));
+}
+
+/** React accepts an explicit undefined for an optional boundary name. */
+function namedBoundary(label: Undefinable<String>): Element {
+  return <Suspense name={label} />;
 }
 
 /** Reads the shared store during server and browser rendering. */

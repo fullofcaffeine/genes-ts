@@ -175,6 +175,7 @@ class Main {
     final formatterHook = CallableStateReplacement.useFormatter;
     final optionalFormatterHook = CallableStateReplacement.useOptionalFormatter;
     final formattedLabel = CallableStateReplacement.FormattedLabel;
+    final namedBoundary = Signup.namedBoundary;
     final signupPage = Signup.SignupPage;
     final browserVisitors = Signup.useBrowserVisitorCount;
     final instantSignup = Signup.useInstantSignup;
@@ -197,7 +198,8 @@ class Main {
       || customStateConsumer == null || stateInitialization == null
       || keyedLists == null || formatterHook == null
       || optionalFormatterHook == null || formattedLabel == null
-      || signupPage == null || browserVisitors == null || instantSignup == null) {
+      || namedBoundary == null || signupPage == null
+      || browserVisitors == null || instantSignup == null) {
       throw "React Hook functions were not retained";
     }
   }

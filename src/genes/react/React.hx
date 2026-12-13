@@ -93,7 +93,8 @@ macro function useSyncExternalStore(subscribe: Expr, getSnapshot: Expr,
  * with `state`, `dispatch`, and `pending`.
  *
  * `action(previousState, payload)` returns the next state, either at once or
- * as a `Promise`. Pass `dispatch` to a form's `action` property, or call it
+ * as a `Promise`. Supply the resolved state type as the initial value even
+ * for an async action. Pass `dispatch` to a form's `action` property, or call it
  * inside a React Transition. `permalink` is the page URL that a form submits
  * to before JavaScript loads; it matters only with server-rendered actions.
  */

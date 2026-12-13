@@ -225,15 +225,19 @@ function SignupPage():Element {
   `ActionState<State, Payload>` view with three named properties: `state`,
   `dispatch`, and `pending`. The action takes the previous state and one
   payload, and returns the next state either at once or as a
-  `js.lib.Promise`. Like `State` and `Optimistic`, the view erases to React's
+  `js.lib.Promise`. Use the resolved value as the initial and stored state.
+  For example, an action can return `Promise<Int>` for an initial `0`.
+  A promise as the initial state itself is outside this binding's tested
+  contract. Like `State` and `Optimistic`, the view erases to React's
   own `[state, dispatch, isPending]` array, so it creates no object. Today
   each property reads its array position (`signup[1]`); unlike `State`, Genes
   does not yet rewrite the local into a destructuring declaration. An action
   with no payload (`dispatch()`) is not supported yet.
 - `Suspense` is React's own component. HXX checks its properties against
   `SuspenseProps`: optional `children` and `fallback` of type `Node` (React's
-  `ReactNode`), and an optional `name` string. Generated TypeScript names
-  React's own `SuspenseProps` type when it needs one.
+  `ReactNode`), and an optional `name` string. You can omit `name` or pass
+  `Undefinable<String>`. A literal `null` fails with `GTS-HXX-PROP-002`.
+  Generated TypeScript uses React's own `SuspenseProps` type.
 
 The generated TypeScript calls React directly:
 
