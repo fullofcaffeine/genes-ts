@@ -730,9 +730,11 @@ const negativeCases = [
   ["module_value_later_reference", "GENES-MODULE-VALUE-CLOSED-001"]
 ] as const;
 
+/** Requires a failed build with `diagnostic` at a source position; returns its output. */
 function assertCompileFailure(profile: "classic" | "ts",
   define: string, diagnostic: string,
-  extraDefines: ReadonlyArray<string> = []): void {
+  extraDefines: ReadonlyArray<string> = [],
+  extraArguments: ReadonlyArray<string> = []): string {
   const extension = profile === "ts" ? "ts" : "js";
   const directory = path.join(outputRoot, "invalid", `${profile}-${define}`);
   const output = path.join(directory, `index.${extension}`);
@@ -750,6 +752,7 @@ function assertCompileFailure(profile: "classic" | "ts",
     "-D", "js-es=6",
     "-dce", "full",
     ...extraDefines.flatMap((value) => ["-D", value]),
+    ...extraArguments,
     ...(profile === "ts" ? ["-D", "genes.ts"] : ["-D", "dts"])
   ], { cwd: repoRoot, encoding: "utf8" });
   ok(result.status !== null && result.status !== 0,
@@ -763,6 +766,7 @@ function assertCompileFailure(profile: "classic" | "ts",
     `${profile}/${define} preserves prior public output`);
   deepStrictEqual(files(directory), [output],
     `${profile}/${define} publishes no partial artifacts`);
+  return diagnostics;
 }
 
 function assertDirectBindingInventoryBoundary(): void {
@@ -1155,6 +1159,59 @@ for (const [define, diagnostic] of negativeCases) {
 assertCompileFailure("ts", "module_function_private_helper_collision",
   "GENES-MODULE-FUNCTION-COLLISION-005",
   ["genes.ts.lower_private_helpers"]);
+
+// A macro library may add a direct-binding request at Haxe's empty position
+// (file `?`, offset -1), so that the added metadata answers no editor request.
+// A diagnostic about the request must then point at the field, or at its
+// class when the field has no position either. `EmptyPositionRequest` adds
+// the requests; a `@:build` annotation cannot reach module-level fields, so
+// the macro is installed on the whole fixture package.
+const emptyPositionRequests = [
+  "--macro",
+  "addGlobalMetadata('module_function_invalid', "
+    + "'@:build(module_function_invalid.EmptyPositionRequest.build())', "
+    + "true, true, false)"
+];
+const emptyPositionCases = [
+  {
+    define: "module_function_empty_position_import_collision",
+    extraDefines: [],
+    diagnostic: "GENES-MODULE-FUNCTION-COLLISION-005",
+    file: "Main.hx",
+    line: "  public static function selected(value: Int): Int {"
+  },
+  {
+    define: "module_function_empty_position_import_collision",
+    extraDefines: ["empty_position_field"],
+    diagnostic: "GENES-MODULE-FUNCTION-COLLISION-005",
+    file: "Main.hx",
+    line: "class Invalid {"
+  },
+  {
+    define: "module_value_empty_position_public_name",
+    extraDefines: [],
+    diagnostic: "GENES-MODULE-VALUE-PUBLIC-NAME-010",
+    file: "ModuleValueInvalid.hx",
+    line: "final value = 1;"
+  }
+] as const;
+for (const emptyCase of emptyPositionCases) {
+  const sourceLines = readFileSync(path.join(repoRoot,
+    "tests/module-functions/src/module_function_invalid", emptyCase.file),
+  "utf8").split(/\r?\n/);
+  for (const profile of ["classic", "ts"] as const) {
+    const label = `${profile}/${emptyCase.define} `
+      + `${emptyCase.extraDefines.join(" ")}`;
+    const diagnostics = assertCompileFailure(profile, emptyCase.define,
+      emptyCase.diagnostic, emptyCase.extraDefines, emptyPositionRequests);
+    const reported = new RegExp(
+      `module_function_invalid/${emptyCase.file.replace(".", "\\.")}:(\\d+):`)
+      .exec(diagnostics);
+    ok(reported !== null, `${label} reports a line of ${emptyCase.file}\n${diagnostics}`);
+    strictEqual(sourceLines[Number(reported[1]) - 1], emptyCase.line,
+      `${label} reports the line of the field or class\n${diagnostics}`);
+  }
+}
 
 // Serve only the generated fixture. Browser globals must be observed in a real
 // browser, with independent native reads and a later title change proving that

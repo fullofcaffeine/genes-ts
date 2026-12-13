@@ -1,6 +1,8 @@
 package genes;
 
 #if macro
+import haxe.macro.Context;
+import haxe.macro.Expr.Position;
 import haxe.macro.Type;
 import genes.Module.Field;
 
@@ -37,6 +39,37 @@ class DirectModuleBinding {
   /** True when the field has a syntactically valid direct-binding request. */
   public static function isSelected(field: Field): Bool {
     return requestedNameFromField(field) != null;
+  }
+
+  /**
+   * Returns the position for a diagnostic about a direct-binding request.
+   *
+   * Why: a macro may add `@:genes.moduleFunction`, `@:genes.moduleValue`, or
+   * `@:expose` at Haxe's empty position (file `?`, offset -1), for example so
+   * that the added metadata answers no editor request inside the field. A
+   * diagnostic at that position has no file or line, so the user cannot find
+   * the code that it is about.
+   *
+   * What: returns `requestPos` (the metadata entry or one of its values) when
+   * it has a source file and offset. Otherwise it returns the position of the
+   * field, and when the field has none either, the position of its class.
+   * The message itself still names the class and the field.
+   *
+   * See also `EmptyPositionRequest` in `tests/module-functions`, which adds
+   * such requests for `yarn test:module-functions`.
+   */
+  public static function requestPosition(requestPos: Position,
+      owner: ClassType, field: Field): Position {
+    if (hasSourcePosition(requestPos))
+      return requestPos;
+    if (hasSourcePosition(field.pos))
+      return field.pos;
+    return owner.pos;
+  }
+
+  static function hasSourcePosition(pos: Position): Bool {
+    final infos = Context.getPosInfos(pos);
+    return infos.min >= 0 && infos.file != '?';
   }
 
   /** True only for Haxe's compiler-created module-fields owner. */

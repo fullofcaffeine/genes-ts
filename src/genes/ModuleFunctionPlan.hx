@@ -202,7 +202,7 @@ class ModuleFunctionPlan {
         CompilerDiagnostic.fail('GENES-DIRECT-MODULE-BINDING-CONFLICT-001: '
         + owner.name + '.' + field.name + ' cannot be both '
         + '@:genes.moduleFunction and @:genes.moduleValue',
-        first.pos);
+        DirectModuleBinding.requestPosition(first.pos, owner, field));
     }
     if (metadata.length != 1 || first.params.length != 1) {
       return
@@ -212,7 +212,7 @@ class ModuleFunctionPlan {
         + field.name
         + ' must appear once with exactly one '
         + 'string-literal binding name',
-        first.pos);
+        DirectModuleBinding.requestPosition(first.pos, owner, field));
     }
     final parameter = first.params[0];
     final requestedName = switch parameter.expr {
@@ -225,7 +225,7 @@ class ModuleFunctionPlan {
           + field.name
           + ' requires a direct string literal; '
           + 'computed binding names are not supported',
-          parameter.pos);
+          DirectModuleBinding.requestPosition(parameter.pos, owner, field));
     };
     if (requestedName.length == 0) {
       return
@@ -234,14 +234,14 @@ class ModuleFunctionPlan {
         + '.'
         + field.name
         + ' requires a non-empty binding name',
-        parameter.pos);
+        DirectModuleBinding.requestPosition(parameter.pos, owner, field));
     }
     if (!IdentifierPolicy.isValidModuleBinding(requestedName)) {
       return CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-IDENTIFIER-004: "'
         + requestedName + '" requested by ' + owner.name + '.' + field.name
         + ' is not a valid non-reserved ASCII '
         + 'ES-module binding; use [A-Za-z_$][A-Za-z0-9_$]*',
-        parameter.pos);
+        DirectModuleBinding.requestPosition(parameter.pos, owner, field));
     }
     final publicExportName = parsePublicExport(owner, field, exposeMetadata);
     if (publicExportName != null && publicExportName != requestedName) {
@@ -254,11 +254,12 @@ class ModuleFunctionPlan {
         + ' already exports as "'
         + publicExportName
         + '"';
+      final mismatchPos = exposeMetadata.length > 0 ? exposeMetadata[0].pos : parameter.pos;
       CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-EXPOSE-NAME-016: '
         + mismatchDescription + ', but @:genes.moduleFunction requests "'
         + requestedName + '"; v1 requires one exact name for the local and '
         + 'public ESM binding',
-        exposeMetadata.length > 0 ? exposeMetadata[0].pos : parameter.pos);
+        DirectModuleBinding.requestPosition(mismatchPos, owner, field));
     }
 
     validateShape(owner, field, requestedName);
@@ -303,7 +304,8 @@ class ModuleFunctionPlan {
         rejection.pos);
     }
 
-    return new ModuleFunctionEntry(owner, field, requestedName, parameter.pos,
+    return new ModuleFunctionEntry(owner, field, requestedName,
+      DirectModuleBinding.requestPosition(parameter.pos, owner, field),
       classPropertyName, publicExportName, exposeMetadata.length > 0);
   }
 
@@ -325,7 +327,7 @@ class ModuleFunctionPlan {
         + owner.name + '.' + field.name
         + ' must appear once with zero arguments '
         + 'or one direct string-literal ESM name',
-        first.pos);
+        DirectModuleBinding.requestPosition(first.pos, owner, field));
     }
     final name = if (first.params.length == 0) field.name else
       switch first.params[0].expr {
@@ -336,7 +338,8 @@ class ModuleFunctionPlan {
           + owner.name + '.' + field.name
           + ' requires a direct string literal; '
           + 'computed public names are not supported',
-          first.params[0].pos);
+          DirectModuleBinding.requestPosition(first.params[0].pos, owner,
+            field));
     };
     if (name.length == 0) {
       CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-EXPOSE-EMPTY-013: @:expose on '
@@ -344,13 +347,13 @@ class ModuleFunctionPlan {
         + '.'
         + field.name
         + ' requires a non-empty ESM name',
-        first.pos);
+        DirectModuleBinding.requestPosition(first.pos, owner, field));
     }
     if (!IdentifierPolicy.isValidModuleBinding(name)) {
       CompilerDiagnostic.fail('GENES-MODULE-FUNCTION-EXPOSE-IDENTIFIER-014: "'
         + name + '" requested by @:expose on ' + owner.name + '.'
         + field.name + ' is not a valid non-reserved ASCII ESM binding',
-        first.pos);
+        DirectModuleBinding.requestPosition(first.pos, owner, field));
     }
     return name;
   }
