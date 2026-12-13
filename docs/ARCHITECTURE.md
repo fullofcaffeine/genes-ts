@@ -1241,6 +1241,7 @@ layer when a change affects more than one contract.
 | Type-only reachability and DCE | `tests/typeonly/`, `tests/type-roots/` | Owning genes-ts/full, dual-output, and `yarn test:type-roots` gates |
 | Same-source TS/classic parity | `tests/output-modes/` | `yarn test:dual-output` |
 | String literal code units and escaping | `tests/string-literals/` | `yarn test:string-literals` |
+| Leading block comments on emitted expressions (`genes.LeadingComment`) | `tests/leading-comments/` | `yarn test:leading-comments` |
 | Reusable package surface | `tests/library-profile/` | `yarn test:library-profile` |
 | Module directive prologues | `tests/module-directives/` | `yarn test:module-directives` |
 | React Fast Refresh module split | `tests/react-refresh-modules/` | `yarn test:react-refresh-modules` |
