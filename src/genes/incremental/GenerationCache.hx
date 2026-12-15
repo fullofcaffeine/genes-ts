@@ -118,10 +118,11 @@ typedef CachedInitialModule = {
   final members: String;
 
   /**
-   * Member names (`MClass`, `MEnum`, `MType` `name`, unique in member order)
-   * present initially: `takeStep` checks these before calling `addTypes`.
+   * Pre-`@:native` declaration keys (`Module.memberKey`, unique in member
+   * order) present initially: `takeStep` checks these before calling
+   * `addTypes`.
    */
-  final memberNames: Array<String>;
+  final memberKeys: Array<String>;
 
   /**
    * Concrete-type checks made by `Module.addTypes` for initial `TType` members
@@ -796,8 +797,8 @@ class GenerationCache {
         size += request.length;
     if (module.initial != null) {
       size += module.initial.members.length + 3;
-      for (memberName in module.initial.memberNames)
-        size += memberName.length;
+      for (memberKey in module.initial.memberKeys)
+        size += memberKey.length;
       for (check in module.initial.concreteChecks)
         size += check.length;
     }
@@ -946,7 +947,7 @@ class GenerationCache {
       buffer.add('  initial-members '
         + initial.members.split('\n').join(' | ')
         + '\n');
-      buffer.add('  initial-names ' + initial.memberNames.join(' ') + '\n');
+      buffer.add('  initial-keys ' + initial.memberKeys.join(' ') + '\n');
       buffer.add('  initial-concrete '
         + initial.concreteChecks.join(' ')
         + '\n');

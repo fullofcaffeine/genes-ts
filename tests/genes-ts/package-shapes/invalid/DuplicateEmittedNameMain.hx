@@ -88,6 +88,30 @@ class PrintedOne {
 
 @:native("MixedName")
 extern class HostOne {}
+#elseif (duplicate_case == "abstract_then_impl_named_class_allowed")
+abstract Counter(Int) {
+  public static function next(value: Int): Int
+    return value + 1;
+}
+
+@:keep
+@:native("Counter_Impl_")
+class Helper {
+  public static function id(): Int
+    return 9;
+}
+#elseif (duplicate_case == "impl_named_class_then_abstract_allowed")
+@:keep
+@:native("Counter_Impl_")
+class Helper {
+  public static function id(): Int
+    return 9;
+}
+
+abstract Counter(Int) {
+  public static function next(value: Int): Int
+    return value + 1;
+}
 #end
 
 class DuplicateEmittedNameMain {
@@ -127,6 +151,10 @@ class DuplicateEmittedNameMain {
     touchLate(null);
     #elseif (duplicate_case == "extern_twins_allowed")
     final _ = PrintedOne.id();
+    #elseif (duplicate_case == "abstract_then_impl_named_class_allowed")
+    final _ = Counter.next(4) + Helper.id();
+    #elseif (duplicate_case == "impl_named_class_then_abstract_allowed")
+    final _ = Helper.id() + Counter.next(1);
     #end
   }
 }

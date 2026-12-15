@@ -2782,7 +2782,7 @@ class IncrementalShadow {
       return '<none>';
     return [
       initial.members.split('\n').join(' | '),
-      'names=' + initial.memberNames.join(','),
+      'keys=' + initial.memberKeys.join(','),
       'concrete=' + initial.concreteChecks.join(','),
       'nonType=' + GenerationCache.flag(initial.hasNonType),
       'emits=' + GenerationCache.flag(initial.emits),

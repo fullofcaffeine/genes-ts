@@ -291,6 +291,8 @@ type Edit = {
    * must print exactly the errors of the cold build, no more and no fewer.
    */
   readonly sameErrors?: boolean;
+  /** For an edit that `fails`: substring that every failing stderr must contain. */
+  readonly stderrIncludes?: string;
   /** Modules that the report must list as emitted and dirty. */
   readonly dirtyModules?: ReadonlyArray<string>;
   /**
@@ -2242,6 +2244,106 @@ const edits: ReadonlyArray<Edit> = [
     settled: true,
     walk: "on-path"
   },
+  // Warm incremental duplicate emitted-name guard (genes-802d). Proves both
+  // Stage 3 S3 `unbuiltClean` reverse-@:native steps and S2 `stored.steps`
+  // from a clean module fail closed with GENES-DUPLICATE-EMITTED-NAME-001
+  // identically to a cold build.
+  {
+    id: "DUP_NAME setup @:native and plain twin with only @:native reached",
+    apply: () => {
+      create(
+        "inc/DupNative.hx",
+        [
+          "package inc;",
+          "",
+          '@:native("DupShared")',
+          "class DupFirst {",
+          "  public static function id(): Int",
+          "    return 1;",
+          "}",
+          "",
+          "class DupShared {",
+          "  public static function id(): Int",
+          "    return 2;",
+          "}",
+          ""
+        ].join("\n")
+      );
+      create(
+        "inc/DupHolder.hx",
+        [
+          "package inc;",
+          "",
+          "@:keep",
+          "class DupHolder {",
+          "  public static function hold(v: Null<DupNative.DupFirst>): Int",
+          "    return v == null ? 0 : 1;",
+          "}",
+          ""
+        ].join("\n")
+      );
+      create(
+        "inc/DupCaller.hx",
+        [
+          "package inc;",
+          "",
+          "@:keep",
+          "class DupCaller {",
+          "  /*DUP_EXTRA*/",
+          "  public static function run(): Int",
+          "    return DupNative.DupFirst.id() + DupHolder.hold(null);",
+          "}",
+          ""
+        ].join("\n")
+      );
+      addModule("inc.DupCaller");
+    }
+  },
+  {
+    id: "DUP_NAME no edit to settle unbuiltClean DupNative and stored DupHolder steps",
+    apply: () => {},
+    results: ["incremental"],
+    settled: true,
+    walk: "on-path"
+  },
+  {
+    id: "DUP_NAME dirty caller adds late TypeOnly plain Shared into unbuiltClean DupNative",
+    apply: () => edit(
+      "inc/DupCaller.hx",
+      "/*DUP_EXTRA*/",
+      "public static function touchShared(v: Null<DupNative.DupShared>): Void {} /*DUP_EXTRA*/"
+    ),
+    fails: true,
+    sameErrors: true,
+    stderrIncludes: "GENES-DUPLICATE-EMITTED-NAME-001"
+  },
+  {
+    id: "DUP_NAME caller switches to runtime Shared while clean DupHolder stored step hits @:native First",
+    apply: () => {
+      edit(
+        "inc/DupCaller.hx",
+        "public static function touchShared(v: Null<DupNative.DupShared>): Void {} /*DUP_EXTRA*/",
+        "/*DUP_EXTRA*/"
+      );
+      edit(
+        "inc/DupCaller.hx",
+        "return DupNative.DupFirst.id() + DupHolder.hold(null);",
+        "return DupNative.DupShared.id() + DupHolder.hold(null);"
+      );
+    },
+    fails: true,
+    sameErrors: true,
+    stderrIncludes: "GENES-DUPLICATE-EMITTED-NAME-001"
+  },
+  {
+    id: "DUP_NAME cleanup duplicate native test modules",
+    apply: () => {
+      dropModule("inc.DupCaller");
+      remove("inc/DupCaller.hx");
+      remove("inc/DupHolder.hx");
+      remove("inc/DupNative.hx");
+    }
+  },
   {
     id: "no edit at the end",
     apply: () => {},
@@ -2610,6 +2712,14 @@ async function runPass(
             `${label}: the shadow request must report the errors of the cold build`);
           ok(warm === null || warm.stderr === cold.stderr,
             `${label}: the plain warm request must report the errors of the cold build`);
+        }
+        if (step.stderrIncludes !== undefined) {
+          ok(cold.stderr.includes(step.stderrIncludes),
+            `${label}: cold stderr missing ${step.stderrIncludes}:\n${cold.stderr}`);
+          ok(shadowed.stderr.includes(step.stderrIncludes),
+            `${label}: shadow stderr missing ${step.stderrIncludes}:\n${shadowed.stderr}`);
+          ok(warm === null || warm.stderr.includes(step.stderrIncludes),
+            `${label}: plain stderr missing ${step.stderrIncludes}:\n${warm === null ? "" : warm.stderr}`);
         }
         const report = readReport();
         ok(

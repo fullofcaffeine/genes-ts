@@ -433,7 +433,7 @@ class Generator {
     // the rolling replay audit prints it again.
     final storedPass = IncrementalShadow.storedWalk();
     final unbuiltClean = new Map<String, CachedInitialModule>();
-    final unbuiltMemberNames = new Map<String, Map<String, Bool>>();
+    final unbuiltMemberKeys = new Map<String, Map<String, Bool>>();
     final concreteSet = new Map<String, Bool>();
     if (storedPass && tsMode)
       for (name in concrete)
@@ -443,16 +443,16 @@ class Generator {
     function hasModule(name: String): Bool {
       return modules.exists(name) || unbuiltClean.exists(name);
     }
-    function hasUnbuiltMember(moduleName: String,
-        initial: CachedInitialModule, memberName: String): Bool {
-      var names = unbuiltMemberNames.get(moduleName);
-      if (names == null) {
-        names = new Map();
-        for (existing in initial.memberNames)
-          names.set(existing, true);
-        unbuiltMemberNames.set(moduleName, names);
+    function hasUnbuiltMemberKey(moduleName: String,
+        initial: CachedInitialModule, memberKey: String): Bool {
+      var keys = unbuiltMemberKeys.get(moduleName);
+      if (keys == null) {
+        keys = new Map();
+        for (existing in initial.memberKeys)
+          keys.set(existing, true);
+        unbuiltMemberKeys.set(moduleName, keys);
       }
-      return names.exists(memberName);
+      return keys.exists(memberKey);
     }
     var context: genes.Module.ModuleContext = null;
     function getModule(name: String): Null<Module> {
@@ -462,7 +462,7 @@ class Generator {
       if (!unbuiltClean.exists(name))
         return null;
       unbuiltClean.remove(name);
-      unbuiltMemberNames.remove(name);
+      unbuiltMemberKeys.remove(name);
       final types = switch toGenerate.get(name) {
         case null: [];
         case v: v;
@@ -624,36 +624,23 @@ class Generator {
         enqueue(root);
 
       // Applies one target step: adds the declaration to its module (or
-      // makes the module), checks the member, and queues the module.
+      // makes the module), checks the member key, and queues the module.
       // Returns true when the step added a declaration or a module: only
-      // then did it read `resolve`. `typeName` is read only when no member
-      // has the plain name, as before slice S2.
-      function takeStep(step: WalkStep, typeName: Void->String,
-          resolve: Void->Type, fail: String->Void,
-          ?candidate: ModuleType): Bool {
+      // then did it read `resolve`.
+      function takeStep(step: WalkStep, resolve: Void->Type,
+          fail: String->Void): Bool {
         var target = modules.get(step.module);
         var changed = false;
-        final candidateHasNative = candidate != null
-          && DependencyPlan.moduleTypeBase(candidate).meta.has(':native');
         if (target == null) {
           final pendingInitial = unbuiltClean.get(step.module);
           if (pendingInitial != null) {
-            if (!candidateHasNative
-              && hasUnbuiltMember(step.module, pendingInitial, step.name)) {
-              if (!reachable.exists(step.module))
-                enqueue(step.module);
-              return false;
-            }
-            final secondName = typeName();
-            if (!candidateHasNative
-              && hasUnbuiltMember(step.module, pendingInitial, secondName)) {
+            if (hasUnbuiltMemberKey(step.module, pendingInitial, step.key)) {
               if (!reachable.exists(step.module))
                 enqueue(step.module);
               return false;
             }
             target = getModule(step.module);
-            changed = target.addDeclaration(step.name, () -> secondName,
-              resolve, candidate);
+            changed = target.addDeclaration(step.key, resolve);
           } else {
             addModule(step.module, [resolve()]);
             IncrementalShadow.recordBuiltModule(step.module, false);
@@ -661,13 +648,10 @@ class Generator {
             changed = true;
           }
         } else {
-          changed = target.addDeclaration(step.name, typeName, resolve,
-            candidate);
+          changed = target.addDeclaration(step.key, resolve);
         }
 
-        final hasMember = target.getMember(step.name) != null
-          || target.getMember(typeName()) != null;
-        if (!hasMember)
+        if (!target.hasMemberKey(step.key))
           fail('Genes DependencyPlan ($profile) retained '
             + step.key.substr(step.key.indexOf(":") + 1)
             + ' but could not materialize its emitted declaration');
@@ -693,10 +677,7 @@ class Generator {
                 stored.targets == null ? null : stored.targets[position]);
               final resolve = () -> IncrementalShadow.resolveStoredStep(step,
                 stored.stamps[position]);
-              takeStep(step,
-                () ->
-                  step.typeName.length > 0 ? step.typeName : TypeUtil.baseTypeName(TypeUtil.typeToBaseType(resolve())),
-                resolve, IncrementalShadow.leaveRecordedPath);
+              takeStep(step, resolve, IncrementalShadow.leaveRecordedPath);
             }
             continue;
           }
@@ -718,10 +699,7 @@ class Generator {
               stored.targets == null ? null : stored.targets[position]);
             final resolve = () -> IncrementalShadow.resolveStoredStep(step,
               stored.stamps[position]);
-            takeStep(step,
-              () ->
-                step.typeName.length > 0 ? step.typeName : TypeUtil.baseTypeName(TypeUtil.typeToBaseType(resolve())),
-              resolve, IncrementalShadow.leaveRecordedPath);
+            takeStep(step, resolve, IncrementalShadow.leaveRecordedPath);
           }
           continue;
         }
@@ -732,7 +710,6 @@ class Generator {
         // before a step; see `GenerationCache.CachedVisit`.
         final visitTargets: Array<String> = [];
         final resolvedKeys: Array<String> = [];
-        final namedKeys: Array<String> = [];
         final edges = sourceModule.dependencyPlan.edges;
         for (edge in edges) {
           if (!DependencyPlan.containsKind(kinds, edge.kind))
@@ -775,51 +752,37 @@ class Generator {
             case module: module;
           }
 
-          // The key is the declaration's identity: its kind and full name.
+          // The key is the declaration's pre-@:native identity: its kind and
+          // declared full name.
           final base = DependencyPlan.moduleTypeBase(referencedType);
           final key = DependencyPlan.moduleTypeKeyOf(referencedType, base);
-          var typeName: Null<String> = null;
-          final readTypeName = () -> {
-            final known = typeName;
-            if (known != null)
-              return known;
-            final name = TypeUtil.baseTypeName(base);
-            typeName = name;
-            return name;
-          };
           final changed = takeStep({
             key: key,
             module: targetModule,
             name: inputs.name,
             typeName: ''
           },
-            readTypeName,
             () -> DependencyPlan.moduleTypeToType(referencedType),
             (message: String) -> {
               CompilerDiagnostic.fail('$message [' + edge.provenance.rule + ']',
                 edge.provenance.sourcePosition);
               return;
-            }, referencedType);
+            });
           if (state != null) {
-            // The second name is stored only when this walk read it; an
-            // empty text makes the stored walk read it from the declaration.
-            final known = typeName;
             visitSteps.push({
               key: key,
               module: targetModule,
               name: inputs.name,
-              typeName: known == null ? '' : known
+              typeName: ''
             });
             visitTargets.push(WalkTarget.inputsText(inputs));
             if (changed)
               resolvedKeys.push(key);
-            if (known != null)
-              namedKeys.push(key);
           }
         }
         if (state != null)
           IncrementalShadow.recordVisit(moduleName, state, visitSteps,
-            visitTargets, resolvedKeys, namedKeys);
+            visitTargets, resolvedKeys, []);
       }
       IncrementalShadow.enter(null, Reachability);
       return reachable;
@@ -1428,27 +1391,12 @@ class Generator {
           final key = DependencyPlan.moduleTypeKeyOf(referencedType, base);
           requestSteps.set('$moduleName|$key', true);
           var targetModule = modules.get(moduleName);
-          // A full request has a `Module` for each module of the generator's
-          // list before the walk; another module exists only after a step
-          // made it, which depends on the order of the walk.
-          final existed = targetModule != null
-            || typesOf(moduleName).length > 0;
           if (targetModule == null) {
             targetModule = new Module(context, moduleName, typesOf(moduleName));
             modules.set(moduleName, targetModule);
           }
-          // The walk of a full request reads the second name of a step, and
-          // records it, when the target existed before the step without a
-          // member of the plain name, or has none after it (`takeStep`).
-          // When the target did not exist, a full request records it or not
-          // by the order of its walk, so the records text leaves it out
-          // (`GenerationCache.entryText`, review of genes-ts #268).
-          var named = existed && targetModule.getMember(inputs.name) == null;
           final changed = targetModule.addTypes([DependencyPlan.moduleTypeToType(referencedType)]);
-          if (targetModule.getMember(inputs.name) == null)
-            named = true;
-          if (targetModule.getMember(base.name) == null
-            && targetModule.getMember(TypeUtil.baseTypeName(base)) == null)
+          if (!targetModule.hasMemberKey(key))
             CompilerDiagnostic.fail('Genes DependencyPlan (module request) retained '
               + TypeUtil.baseTypeFullName(base)
               + ' but could not materialize its emitted declaration ['
@@ -1459,7 +1407,7 @@ class Generator {
               key: key,
               module: moduleName,
               name: inputs.name,
-              typeName: named ? TypeUtil.baseTypeName(base) : ''
+              typeName: ''
             });
             visitTargets.push(WalkTarget.inputsText(inputs));
           }
@@ -1787,27 +1735,20 @@ class Generator {
    */
   static function initialModuleSummary(module: Module,
       concreteChecks: Array<String>): CachedInitialModule {
-    final memberNames: Array<String> = [];
+    final memberKeys: Array<String> = [];
     final seen = new Map<String, Bool>();
     var hasNonType = false;
     var emits = module.expose.length > 0;
     for (member in module.members) {
-      final name: Null<String> = switch member {
-        case MClass({name: n}, _, _):
+      switch member {
+        case MClass(_, _, _) | MEnum(_, _) | MMain(_):
           hasNonType = true;
-          n;
-        case MEnum({name: n}, _):
-          hasNonType = true;
-          n;
-        case MType({name: n}, _):
-          n;
-        case MMain(_):
-          hasNonType = true;
-          null;
-      };
-      if (name != null && !seen.exists(name)) {
-        seen.set(name, true);
-        memberNames.push(name);
+        case MType(_, _):
+      }
+      final key = Module.memberKey(member);
+      if (key != null && !seen.exists(key)) {
+        seen.set(key, true);
+        memberKeys.push(key);
       }
       if (!emits && Module.memberProjection(member).emitImplementation)
         emits = true;
@@ -1815,7 +1756,7 @@ class Generator {
     return {
       members: genes.incremental.ModuleFingerprint.members(module.members,
         IncrementalShadow.listed),
-      memberNames: memberNames,
+      memberKeys: memberKeys,
       concreteChecks: concreteChecks,
       hasNonType: hasNonType,
       emits: emits,
