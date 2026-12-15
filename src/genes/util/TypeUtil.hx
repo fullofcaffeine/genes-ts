@@ -188,35 +188,127 @@ class TypeUtil {
     return template != null && StringTools.trim(template) != "{0}";
   }
 
-  /**
-   * Reports whether a null-comparison operand emits a hidden `??` expression.
-   *
-   * Why: Haxe sees helpers such as `Undefinable<T>.orNull()` as one typed value,
-   * but the helper lowers through `js.Syntax.code("{0} ?? null", value)`. Without
-   * an explicit boundary, JavaScript parses `value ?? null != null` as
-   * `value ?? (null != null)`, returning a present object instead of `true`.
-   * This is a shared runtime fact, not a TypeScript typechecking concern.
-   *
-   * What/How: recognize explicit Haxe null-coalescing and literal raw templates
-   * containing the nullish operator. Both output profiles use this conservative
-   * fact only when either side of `==`/`!=` is null, avoiding a full parser for
-   * user-owned raw JavaScript while preserving the intended Haxe comparison.
-   */
-  public static function nullComparisonOperandNeedsParens(e: TypedExpr): Bool {
-    function unwrap(value: TypedExpr): TypedExpr
-      return switch value.expr {
-        case TMeta(_, inner) | TCast(inner, null) | TParenthesis(inner):
-          unwrap(inner);
-        default:
-          value;
-      }
+  static function unwrapTransparentGrouping(value: TypedExpr): TypedExpr
+    return switch value.expr {
+      case TMeta(_, inner) | TCast(inner, null) | TBlock([inner]):
+        unwrapTransparentGrouping(inner);
+      default:
+        value;
+    }
 
-    return switch unwrap(e).expr {
+  static function unparenthesizedRawSyntaxCodeTemplate(value: TypedExpr,
+      requirePlaceholderArgs: Bool): Null<String> {
+    return switch value.expr {
+      case TCall({
+        expr: TField(_, FStatic(clRef, fieldRef))
+      },
+        args)
+        if (fieldRef.toString() == 'code'
+          && (requirePlaceholderArgs ? args.length > 1 : args.length > 0)
+          && clRef.get().module == 'js.Syntax'):
+        switch args[0].expr {
+          case TConst(TString(template)):
+            template;
+          default:
+            null;
+        }
+      default:
+        null;
+    }
+  }
+
+  /**
+   * Reports whether an expression emits an unparenthesized `??` operation.
+   *
+   * Why: Haxe treats helpers such as `Undefinable<T>.orNull()` and inlined
+   * null-coalescing helpers as one typed value, while JavaScript lowers them to
+   * `{0} ?? null` or `a ?? b`. Because `??` has lower precedence than `+`,
+   * equality, relational, arithmetic, bitwise, and unary operators, and cannot
+   * be mixed unparenthesized with `&&` or `||` (`TS5076`), printing it directly
+   * as an operand changes runtime meaning (`"value:" + value ?? null`,
+   * `a ?? null == true`) or produces invalid JavaScript/TypeScript.
+   *
+   * What/How: unwrap only transparent nodes that emit no parentheses (`TMeta`,
+   * untyped `TCast`, single-expression `TBlock`). Explicit `TParenthesis` nodes
+   * already emit parentheses and return `false` to avoid redundant nesting.
+   * Recognize Haxe `OpNullCoal` and literal `js.Syntax.code` templates
+   * containing `??`. Both output profiles share this helper.
+   */
+  public static function nullishOperandNeedsParens(e: TypedExpr): Bool {
+    final unwrapped = unwrapTransparentGrouping(e);
+    return switch unwrapped.expr {
       #if (haxe_ver >= 4.3)
       case TBinop(OpNullCoal, _, _):
         true;
       #end
-      default: final template = rawSyntaxCodeTemplate(e); template != null && template.indexOf('??') != -1;
+      default: final template = unparenthesizedRawSyntaxCodeTemplate(unwrapped,
+          false); template != null && template.indexOf('??') != -1;
+    }
+  }
+
+  /**
+   * Reports whether `e` needs grouping as an operand of binary operator `op`.
+   *
+   * Assignment (`=`, `+=`, ...) has lower precedence than `??`, and `??` is
+   * associative with itself; every other emitted binary operator either binds
+   * tighter than `??` or forbids unparenthesized mixing (`&&`, `||`).
+   */
+  public static function binopOperandNeedsNullishParens(op: Binop,
+      e: TypedExpr): Bool {
+    return switch op {
+      case OpAssign | OpAssignOp(_):
+        false;
+      #if (haxe_ver >= 4.3)
+      case OpNullCoal:
+        false;
+      #end
+      default:
+        nullishOperandNeedsParens(e);
+    }
+  }
+
+  /**
+   * Reports whether `e` needs grouping as the operand of unary operator `op`.
+   *
+   * Prefix and postfix unary operators bind tighter than `??` (for example
+   * `!value ?? null` parses as `(!value) ?? null`). Spread (`...`) accepts an
+   * assignment expression and needs no extra parentheses.
+   */
+  public static function unopOperandNeedsNullishParens(op: Unop,
+      e: TypedExpr): Bool {
+    return switch op {
+      #if (haxe_ver >= 4.2)
+      case OpSpread:
+        false;
+      #end
+      default:
+        nullishOperandNeedsParens(e);
+    }
+  }
+
+  /**
+   * Reports whether `e` must be grouped before an emitter-inserted `??`.
+   *
+   * Why: when Genes normalizes a nullable `@:ts.optional` property initializer
+   * with `(<expr> ?? undefined)`, JavaScript parses `cond ? a : b ?? undefined`
+   * as `cond ? a : (b ?? undefined)` (`TS2869` when `b` is non-null, and wrong
+   * runtime `null` when `a` is null) and rejects `a && b ?? undefined`
+   * (`TS5076`).
+   *
+   * What/How: unwrap only transparent non-parenthesizing wrappers, then return
+   * `true` for conditionals (`TIf`), logical `&&`/`||`, assignments, and
+   * non-identity raw syntax templates. Already-parenthesized expressions return
+   * `false`.
+   */
+  public static function coalesceLeftOperandNeedsParens(e: TypedExpr): Bool {
+    final unwrapped = unwrapTransparentGrouping(e);
+    return switch unwrapped.expr {
+      case TIf(_, _, _):
+        true;
+      case TBinop(OpBoolAnd | OpBoolOr | OpAssign | OpAssignOp(_), _, _):
+        true;
+      default: final template = unparenthesizedRawSyntaxCodeTemplate(unwrapped,
+          false); template != null && StringTools.trim(template) != '{0}';
     }
   }
 

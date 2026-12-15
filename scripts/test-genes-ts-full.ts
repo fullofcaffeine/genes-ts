@@ -538,6 +538,38 @@ if (!wrappedReadableOutput.includes('import type {Readable as IReadable} from "s
   throw new Error("Secondary extern signature type did not reuse its module owner's package import.");
 }
 
+// `Undefinable.orNull()` lowers to `{0} ?? null`, and `@:ts.optional` object
+// fields normalize nullable initializers with `?? undefined`. Both boundaries
+// must preserve JavaScript/TypeScript precedence without adding redundant
+// parentheses or unreachable `?? undefined` suffixes on non-null conditionals.
+const unknownNarrowingOutput = readFileSync(
+  path.join(repoRoot, "tests/genes-ts/full/out/src-gen/tests/TestUnknownNarrowing.ts"),
+  "utf8"
+);
+for (const expectedSnippet of [
+  'return "value:" + (value ?? null);',
+  'return (value ?? null) + ":tail";',
+  'const lh4: string = (present ?? null) + ":grouped";',
+  "if ((a ?? null) == true) {",
+  "return (b ?? null) != true;",
+  "if ((a ?? null) == true && (b ?? null) == true) {",
+  "const lh9: boolean = !(absentBool ?? null);",
+  'return {"size": (title) ? 28.0 : (heading) ? 22.0 : 17.0, "align": (centered) ? OptionalStyleAlign.Center : (custom) ? OptionalStyleAlign.Custom(4) : OptionalStyleAlign.Left};',
+  'return {"size": (((useNull) ? null : 17.0) ?? undefined)};',
+  'return {"size": (((useMaybe) ? maybeSize : 17.0) ?? undefined)};'
+]) {
+  if (!unknownNarrowingOutput.includes(expectedSnippet)) {
+    throw new Error(
+      `TestUnknownNarrowing.ts lost expected nullish grouping shape: ${expectedSnippet}`
+    );
+  }
+}
+if (unknownNarrowingOutput.includes("17.0 ?? undefined")) {
+  throw new Error(
+    "TestUnknownNarrowing.ts emitted an ungrouped or unreachable `17.0 ?? undefined`."
+  );
+}
+
 // Runtime fixtures needed for dynamic `@:jsRequire('../../tests/…')` modules.
 // These must be present both for `tsc` module resolution and for Node at runtime.
 const outRoot = path.join(repoRoot, "tests/genes-ts/full/out");

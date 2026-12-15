@@ -830,9 +830,19 @@ class ExprEmitter extends Emitter {
     return true;
   }
 
-  /** Emits one null-comparison operand with its hidden nullish syntax grouped. */
-  function emitNullComparisonOperand(value: TypedExpr): Void {
-    final wrap = nullComparisonOperandNeedsParens(value);
+  /** Emits one binary-operator operand with its hidden nullish syntax grouped. */
+  function emitBinopOperand(op: Binop, value: TypedExpr): Void {
+    final wrap = binopOperandNeedsNullishParens(op, value);
+    if (wrap)
+      write('(');
+    emitValue(value);
+    if (wrap)
+      write(')');
+  }
+
+  /** Emits one unary-operator operand with its hidden nullish syntax grouped. */
+  function emitUnopOperand(op: Unop, value: TypedExpr): Void {
+    final wrap = unopOperandNeedsNullishParens(op, value);
     if (wrap)
       write('(');
     emitValue(value);
@@ -909,17 +919,9 @@ class ExprEmitter extends Emitter {
         writeSpace();
         writeBinop(op);
         writeSpace();
-        emitValue(e2);
-      case TBinop(op = OpEq | OpNotEq, e1, e2)
-        if (isNullConstant(e1) || isNullConstant(e2)):
-        emitNullComparisonOperand(e1);
-        writeSpace();
-
-        writeBinop(op);
-        writeSpace();
-        emitNullComparisonOperand(e2);
+        emitBinopOperand(op, e2);
       case TBinop(op, e1, e2):
-        emitValue(e1);
+        emitBinopOperand(op, e1);
 
         writeSpace();
         writeBinop(op);
@@ -928,7 +930,7 @@ class ExprEmitter extends Emitter {
           case OpAssign | OpAssignOp(_):
             emitValueWithExpectedType(e1.t, e2);
           default:
-            emitValue(e2);
+            emitBinopOperand(op, e2);
         }
       case TField(x, f) if (fieldName(f) == "iterator" && isDynamicIterator(x)):
         switch (f) {
@@ -1184,9 +1186,9 @@ class ExprEmitter extends Emitter {
         }
       case TUnop(op, false, e):
         writeUnop(op);
-        emitValue(e);
+        emitUnopOperand(op, e);
       case TUnop(op, true, e):
-        emitValue(e);
+        emitUnopOperand(op, e);
         writeUnop(op);
       case TWhile(cond, e, true):
         final inLoop = this.inLoop;
