@@ -4749,7 +4749,9 @@ class TsModuleEmitter extends JsModuleEmitter {
     switch e.expr {
       case TConst(TNull):
         write('null');
-      case _ if (TypeUtil.nullishOperandNeedsParens(e)):
+      case _
+        if (TypeUtil.nullishOperandNeedsParens(e)
+          || TypeUtil.rawSyntaxOperandNeedsParens(e)):
         write('(');
         emitValue(e);
         write(')');

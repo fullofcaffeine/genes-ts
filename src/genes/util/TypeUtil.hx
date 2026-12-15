@@ -167,25 +167,273 @@ class TypeUtil {
   }
 
   /**
-   * Reports whether a raw-syntax expression needs receiver parentheses.
+   * Unwraps only typed AST nodes that emit no runtime syntax of their own.
    *
-   * Why: property access, index access, and a call bind into the rightmost
-   * operand of templates such as `await {0}` or `{0} ?? null`. Emitting either
-   * template directly as a receiver or callee changes runtime meaning even
-   * though the generated file parses. The emitters ask this for every such
-   * operand, including the enum index that a `switch` reads
-   * (`ExprEmitter.emitPostfixOperand`).
+   * Explicit `TParenthesis` is intentionally preserved because it already emits
+   * grouping parentheses around its inner expression.
+   */
+  static function unwrapInertRawSyntax(value: TypedExpr): TypedExpr
+    return switch value.expr {
+      case TMeta(_, inner) | TCast(inner, null):
+        unwrapInertRawSyntax(inner);
+      default:
+        value;
+    }
+
+  static inline function isJsIdentifierStart(code: Int): Bool
+    return (code >= 'A'.code && code <= 'Z'.code)
+      || (code >= 'a'.code && code <= 'z'.code)
+      || code == '_'.code
+      || code == '$'.code;
+
+  static inline function isJsIdentifierPart(code: Int): Bool
+    return isJsIdentifierStart(code) || (code >= '0'.code && code <= '9'.code);
+
+  static function isJsPrefixKeyword(ident: String): Bool
+    return switch ident {
+      case 'typeof' | 'void' | 'delete' | 'new' | 'await' | 'yield' |
+        'return' | 'throw' | 'in' | 'instanceof' | 'case' | 'else':
+        true;
+      default:
+        false;
+    }
+
+  /**
+   * Returns true for a non-keyword dotted JS identifier path such as `this`,
+   * `globalThis`, `Object.toString`, or `import.meta.url`.
+   */
+  static function isSimpleDottedIdentifier(text: String): Bool {
+    if (text.length == 0)
+      return false;
+    var segmentStart = 0;
+    var index = 0;
+    while (index < text.length) {
+      final code = StringTools.fastCodeAt(text, index);
+      if (index == segmentStart) {
+        if (!isJsIdentifierStart(code))
+          return false;
+      } else if (code == '.'.code) {
+        if (segmentStart == 0 && isJsPrefixKeyword(text.substr(0, index)))
+          return false;
+        segmentStart = index + 1;
+        if (segmentStart >= text.length)
+          return false;
+      } else if (!isJsIdentifierPart(code)) {
+        return false;
+      }
+      index++;
+    }
+    return !(segmentStart == 0 && isJsPrefixKeyword(text));
+  }
+
+  /**
+   * Returns true for one self-contained single- or double-quoted JS string
+   * literal (e.g. `'four'`) without trailing operators or raw line breaks.
+   */
+  static function isSimpleStringLiteral(text: String): Bool {
+    if (text.length < 2)
+      return false;
+    final quote = StringTools.fastCodeAt(text, 0);
+    if ((quote != '\''.code && quote != '"'.code)
+      || StringTools.fastCodeAt(text, text.length - 1) != quote)
+      return false;
+    var index = 1;
+    while (index < text.length - 1) {
+      final code = StringTools.fastCodeAt(text, index);
+      if (code == '\\'.code) {
+        if (index + 1 >= text.length - 1)
+          return false;
+        index += 2;
+        continue;
+      }
+      if (code == quote || code == '\n'.code || code == '\r'.code)
+        return false;
+      index++;
+    }
+    return true;
+  }
+
+  /**
+   * Returns true for one non-keyword dotted call such as `Array.isArray({0})`
+   * or `parseFloat({0})` whose outer `(` closes at the very last character.
    *
-   * What/How: the identity template `{0}` is the only placeholder form whose
-   * precedence is exactly its argument's and can use normal emitter rules.
-   * Every other recognized template is wrapped as a unit. This deliberately
-   * avoids maintaining an incomplete JavaScript/TypeScript precedence parser.
+   * Templates containing `/` or backticks are declined conservatively to avoid
+   * parsing JS regex literals, comments, or template strings.
+   */
+  static function isSimpleDottedCall(text: String): Bool {
+    final openIndex = text.indexOf('(');
+    if (openIndex <= 0
+      || StringTools.fastCodeAt(text, text.length - 1) != ')'.code)
+      return false;
+    if (!isSimpleDottedIdentifier(text.substr(0, openIndex)))
+      return false;
+    var depth = 0;
+    var quote = 0;
+    var index = openIndex;
+    while (index < text.length) {
+      final code = StringTools.fastCodeAt(text, index);
+      if (quote != 0) {
+        if (code == '\\'.code) {
+          index += 2;
+          continue;
+        }
+        if (code == quote)
+          quote = 0;
+        else if (code == '\n'.code || code == '\r'.code)
+          return false;
+        index++;
+        continue;
+      }
+      if (code == '\''.code || code == '"'.code) {
+        quote = code;
+      } else if (code == '`'.code || code == '/'.code) {
+        return false;
+      } else if (code == '('.code) {
+        depth++;
+      } else if (code == ')'.code) {
+        depth--;
+        if (depth < 0)
+          return false;
+        if (depth == 0)
+          return index == text.length - 1;
+      }
+      index++;
+    }
+    return false;
+  }
+
+  /**
+   * Reports whether a literal raw-code template is already an atomic
+   * expression that cannot be captured by the enclosing operator.
+   *
+   * Receiver position (`forReceiver = true`) preserves `main`'s conservative
+   * contract: placeholder templates (`hasArgs = true`) keep wrapping unless
+   * they are the identity `{0}`, while zero-argument templates exempt only
+   * `$global`, non-keyword dotted identifiers, and plain string literals.
+   * Operand position (`forReceiver = false`) also exempts simple non-keyword
+   * dotted calls such as `Array.isArray({0})` so `!Array.isArray(a)` stays
+   * idiomatic without over-parenthesizing.
+   */
+  static function isAtomicRawCodeTemplate(template: String, hasArgs: Bool,
+      forReceiver: Bool): Bool {
+    final trimmed = StringTools.trim(template);
+    if (trimmed.length == 0)
+      return false;
+    if (!hasArgs && trimmed == "$global")
+      return true;
+    if (hasArgs && trimmed == "{0}")
+      return true;
+    if (forReceiver && hasArgs)
+      return false;
+    if (isSimpleDottedIdentifier(trimmed))
+      return true;
+    if (!hasArgs && isSimpleStringLiteral(trimmed))
+      return true;
+    if (!forReceiver && isSimpleDottedCall(trimmed))
+      return true;
+    return false;
+  }
+
+  static function rawTemplateExprNeedsParens(templateExpr: TypedExpr,
+      hasArgs: Bool, forReceiver: Bool): Bool
+    return switch templateExpr.expr {
+      case TConst(TString(template)):
+        !isAtomicRawCodeTemplate(template, hasArgs, forReceiver);
+      default:
+        false;
+    }
+
+  static function rawTemplateCallNeedsParens(args: Array<TypedExpr>,
+      forReceiver: Bool): Bool {
+    if (args.length == 0)
+      return false;
+    return switch args[0].expr {
+      case TConst(TString(template)):
+        final hasArgs = args.length > 1;
+        if (hasArgs && StringTools.trim(template) == "{0}")
+          forReceiver ? rawSyntaxReceiverNeedsParens(args[1]) : rawSyntaxOperandNeedsParens(args[1]); else
+          !isAtomicRawCodeTemplate(template, hasArgs, forReceiver);
+      default:
+        false;
+    }
+  }
+
+  /**
+   * Reports whether a raw-syntax expression needs receiver parentheses before
+   * member access (`.`), indexing (`[]`), or invocation (`()`).
+   *
+   * Why: member and call access binds tighter than prefix operators (`await`,
+   * `typeof`, `delete`) and arbitrary raw templates (`3 + 4`, `{0} ?? null`).
+   * For example, `js.Syntax.typeof(x).length` must emit `(typeof(x)).length`
+   * rather than `typeof(x).length` (which evaluates `typeof (x.length)`).
+   *
+   * What/How: wraps native `await`, `js.Syntax.typeof`/`__typeof__`,
+   * `js.Syntax.delete`, and any non-atomic `js.Syntax.code`,
+   * `js.Syntax.plainCode`, or `__js__` call. Identity templates (`{0}`) defer
+   * to their value argument; atomic identifiers, plain string literals, and
+   * simple dotted calls stay unwrapped.
    */
   public static function rawSyntaxReceiverNeedsParens(e: TypedExpr): Bool {
-    if (CompilerInternal.nativeAsyncAwaitValueCall(e) != null)
+    final unwrapped = unwrapInertRawSyntax(e);
+    if (CompilerInternal.nativeAsyncAwaitValueCall(unwrapped) != null)
       return true;
-    final template = rawSyntaxCodeTemplate(e);
-    return template != null && StringTools.trim(template) != "{0}";
+    return switch unwrapped.expr {
+      case TCall({
+        expr: TField(_,
+          FStatic(_.get() => {module: 'js.Syntax'},
+            _.get() => {name: 'typeof' | 'delete'}))
+      }, _):
+        true;
+      case TCall({expr: TIdent('__typeof__')}, _):
+        true;
+      case TCall({
+        expr: TField(_,
+          FStatic(_.get() => {module: 'js.Syntax'}, _.get() => {name: 'code'}))
+      }, args) if (args.length >= 1):
+        rawTemplateCallNeedsParens(args, true);
+      case TCall({
+        expr: TField(_,
+          FStatic(_.get() => {module: 'js.Syntax'},
+            _.get() => {name: 'plainCode'}))
+      }, [templateExpr]):
+        rawTemplateExprNeedsParens(templateExpr, false, true);
+      case TCall({expr: TIdent('__js__')}, args) if (args.length >= 1):
+        rawTemplateCallNeedsParens(args, true);
+      default:
+        false;
+    }
+  }
+
+  /**
+   * Reports whether a raw-syntax expression needs grouping parentheses when
+   * used as an operand of a Haxe unary (`!`, `-`, `~`) or non-assignment binary
+   * operator.
+   *
+   * Why: `2 * js.Syntax.code("3 + 4")` must emit `2 * (3 + 4)` (14) instead of
+   * `2 * 3 + 4` (10), and `-js.Syntax.code("3 + 4")` must emit `-(3 + 4)` (-7).
+   * Direct statement syntax and assignment/return initializers never call this
+   * check, and unary intrinsics such as `js.Syntax.typeof(x)` already bind
+   * tighter than every Haxe binary operator (`typeof(x) == "function"`).
+   */
+  public static function rawSyntaxOperandNeedsParens(e: TypedExpr): Bool {
+    final unwrapped = unwrapInertRawSyntax(e);
+    return switch unwrapped.expr {
+      case TCall({
+        expr: TField(_,
+          FStatic(_.get() => {module: 'js.Syntax'}, _.get() => {name: 'code'}))
+      }, args) if (args.length >= 1):
+        rawTemplateCallNeedsParens(args, false);
+      case TCall({
+        expr: TField(_,
+          FStatic(_.get() => {module: 'js.Syntax'},
+            _.get() => {name: 'plainCode'}))
+      }, [templateExpr]):
+        rawTemplateExprNeedsParens(templateExpr, false, false);
+      case TCall({expr: TIdent('__js__')}, args) if (args.length >= 1):
+        rawTemplateCallNeedsParens(args, false);
+      default:
+        false;
+    }
   }
 
   static function unwrapTransparentGrouping(value: TypedExpr): TypedExpr

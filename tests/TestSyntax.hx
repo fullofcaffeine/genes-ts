@@ -41,4 +41,25 @@ class TestSyntax {
     asserts.assert(js.Syntax.code('{0}', ComponentB) == ComponentB);
     return asserts.done();
   }
+
+  public function testUnmarkedSyntaxPrecedence() {
+    final x: String = "x";
+    final typeLen: Int = js.Syntax.typeof(x).length;
+    final scaled: Int = 2 * (js.Syntax.code("3 + 4") : Int);
+    final scaledLeft: Int = (js.Syntax.code("3 + 4") : Int) * 2;
+    final plainScaled: Int = 2 * (js.Syntax.plainCode("3 + 4") : Int);
+    final negated: Int = -(js.Syntax.code("3 + 4") : Int);
+    final typedLen: Int = (js.Syntax.code("'a' + 'b'") : String).length;
+    final useFloor: Bool = false;
+    final callResult: Int = (js.Syntax.code("{0} ? Math.floor : Math.abs",
+      useFloor) : Int->Int)(-6);
+    asserts.assert(typeLen == 6);
+    asserts.assert(scaled == 14);
+    asserts.assert(scaledLeft == 14);
+    asserts.assert(plainScaled == 14);
+    asserts.assert(negated == -7);
+    asserts.assert(typedLen == 2);
+    asserts.assert(callResult == 6);
+    return asserts.done();
+  }
 }

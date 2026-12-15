@@ -124,6 +124,30 @@ const syntaxValuesTranscript = "syntax-values:" + [
   "{{0}} {0}",
   "inline-{{0}}-{0}"
 ].join("|");
+const syntaxPrecedenceTranscript = "syntax-precedence:" + [
+  "3",
+  "7",
+  "6",
+  "s",
+  "true",
+  "14",
+  "14",
+  "14",
+  "14",
+  "-7",
+  "true",
+  "2",
+  "2",
+  "6",
+  "true",
+  "true",
+  "14",
+  "6",
+  "6",
+  "true",
+  "true",
+  "true"
+].join("|");
 const legacyStatementsTranscript = "legacy-statements:" + [
   "thrown",
   "5",
@@ -275,6 +299,7 @@ function expectedTranscript(
     legacyValuesTranscripts[profile],
     legacyStatementsTranscript,
     syntaxValuesTranscript,
+    syntaxPrecedenceTranscript,
     resourceTranscripts[variant]
   ].join("\n");
 }
@@ -370,6 +395,35 @@ for (const profile of ["classic", "ts"] as const) {
         `${profile} ${variant.name}: SyntaxCodeValues missing ${expectedSnippet}\n${syntaxValues}`
       );
     }
+
+    const syntaxPrecedence = read(
+      path.join(output, `syntaxcodeforms/SyntaxPrecedence.${extension}`)
+    );
+    for (const expectedSnippet of [
+      "Reflect.set(globalThis, '__syntaxPrecedenceStmt', 1 + 2);",
+      "Reflect.set(globalThis, '__syntaxPrecedencePlain', 3 + 4);",
+      "(typeof(x)).length",
+      "(typeof(x)).charAt(0)",
+      "2 * (3 + 4)",
+      "(3 + 4) * 2",
+      "2 * (a + b)",
+      "-(3 + 4)",
+      "!(yes && no)",
+      "('a' + 'b').length",
+      "(no ? Math.floor : Math.abs)(-6)",
+      "(no || 'ok') != null",
+      "!Array.isArray(x)",
+      "!= Object.toString"
+    ]) {
+      ok(
+        syntaxPrecedence.includes(expectedSnippet),
+        `${profile} ${variant.name}: SyntaxPrecedence missing ${expectedSnippet}\n${syntaxPrecedence}`
+      );
+    }
+    ok(
+      !syntaxPrecedence.includes("((Reflect.set(globalThis"),
+      `${profile} ${variant.name}: direct statement syntax was unexpectedly parenthesized\n${syntaxPrecedence}`
+    );
   }
 }
 
