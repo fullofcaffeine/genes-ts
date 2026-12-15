@@ -686,8 +686,7 @@ class ExprEmitter extends Emitter {
         rawCodeValueNeedsParens(inner);
       case TIf(_, _, _) | TBinop(_, _, _) | TUnop(_, _, _):
         true;
-      default:
-        false;
+      default: rawSyntaxReceiverNeedsParens(value) || rawSyntaxOperandNeedsParens(value);
     }
   }
 
@@ -830,9 +829,11 @@ class ExprEmitter extends Emitter {
     return true;
   }
 
-  /** Emits one binary-operator operand with its hidden nullish syntax grouped. */
+  /** Emits one binary-operator operand with its hidden nullish or raw syntax grouped. */
   function emitBinopOperand(op: Binop, value: TypedExpr): Void {
-    final wrap = binopOperandNeedsNullishParens(op, value);
+    final wrap = binopOperandNeedsNullishParens(op, value)
+      || (!op.match(OpAssign | OpAssignOp(_))
+        && rawSyntaxOperandNeedsParens(value));
     if (wrap)
       write('(');
     emitValue(value);
@@ -840,9 +841,12 @@ class ExprEmitter extends Emitter {
       write(')');
   }
 
-  /** Emits one unary-operator operand with its hidden nullish syntax grouped. */
+  /** Emits one unary-operator operand with its hidden nullish or raw syntax grouped. */
   function emitUnopOperand(op: Unop, value: TypedExpr): Void {
-    final wrap = unopOperandNeedsNullishParens(op, value);
+    final wrap = unopOperandNeedsNullishParens(op, value)
+      || (!op.match(OpIncrement | OpDecrement
+        #if (haxe_ver >= 4.2) | OpSpread #end)
+        && rawSyntaxOperandNeedsParens(value));
     if (wrap)
       write('(');
     emitValue(value);
@@ -914,22 +918,25 @@ class ExprEmitter extends Emitter {
         emitValue(e2);
         write(']');
       case TBinop(op, {expr: TField(x, f)}, e2) if (fieldName(f) == 'iterator'):
-        emitValue(x);
+        emitAccessReceiver(x);
         emitField('iterator');
         writeSpace();
         writeBinop(op);
         writeSpace();
         emitBinopOperand(op, e2);
       case TBinop(op, e1, e2):
-        emitBinopOperand(op, e1);
-
-        writeSpace();
-        writeBinop(op);
-        writeSpace();
         switch op {
           case OpAssign | OpAssignOp(_):
+            emitValue(e1);
+            writeSpace();
+            writeBinop(op);
+            writeSpace();
             emitValueWithExpectedType(e1.t, e2);
           default:
+            emitBinopOperand(op, e1);
+            writeSpace();
+            writeBinop(op);
+            writeSpace();
             emitBinopOperand(op, e2);
         }
       case TField(x, f) if (fieldName(f) == "iterator" && isDynamicIterator(x)):
@@ -989,10 +996,10 @@ class ExprEmitter extends Emitter {
             write(')');
         }
       case TEnumIndex(x):
-        emitPostfixOperand(x);
+        emitAccessReceiver(x);
         write("._hx_index");
       case TEnumParameter(x, f, i):
-        emitPostfixOperand(x);
+        emitAccessReceiver(x);
         emitField(switch f.type {
           case TFun(args, _): args[i].name;
           case _: throw 'assert';
@@ -1388,7 +1395,7 @@ class ExprEmitter extends Emitter {
           emitValue(param);
         write(')');
       default:
-        emitPostfixOperand(e);
+        emitAccessReceiver(e);
         write('(');
         emitCallParams(e, params);
         write(')');

@@ -663,6 +663,23 @@ if (unknownNarrowingOutput.includes("17.0 ?? undefined")) {
   );
 }
 
+const syntaxOutput = readFileSync(
+  path.join(repoRoot, "tests/genes-ts/full/out/src-gen/tests/TestSyntax.ts"),
+  "utf8"
+);
+for (const expectedSnippet of [
+  "(typeof(x)).length",
+  "2 * (3 + 4)",
+  "(3 + 4) * 2",
+  "-(3 + 4)",
+  "('a' + 'b').length",
+  "(useFloor ? Math.floor : Math.abs)(-6)"
+]) {
+  if (!syntaxOutput.includes(expectedSnippet)) {
+    throw new Error(`TestSyntax.ts lost expected unmarked js.Syntax grouping: ${expectedSnippet}`);
+  }
+}
+
 // Runtime fixtures needed for dynamic `@:jsRequire('../../tests/…')` modules.
 // These must be present both for `tsc` module resolution and for Node at runtime.
 const outRoot = path.join(repoRoot, "tests/genes-ts/full/out");
