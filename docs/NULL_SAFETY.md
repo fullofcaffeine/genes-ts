@@ -84,7 +84,20 @@ Genes therefore keeps a separate compiler contract:
 For example, `Undefinable.orNull()` must turn target `undefined` into Haxe
 `null`. Haxe null-safety checking can verify callers of that typed helper, but
 only Genes can preserve the emitted `value ?? null` operation and its
-`T | undefined` input type.
+`T | undefined` input type. Because JavaScript's `??` has lower precedence than
+concatenation, arithmetic, comparisons, and unary operators—and cannot be mixed
+unparenthesized with `&&` or `||` (`TS5076`)—both output profiles wrap
+unparenthesized `??` operands when used inside those operators (for example
+`"value:" + (value ?? null)`, `(a ?? null) != true`, and `!(flag ?? null)`),
+while standalone returns, locals, and assignments omit redundant parentheses.
+
+Likewise, when Genes normalizes a nullable `@:ts.optional` object-literal
+property with `?? undefined`, it checks conditional branches first so non-null
+conditionals (such as `condition ? 28.0 : 17.0` or enum-constructor choices) do
+not receive unreachable `?? undefined` suffixes (`TS2869`), and it groups
+lower-precedence or non-mixable nullable initializers (such as
+`((condition ? maybeSize : 17.0) ?? undefined)`) so `?? undefined` applies to
+the complete expression rather than only its final branch.
 
 The inverse proof, `Undefinable.assumePresent()`, is also target-aware. After an
 exact absence check, TypeScript asserts the value to Haxe's exact instantiated

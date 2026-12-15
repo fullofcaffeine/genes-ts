@@ -3580,7 +3580,7 @@ class TsModuleEmitter extends JsModuleEmitter {
             emitValue(expr);
             write(')');
           } else {
-            emitValue(expr);
+            emitBinopOperand(op, expr);
           }
         }
         emitOperand(e1);
@@ -4022,7 +4022,7 @@ class TsModuleEmitter extends JsModuleEmitter {
             emitValue(expr);
             write(')');
           } else {
-            emitValue(expr);
+            emitBinopOperand(op, expr);
           }
         }
         emitOperand(e1);
@@ -4332,7 +4332,12 @@ class TsModuleEmitter extends JsModuleEmitter {
       // emitting that marked field so ordinary Haxe optional fields still use
       // null as their source-level missing sentinel.
       write('(');
+      final groupOperand = TypeUtil.coalesceLeftOperandNeedsParens(expr);
+      if (groupOperand)
+        write('(');
       emitValueWithExpectedType(expected, expr);
+      if (groupOperand)
+        write(')');
       write(' ?? undefined)');
       return;
     }
@@ -4396,16 +4401,31 @@ class TsModuleEmitter extends JsModuleEmitter {
 
   static function mayEmitNull(expr: TypedExpr): Bool {
     return switch expr.expr {
-      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
+      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _) |
+        TBlock([inner]):
         mayEmitNull(inner);
       case TConst(TNull):
         true;
       case TConst(_):
         false;
-      case TObjectDecl(_) | TArrayDecl(_) | TFunction(_):
+      case TObjectDecl(_) | TArrayDecl(_) | TFunction(_) | TNew(_, _, _):
         false;
+      case TField(_, FEnum(_, _)):
+        false;
+      case TCall(callee, _) if (isEnumConstructorCallee(callee)):
+        false;
+      case TIf(_, thenExpr, elseExpr): mayEmitNull(thenExpr) || elseExpr == null || mayEmitNull(elseExpr);
       default:
         typeAllowsNull(expr.t);
+    }
+  }
+
+  static function isEnumConstructorCallee(callee: TypedExpr): Bool {
+    return switch unwrapExpr(callee).expr {
+      case TField(_, FEnum(_, _)):
+        true;
+      default:
+        false;
     }
   }
 
@@ -4695,7 +4715,7 @@ class TsModuleEmitter extends JsModuleEmitter {
     switch e.expr {
       case TConst(TNull):
         write('null');
-      case _ if (TypeUtil.nullComparisonOperandNeedsParens(e)):
+      case _ if (TypeUtil.nullishOperandNeedsParens(e)):
         write('(');
         emitValue(e);
         write(')');
