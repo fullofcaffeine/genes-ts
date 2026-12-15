@@ -531,19 +531,15 @@ difference of their results is a mismatch. The edits whose ids start with
     (`haxe.Constraints.IMap` before its abstracts on the first warm request
     after a cold build) made one full generation of 79 to 96 s;
   - `inc.OrderPair.OrderPairB` moves before `OrderPairA`. The printed order
-    changes, so the request must generate in full;
-  - `inc.OrderTwin.OrderTwinB` moves before `OrderTwinA`. Both have the
-    emitted name `OrderTwinX`, and `Module.addTypes` prints only the first,
-    so the printed body changes although the member list does not. The
-    request must generate in full (review of genes-ts #262). While
-    `inc.OrderA` names `OrderTwinB`, a request with no edit leaves the
-    stored walk, because its stored step names `OrderTwinX`, which two
-    declarations share; nothing is replayed, and the tree equals cold.
+    changes, so the request must generate in full.
+    (Two printed declarations of one module with the same emitted name are now
+    rejected with `GENES-DUPLICATE-EMITTED-NAME-001` instead of silently
+    dropping the second declaration, genes-802d.)
 
   So the fingerprint sorts only the declarations that can never be members
   (abstracts, extern classes and extern enums) and keeps the list order of
   the others. `CleanRuleProbe` checks the same rule with both orders of
-  `haxe.Constraints`, `inc.OrderPair` and `inc.OrderTwin`;
+  `haxe.Constraints` and `inc.OrderPair`;
 - the rows of the review of slice S2 (ids start with `RV6`, modules
   `inc.Rv*`): one late member that two clean typedef modules name, two late
   members of one clean module whose order follows the visit order, a late

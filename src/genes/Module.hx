@@ -619,18 +619,141 @@ class Module {
    *
    * See `tests/template-literals` for both sides of that lifecycle proof.
    */
+  static function realPathOf(base: BaseType): Null<String> {
+    if (!base.meta.has(':realPath'))
+      return null;
+    return switch base.meta.extract(':realPath') {
+      case [{params: [{expr: EConst(CString(path, _))}]}]: path;
+      default: null;
+    }
+  }
+
+  static function samePosition(left: Position, right: Position): Bool {
+    final a = Context.getPosInfos(left);
+    final b = Context.getPosInfos(right);
+    return a.file == b.file && a.min == b.min && a.max == b.max;
+  }
+
+  static function sameBaseIdentity(left: BaseType, right: BaseType): Bool {
+    if (left.module != right.module || left.name != right.name
+      || left.pack.length != right.pack.length)
+      return false;
+    for (index in 0...left.pack.length)
+      if (left.pack[index] != right.pack[index])
+        return false;
+    if (realPathOf(left) != realPathOf(right))
+      return false;
+    return samePosition(left.pos, right.pos);
+  }
+
+  static function emittedMemberName(member: Member): Null<String> {
+    return switch member {
+      case MClass(type, _, _): TypeUtil.className(type);
+      case MEnum(type, _): type.name;
+      case MType(type, _): type.name;
+      case MMain(_): null;
+    }
+  }
+
+  static function sameDeclaration(existing: Member, candidateKind: String,
+      candidate: BaseType): Bool {
+    return switch existing {
+      case MClass(existingClass, _, _):
+        if (candidateKind == 'class') {
+          sameBaseIdentity(existingClass, candidate);
+        } else if (candidateKind == 'abstract') {
+          switch existingClass.kind {
+            case KAbstractImpl(absRef):
+              sameBaseIdentity(absRef.get(), candidate);
+            default:
+              false;
+          }
+        } else {
+          false;
+        }
+      case MEnum(existingEnum, _): candidateKind == 'enum' && sameBaseIdentity(existingEnum,
+          candidate);
+      case MType(existingDef, _): candidateKind == 'typedef' && sameBaseIdentity(existingDef,
+          candidate);
+      case MMain(_):
+        false;
+    }
+  }
+
+  static function declarationLabel(kind: String, base: BaseType): String {
+    final original = realPathOf(base);
+    final path = original != null ? original : TypeUtil.baseTypeFullName(base);
+    return kind + ' `' + path + '`';
+  }
+
+  function findMemberByKnownNames(rawName: String,
+      emittedName: String): Null<Member> {
+    for (member in members) {
+      switch member {
+        case MClass(type, _, _):
+          if (type.name == rawName || TypeUtil.className(type) == emittedName)
+            return member;
+        case MEnum(type, _):
+          if (type.name == rawName || type.name == emittedName)
+            return member;
+        case MType(type, _):
+          if (type.name == rawName || type.name == emittedName)
+            return member;
+        case MMain(_):
+      }
+    }
+    return null;
+  }
+
+  function findMemberMatching(base: BaseType,
+      emittedName: String): Null<Member> {
+    final direct = findMemberByKnownNames(base.name, emittedName);
+    if (direct != null)
+      return direct;
+    final resolvedName = TypeUtil.baseTypeName(base);
+    return resolvedName == base.name ? null : getMember(resolvedName);
+  }
+
+  function failDuplicateEmittedName(existing: Member, emittedName: String,
+      candidateKind: String, candidate: BaseType): Void {
+    final existingKind = switch existing {
+      case MClass(_, _, _): 'class';
+      case MEnum(_, _): 'enum';
+      case MType(_, _): 'typedef';
+      case MMain(_): 'member';
+    };
+    final existingBase: Null<BaseType> = switch existing {
+      case MClass(type, _, _): type;
+      case MEnum(type, _): type;
+      case MType(type, _): type;
+      case MMain(_): null;
+    };
+    final firstText = existingBase != null ? declarationLabel(existingKind,
+      existingBase) : existingKind;
+    CompilerDiagnostic.fail('GENES-DUPLICATE-EMITTED-NAME-001: Module `'
+      + module
+      + '` emits two declarations with the same name `'
+      + emittedName
+      + '`: '
+      + firstText
+      + ' and '
+      + declarationLabel(candidateKind, candidate)
+      + '. Give each emitted declaration in one module a distinct name.',
+      candidate.pos);
+  }
+
   public function addTypes(types: Array<Type>): Bool {
     var changed = false;
-    inline function hasMemberFor(base: BaseType): Bool {
-      return getMember(base.name) != null
-        || getMember(TypeUtil.baseTypeName(base)) != null;
-    }
     for (type in types) {
       switch type {
         case TEnum(ref, params):
           final enumType = ref.get();
-          if (hasMemberFor(enumType))
-            continue;
+          final existing = findMemberMatching(enumType, enumType.name);
+          if (existing != null) {
+            if (sameDeclaration(existing, 'enum', enumType))
+              continue;
+            failDuplicateEmittedName(existing, enumType.name, 'enum', enumType);
+          }
           final name = TypeUtil.baseTypeFullName(enumType);
           if (context.concrete.indexOf(name) == -1)
             context.concrete.push(name);
@@ -638,8 +761,13 @@ class Module {
           changed = true;
         case TInst(ref, params):
           final classType = ref.get();
-          if (hasMemberFor(classType))
-            continue;
+          final emitted = TypeUtil.className(classType);
+          final existing = findMemberMatching(classType, emitted);
+          if (existing != null) {
+            if (sameDeclaration(existing, 'class', classType))
+              continue;
+            failDuplicateEmittedName(existing, emitted, 'class', classType);
+          }
           final name = TypeUtil.baseTypeFullName(classType);
           if (context.concrete.indexOf(name) == -1)
             context.concrete.push(name);
@@ -647,17 +775,24 @@ class Module {
           changed = true;
         case TType(ref, params):
           final definition = ref.get();
-          if (hasMemberFor(definition))
+          final existing = findMemberMatching(definition, definition.name);
+          if (existing != null
+            && sameDeclaration(existing, 'typedef', definition))
             continue;
+          function emitTypedef(): Void {
+            if (existing != null)
+              failDuplicateEmittedName(existing, definition.name, 'typedef',
+                definition);
+            members.push(MType(definition, params));
+            changed = true;
+          }
           function addIfConcrete(concreteType: BaseType): Void {
             final name = TypeUtil.baseTypeFullName(concreteType);
             final present = context.concrete.indexOf(name) > -1;
             if (context.recordConcreteCheck != null)
               context.recordConcreteCheck(module, name, present);
-            if (present) {
-              members.push(MType(definition, params));
-              changed = true;
-            }
+            if (present)
+              emitTypedef();
           }
           switch Context.followWithAbstracts(definition.type) {
             case TEnum(enumRef, _):
@@ -670,16 +805,16 @@ class Module {
                   | KGeneric | KGenericInstance(_, _) | KAbstractImpl(_):
                   addIfConcrete(followed);
                 default:
-                  members.push(MType(definition, params));
-                  changed = true;
+                  emitTypedef();
               }
             default:
-              members.push(MType(definition, params));
-              changed = true;
+              emitTypedef();
           }
         case TAbstract(ref, _):
           final absType = ref.get();
-          if (hasMemberFor(absType))
+          final existing = findMemberMatching(absType, absType.name);
+          if (existing != null
+            && sameDeclaration(existing, 'abstract', absType))
             continue;
           throw 'DependencyPlan attempted to materialize a non-module type';
         default:
@@ -728,7 +863,39 @@ class Module {
    * of a typedef).
    */
   public function addDeclaration(name: String, typeName: Void->String,
-      resolve: Void->Type): Bool {
+      resolve: Void->Type, ?candidate: ModuleType): Bool {
+    if (candidate != null) {
+      final candidateKind = switch candidate {
+        case TClassDecl(_): 'class';
+        case TEnumDecl(_): 'enum';
+        case TTypeDecl(_): 'typedef';
+        case TAbstract(_): 'abstract';
+      };
+      final candidateBase: BaseType = switch candidate {
+        case TClassDecl(ref): ref.get();
+        case TEnumDecl(ref): ref.get();
+        case TTypeDecl(ref): ref.get();
+        case TAbstract(ref): ref.get();
+      };
+      final candidateEmitted = switch candidate {
+        case TClassDecl(ref): TypeUtil.className(ref.get());
+        default: candidateBase.name;
+      };
+      final existing = findMemberByKnownNames(candidateBase.name,
+        candidateEmitted);
+      if (existing != null) {
+        if (sameDeclaration(existing, candidateKind, candidateBase))
+          return false;
+        return addTypes([resolve()]);
+      }
+      final bySecond = getMember(typeName());
+      if (bySecond != null) {
+        if (sameDeclaration(bySecond, candidateKind, candidateBase))
+          return false;
+        return addTypes([resolve()]);
+      }
+      return addTypes([resolve()]);
+    }
     if (getMember(name) != null || getMember(typeName()) != null)
       return false;
     return addTypes([resolve()]);
