@@ -629,26 +629,31 @@ class Generator {
       // then did it read `resolve`. `typeName` is read only when no member
       // has the plain name, as before slice S2.
       function takeStep(step: WalkStep, typeName: Void->String,
-          resolve: Void->Type, fail: String->Void): Bool {
+          resolve: Void->Type, fail: String->Void,
+          ?candidate: ModuleType): Bool {
         var target = modules.get(step.module);
         var changed = false;
+        final candidateHasNative = candidate != null
+          && DependencyPlan.moduleTypeBase(candidate).meta.has(':native');
         if (target == null) {
           final pendingInitial = unbuiltClean.get(step.module);
           if (pendingInitial != null) {
-            if (hasUnbuiltMember(step.module, pendingInitial, step.name)) {
+            if (!candidateHasNative
+              && hasUnbuiltMember(step.module, pendingInitial, step.name)) {
               if (!reachable.exists(step.module))
                 enqueue(step.module);
               return false;
             }
             final secondName = typeName();
-            if (hasUnbuiltMember(step.module, pendingInitial, secondName)) {
+            if (!candidateHasNative
+              && hasUnbuiltMember(step.module, pendingInitial, secondName)) {
               if (!reachable.exists(step.module))
                 enqueue(step.module);
               return false;
             }
             target = getModule(step.module);
             changed = target.addDeclaration(step.name, () -> secondName,
-              resolve);
+              resolve, candidate);
           } else {
             addModule(step.module, [resolve()]);
             IncrementalShadow.recordBuiltModule(step.module, false);
@@ -656,7 +661,8 @@ class Generator {
             changed = true;
           }
         } else {
-          changed = target.addDeclaration(step.name, typeName, resolve);
+          changed = target.addDeclaration(step.name, typeName, resolve,
+            candidate);
         }
 
         final hasMember = target.getMember(step.name) != null
@@ -793,7 +799,7 @@ class Generator {
               CompilerDiagnostic.fail('$message [' + edge.provenance.rule + ']',
                 edge.provenance.sourcePosition);
               return;
-            });
+            }, referencedType);
           if (state != null) {
             // The second name is stored only when this walk read it; an
             // empty text makes the stored walk read it from the declaration.

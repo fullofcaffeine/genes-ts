@@ -6,6 +6,7 @@ import {
 } from "node:child_process";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -134,8 +135,155 @@ function assertInvalidMetadataFailsClosed(): void {
   );
 }
 
+/**
+ * Proves two emitted declarations sharing a name in one Haxe module fail with
+ * `GENES-DUPLICATE-EMITTED-NAME-001` and publish no output in both profiles,
+ * while extern declarations sharing `@:native` remain accepted (genes-802d).
+ */
+function assertDuplicateEmittedNamesFailClosed(): void {
+  const duplicateCases: ReadonlyArray<{
+    readonly id: string;
+    readonly module: string;
+    readonly emitted: string;
+    readonly first: string;
+    readonly second: string;
+  }> = [
+    {
+      id: "duplicate_classes",
+      module: "DuplicateEmittedNameMain",
+      emitted: "Twin",
+      first: "class `First`",
+      second: "class `Second`"
+    },
+    {
+      id: "native_clashes_declared",
+      module: "DuplicateEmittedNameMain",
+      emitted: "Twin",
+      first: "class `DuplicateEmittedNameMain.Twin`",
+      second: "class `Alias`"
+    },
+    {
+      id: "duplicate_enums",
+      module: "DuplicateEmittedNameMain",
+      emitted: "SharedEnum",
+      first: "enum `FirstEnum`",
+      second: "enum `SecondEnum`"
+    },
+    {
+      id: "class_and_enum",
+      module: "DuplicateEmittedNameMain",
+      emitted: "SharedKind",
+      first: "class `KindClass`",
+      second: "enum `KindEnum`"
+    },
+    {
+      id: "class_and_typedef",
+      module: "DuplicateEmittedNameMain",
+      emitted: "SharedAlias",
+      first: "class `AliasClass`",
+      second: "typedef `DuplicateEmittedNameMain.SharedAlias`"
+    },
+    {
+      id: "abstract_and_class",
+      module: "DuplicateEmittedNameMain",
+      emitted: "Counter",
+      first: "class `",
+      second: "class `CounterAlias`"
+    },
+    {
+      id: "late_reachability",
+      module: "DuplicateLateModule",
+      emitted: "LateTwin",
+      first: "class `LateFirst`",
+      second: "class `LateSecond`"
+    }
+  ];
+
+  for (const profile of ["ts", "classic"] as const) {
+    for (const duplicate of duplicateCases) {
+      const outDir = path.join(
+        fixtureRoot,
+        `out/invalid-duplicate-${profile}-${duplicate.id}`
+      );
+      const outputPath = path.join(
+        outDir,
+        profile === "ts" ? "index.ts" : "index.js"
+      );
+      const result = spawnSync(
+        "haxe",
+        [
+          "-lib", "genes-ts",
+          "-cp", "tests/genes-ts/package-shapes/invalid",
+          "-main", "DuplicateEmittedNameMain",
+          "-js", outputPath,
+          ...(profile === "ts" ? ["-D", "genes.ts"] : ["-D", "dts"]),
+          "-D", `duplicate_case=${duplicate.id}`,
+          "-D", "no-deprecation-warnings",
+          "-D", "js-es=6",
+          "-dce", "full"
+        ],
+        { cwd: repoRoot, encoding: "utf8" }
+      );
+      if (result.error !== undefined) {
+        throw result.error;
+      }
+      const combined = `${result.stdout}${result.stderr}`;
+      ok(
+        result.status !== 0,
+        `${profile}/${duplicate.id} must fail with GENES-DUPLICATE-EMITTED-NAME-001\n${combined}`
+      );
+      ok(
+        combined.includes("GENES-DUPLICATE-EMITTED-NAME-001"),
+        `${profile}/${duplicate.id} missing GENES-DUPLICATE-EMITTED-NAME-001:\n${combined}`
+      );
+      ok(
+        combined.includes(`Module \`${duplicate.module}\``)
+          && combined.includes(`same name \`${duplicate.emitted}\``),
+        `${profile}/${duplicate.id} missing module/name context:\n${combined}`
+      );
+      ok(
+        combined.includes(duplicate.first) && combined.includes(duplicate.second),
+        `${profile}/${duplicate.id} missing declaration labels (${duplicate.first}, ${duplicate.second}):\n${combined}`
+      );
+      ok(
+        !existsSync(outDir),
+        `${profile}/${duplicate.id} published output directory after failing`
+      );
+    }
+
+    const allowedOut = path.join(
+      fixtureRoot,
+      `out/allowed-extern-twins-${profile}`,
+      profile === "ts" ? "index.ts" : "index.js"
+    );
+    const allowed = spawnSync(
+      "haxe",
+      [
+        "-lib", "genes-ts",
+        "-cp", "tests/genes-ts/package-shapes/invalid",
+        "-main", "DuplicateEmittedNameMain",
+        "-js", allowedOut,
+        ...(profile === "ts" ? ["-D", "genes.ts"] : ["-D", "dts"]),
+        "-D", "duplicate_case=extern_twins_allowed",
+        "-D", "no-deprecation-warnings",
+        "-D", "js-es=6",
+        "-dce", "full"
+      ],
+      { cwd: repoRoot, encoding: "utf8" }
+    );
+    if (allowed.error !== undefined) {
+      throw allowed.error;
+    }
+    ok(
+      allowed.status === 0,
+      `${profile}/extern_twins_allowed must succeed:\n${allowed.stdout}${allowed.stderr}`
+    );
+  }
+}
+
 rmSync(path.join(fixtureRoot, "out"), { recursive: true, force: true });
 assertInvalidMetadataFailsClosed();
+assertDuplicateEmittedNamesFailClosed();
 
 run("haxe", ["tests/genes-ts/package-shapes/build-ts.hxml"]);
 const tsRoot = path.join(fixtureRoot, "out/ts");

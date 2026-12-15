@@ -362,14 +362,14 @@ class CleanRuleProbe {
    * a cold build moved `haxe.Constraints.IMap` from last to first, and the
    * whole program fell back to a full generation. An abstract, an extern
    * class or an extern enum is never printed, so its place does not count.
-   * The order of the other declarations can reach output: the member list
-   * follows it, and `Module.addTypes` prints only the first of two classes
-   * with one emitted name (review of genes-ts #262).
+   * The order of the other declarations can reach output because the member
+   * list follows it (duplicate emitted names in one module are rejected by
+   * `Module.addTypes` with `GENES-DUPLICATE-EMITTED-NAME-001`, genes-802d).
    *
    * Cases: `of` with the declarations of `haxe.Constraints` in the cold and
    * the warm order of that request, and with the declarations of
    * `inc.OrderM` (the shadow rows `ORDER`), gives one text; `of` with the
-   * two classes of `inc.OrderPair` or of `inc.OrderTwin` in both orders
+   * two classes of `inc.OrderPair` in both orders
    * gives two texts; `unlisted` and `ofExtern` with two declarations in
    * both orders give one text; `of` still sees a missing declaration;
    * `members` with two members in both orders gives two texts.
@@ -396,15 +396,6 @@ class CleanRuleProbe {
     final pairB = Context.getType('inc.OrderPair.OrderPairB');
     expectDifferent('declaration order: two members swap', of([pairA, pairB]),
       of([pairB, pairA]));
-    // This case runs in an init macro, before Haxe applies `@:native`, so
-    // the two classes still have their own names here: it checks list
-    // order, not the twin itself. The shadow rows `ORDER` for
-    // `inc.OrderTwin` test the twin, where both classes are `OrderTwinX`
-    // and only `@:realPath` tells them apart.
-    final twinA = Context.getType('inc.OrderTwin.OrderTwinA');
-    final twinB = Context.getType('inc.OrderTwin.OrderTwinB');
-    expectDifferent('declaration order: two classes with one emitted name swap',
-      of([twinA, twinB]), of([twinB, twinA]));
     final unlisted = (types: Array<haxe.macro.Type>) ->
       genes.incremental.ModuleFingerprint.unlisted(types, _ -> false);
     expectText('declaration order: unlisted declarations',
@@ -2425,11 +2416,14 @@ class CleanRuleProbe {
         switch Context.getType('inc.Constrained.Ranked') {
           case TType(rankedRef, _):
             final anonType = rankedRef.get().type;
-            final siblingPlan = genes.CallableSignaturePlan.build(cls,
-              TFun([{name: 'a', opt: false, t: anonType}, {name: 'b',
-                opt: false, t: anonType}],
-                anonType),
-              [], true);
+            final siblingPlan = genes.CallableSignaturePlan.build(cls, TFun([
+              {name: 'a', opt: false, t: anonType},
+              {
+                name: 'b',
+                opt: false,
+                t: anonType
+              }
+            ], anonType), [], true);
             expectText('CallableSignaturePlan sibling TAnonymous without free params is EMPTY',
               'true', Std.string(siblingPlan == planA));
           default:

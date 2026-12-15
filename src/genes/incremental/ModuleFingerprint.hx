@@ -143,18 +143,12 @@ typedef ClassParts = {
  * changed. Now the abstracts are sorted, and `IMap` is the only declaration
  * in list order, so the text is the same.
  *
- * The order of the other declarations can reach output in two ways:
- *
- * - `Module.addTypes` adds members in list order, and the emitters print
- *   them in that order. `members` holds that list in order too.
- * - `Module.addTypes` keeps only the first of two declarations with the
- *   same emitted name, for example two classes of one module with
- *   `@:native("X")`. Their lines in `members` are equal, so only this
- *   text shows which one is printed (review of genes-ts #262). After
- *   `@:native`, both texts start with the same name; they still differ
- *   because Haxe adds `@:realPath("<old name>")` when it applies
- *   `@:native`, and `metaText` holds it. So `:realPath` must never be in
- *   `EXCLUDED_META`.
+ * The order of the other declarations still reaches output because
+ * `Module.addTypes` adds members in list order and emitters print them in
+ * that order (`members` holds that list in order too). Duplicate emitted
+ * names within one module are rejected by `Module.addTypes` with
+ * `GENES-DUPLICATE-EMITTED-NAME-001` (genes-802d). `:realPath` remains
+ * included in `metaText` so renamed declarations keep distinct identities.
  */
 class ModuleFingerprint {
   /**
