@@ -1059,10 +1059,16 @@ class TsModuleEmitter extends JsModuleEmitter {
         return;
       }
     }
-    if (isJsPromiseResolveCallee(e)
-      && params.exists(param -> isNullConst(unwrapExpr(param)))) {
-      emitPromiseResolveCall(e, params, inValue);
-    } else if (explicitTypeArguments != null) {
+    if (isJsPromiseResolveCallee(e) && params.length == 1) {
+      if (isNullConst(unwrapExpr(params[0]))) {
+        emitPromiseResolveCall(e, params, inValue, callExpression);
+        return;
+      }
+      if (emitNonNullPromiseResolveCall(e, params[0], callExpression,
+        explicitTypeArguments))
+        return;
+    }
+    if (explicitTypeArguments != null) {
       emitPos(e.pos);
       emitCallCallee(e, explicitTypeArguments);
       write('(');
@@ -1185,11 +1191,85 @@ class TsModuleEmitter extends JsModuleEmitter {
   }
 
   function emitPromiseResolveCall(e: TypedExpr, params: Array<TypedExpr>,
-      inValue: Bool) {
+      inValue: Bool, callExpression: Null<TypedExpr> = null) {
     final previous = suppressPromiseResolveNullThenableCast;
     suppressPromiseResolveNullThenableCast = true;
-    super.emitCall(e, params, inValue);
+    super.emitCall(e, params, inValue, callExpression);
     suppressPromiseResolveNullThenableCast = previous;
+  }
+
+  /**
+   * Emits a single-argument `Promise.resolve(value)` call whose Haxe return
+   * type is `Promise<T>` with a non-nullable `T`.
+   *
+   * Why: Haxe's `js.lib.Promise.resolve` declares `@:overload(function<T>(?value:T):Promise<T>)`.
+   * Because `?value` is optional, Haxe types the argument slot as `Null<T>` and
+   * wraps non-null values in an erased `TCast(inner, null)` to `Null<T>`. If
+   * TypeScript sees `Register.unsafeCast<T | null>(inner)`, it infers
+   * `Promise<T | null>` and rejects strict `Promise<T>` destinations (TS2322).
+   *
+   * What/How: inspect only the direct argument's outer erased `TCast(inner, null)`
+   * when `Promise<T>` has non-null `T` and the cast target carries Haxe's
+   * optional `Null<...>` wrapper (never `Thenable` or literal `null`). Strip
+   * the optional `Null<...>` wrapper to `T`, eliding the cast when `inner`
+   * already satisfies `T` and otherwise keeping a non-null
+   * `Register.unsafeCast<T>(inner)`.
+   */
+  function emitNonNullPromiseResolveCall(callee: TypedExpr, arg: TypedExpr,
+      callExpression: Null<TypedExpr>,
+      explicitTypeArguments: Null<Array<ExplicitTypeArgument>>): Bool {
+    final callReturnType: Null<Type> = if (callExpression != null) {
+      callExpression.t;
+    } else {
+      switch haxe.macro.Context.followWithAbstracts(callee.t) {
+        case TFun(_, ret): ret;
+        default: null;
+      }
+    };
+    if (callReturnType == null)
+      return false;
+    final resolvedValueType = TypeUtil.jsPromiseValueType(callReturnType);
+    if (resolvedValueType == null || typeAllowsNull(resolvedValueType))
+      return false;
+
+    var directArg = arg;
+    while (true) {
+      switch directArg.expr {
+        case TParenthesis(inner) | TMeta(_, inner):
+          directArg = inner;
+        default:
+          break;
+      }
+    }
+    return switch directArg.expr {
+      case TCast(inner, null)
+        if (!isPromiseThenableType(directArg.t)
+          && !isNullConst(unwrapExpr(inner))):
+        final strippedTarget = NullishContract.stripHaxeNull(directArg.t);
+        if (strippedTarget == directArg.t || typeAllowsNull(strippedTarget))
+          return false;
+        emitPos(callee.pos);
+        emitCallCallee(callee, explicitTypeArguments);
+        write('(');
+        if (typeEmitsAny(strippedTarget)
+          || TsBoundaryPlan.compareTypes(strippedTarget, inner.t) == Identical
+          || TsBoundaryPlan.acceptsTopLevelWidening(strippedTarget, inner.t)
+          || TsBoundaryPlan.matchesNonNullPromiseValue(strippedTarget, inner)
+          || (typeAllowsNull(inner.t) && isNarrowedNonNull(inner))) {
+          emitValueWithExpectedType(strippedTarget, inner);
+        } else {
+          write(runtimeTypeAccessor(TypeUtil.registerType));
+          write('.unsafeCast<');
+          TypeEmitter.emitType(this, strippedTarget);
+          write('>(');
+          emitValue(inner);
+          write(')');
+        }
+        write(')');
+        true;
+      default:
+        false;
+    };
   }
 
   /** Chooses TSX spelling or typed createElement spelling for shared intent. */

@@ -429,6 +429,29 @@ class TsBoundaryPlan {
   }
 
   /**
+   * Whether `source` already satisfies the non-null `Promise.resolve` value
+   * target `expected` without an unsafe assertion.
+   *
+   * Why: Haxe's `Promise.resolve(?value: T): Promise<T>` wraps non-null values
+   * in an erased `TCast` to `Null<T>` because `?value` is optional. When `T`
+   * contains an anonymous structure (inline record, object literal, typedef
+   * alias, or `Array<{...}>`), emitting `Register.unsafeCast<T | null>(...)`
+   * widens TypeScript's inferred `Promise<T>` to `Promise<T | null>`. This
+   * narrow check verifies exact structural identity (plus omitted `@:optional`
+   * fields for `TObjectDecl`) and fails closed on `Dynamic`, unresolved
+   * monomorphs, excess fields, or nullability mismatches.
+   */
+  public static function matchesNonNullPromiseValue(expected: Type,
+      source: TypedExpr): Bool {
+    final allowOmittedOptional = switch source.expr {
+      case TObjectDecl(_): true;
+      default: false;
+    };
+    return TsBoundaryPlanBuilder.matchesSameShape(expected, source.t,
+      allowOmittedOptional, 0);
+  }
+
+  /**
    * Whether one exact typed node carries the complete enum-payload proof.
    *
    * Compiler-owned macro fixtures use this to exercise the production
@@ -1384,20 +1407,36 @@ private class TsBoundaryPlanBuilder {
       return;
 
     final bridges = new Array<TsCallArgumentBridge>();
-    final count = arguments.length < formal.length ? arguments.length : formal.length;
+    final resolvedArguments = [for (argument in formal) argument.t];
+    if (TypeUtil.isJsPromiseResolveCallee(callee)
+      && arguments.length == 1
+      && formal.length >= 1
+      && !TypeUtil.isNullConstant(arguments[0])) {
+      final promiseValueType = TypeUtil.jsPromiseValueType(call.t);
+      final sourceType = erasedCastSource(arguments[0]).t;
+      if (promiseValueType != null
+        && !NullishContract.forType(promiseValueType).haxeAllowsNull
+        && !NullishContract.forType(sourceType).haxeAllowsNull
+        && !TypeUtil.isJsPromiseThenableType(formal[0].t)
+        && NullishContract.stripHaxeNull(formal[0].t) != formal[0].t) {
+        resolvedArguments[0] = promiseValueType;
+      }
+    }
+    final count = arguments.length < resolvedArguments.length ? arguments.length : resolvedArguments.length;
     for (index in 0...count) {
       final source = erasedCastSource(arguments[index]);
-      if (compareBoundaryTypes(formal[index].t, source.t) == NullabilityOnly
-        && !isTypeScriptAcceptedTopLevelWidening(formal[index].t, source.t)
+      final target = resolvedArguments[index];
+      if (compareBoundaryTypes(target, source.t) == NullabilityOnly
+        && !isTypeScriptAcceptedTopLevelWidening(target, source.t)
         && !isKnownNonNull(arguments[index])) {
-        bridges.push(new TsCallArgumentBridge(index, source, formal[index].t));
+        bridges.push(new TsCallArgumentBridge(index, source, target));
       }
     }
     if (bridges.length == 0)
       return;
 
-    final decision = new TsCallDecision(call, callee,
-      [for (argument in formal) argument.t], bridges);
+    final decision = new TsCallDecision(call, callee, resolvedArguments,
+      bridges);
     calls.set(callee, decision);
     callDecisions.push(decision);
   }
@@ -1714,14 +1753,40 @@ private class TsBoundaryPlanBuilder {
     if (expectedNullish.preservesUndefined && !actualNullish.haxeAllowsNull)
       return true;
 
+    final expectedPromiseValue = TypeUtil.jsPromiseValueType(expected);
+    final actualPromiseValue = TypeUtil.jsPromiseValueType(actual);
+    if (expectedPromiseValue != null
+      && actualPromiseValue != null
+      && isTypeScriptAcceptedTopLevelWidening(expectedPromiseValue,
+        actualPromiseValue))
+      return true;
+
     // Preserve a named record before `resolve` follows its anonymous body.
     // The boundary comparator can prove the same typedef and parameters;
     // it deliberately cannot prove arbitrary anonymous structure equality.
-    final expectedShell = resolveBoundaryShell(expected);
-    final expectedShellInner = expectedShell == null ? null : nullableInner(expectedShell);
-    if (expectedShellInner != null
-      && compareBoundaryTypes(expectedShellInner, actual) == Identical)
-      return true;
+    var expectedShell = resolveBoundaryShell(expected);
+    var actualShell = resolveBoundaryShell(actual);
+    if (expectedShell != null && actualShell != null) {
+      var expectedShellHadNull = false;
+      while (expectedShell != null) {
+        final nextExpected = nullableInner(expectedShell);
+        if (nextExpected == null)
+          break;
+        expectedShellHadNull = true;
+        expectedShell = resolveBoundaryShell(nextExpected);
+      }
+      if (expectedShellHadNull && expectedShell != null) {
+        while (actualShell != null) {
+          final nextActual = nullableInner(actualShell);
+          if (nextActual == null)
+            break;
+          actualShell = resolveBoundaryShell(nextActual);
+        }
+        if (actualShell != null
+          && compareBoundaryTypes(expectedShell, actualShell) == Identical)
+          return true;
+      }
+    }
 
     var expectedInner = resolve(expected);
     var actualInner = resolve(actual);
@@ -1742,6 +1807,136 @@ private class TsBoundaryPlanBuilder {
     }
     return expectedHadNull
       && compareBoundaryTypes(expectedInner, actualInner) == Identical;
+  }
+
+  /**
+   * Fail-closed structural equality for non-null `Promise.resolve` value
+   * arguments (including inline anonymous records, typedef aliases, and object
+   * literals with omitted `@:optional` fields).
+   */
+  public static function matchesSameShape(expected: Type, actual: Type,
+      allowOmittedOptional: Bool, depth: Int): Bool {
+    if (depth > MAX_TYPE_DEPTH)
+      return false;
+    if (compareBoundaryTypes(expected, actual) == Identical)
+      return true;
+
+    final expectedResolved = resolve(expected);
+    final actualResolved = resolve(actual);
+    if (expectedResolved == null || actualResolved == null)
+      return false;
+
+    final expectedNull = nullableInner(expectedResolved);
+    final actualNull = nullableInner(actualResolved);
+    if (expectedNull != null || actualNull != null) {
+      if (expectedNull == null || actualNull == null)
+        return false;
+      return matchesSameShape(expectedNull, actualNull, false, depth + 1);
+    }
+
+    return switch [expectedResolved, actualResolved] {
+      case [TAnonymous(expectedRef), TAnonymous(actualRef)]:
+        final expectedAnon = expectedRef.get();
+        final actualAnon = actualRef.get();
+        if (!isStructuralAnonymous(expectedAnon.status)
+          || !isStructuralAnonymous(actualAnon.status))
+          return false;
+        final actualByName = new Map<String, ClassField>();
+        for (field in actualAnon.fields)
+          actualByName.set(field.name, field);
+        var matchedActual = 0;
+        for (expectedField in expectedAnon.fields) {
+          final actualField = actualByName.get(expectedField.name);
+          final expectedOptional = expectedField.meta.has(':optional');
+          if (actualField == null) {
+            if (!allowOmittedOptional || !expectedOptional)
+              return false;
+            continue;
+          }
+          matchedActual++;
+          final actualOptional = actualField.meta.has(':optional');
+          if (!allowOmittedOptional && expectedOptional != actualOptional)
+            return false;
+          if (!matchesSameShape(expectedField.type, actualField.type, false,
+            depth + 1)) {
+            if (allowOmittedOptional && expectedOptional) {
+              final expectedFieldShell = resolveBoundaryShell(expectedField.type);
+              final expectedFieldInner = expectedFieldShell == null ? null : nullableInner(expectedFieldShell);
+              if (expectedFieldInner == null
+                || !matchesSameShape(expectedFieldInner, actualField.type,
+                  false, depth + 1))
+                return false;
+            } else {
+              return false;
+            }
+          }
+        }
+        matchedActual == actualAnon.fields.length;
+      case [TInst(expectedRef,
+        expectedParameters), TInst(actualRef, actualParameters)]
+        if (sameClassIdentity(expectedRef, actualRef)
+          && expectedParameters.length == actualParameters.length):
+        var allMatch = true;
+        for (index in 0...expectedParameters.length)
+          if (!matchesSameShape(expectedParameters[index],
+            actualParameters[index], false, depth + 1)) {
+            allMatch = false;
+            break;
+          }
+        allMatch;
+      case [TEnum(expectedRef,
+        expectedParameters), TEnum(actualRef, actualParameters)]
+        if (sameBaseIdentity(expectedRef.get(), actualRef.get())
+          && expectedParameters.length == actualParameters.length):
+        var allMatch = true;
+        for (index in 0...expectedParameters.length)
+          if (!matchesSameShape(expectedParameters[index],
+            actualParameters[index], false, depth + 1)) {
+            allMatch = false;
+            break;
+          }
+        allMatch;
+      case [
+        TAbstract(expectedRef, expectedParameters),
+        TAbstract(actualRef, actualParameters)
+      ]
+        if (sameBaseIdentity(expectedRef.get(), actualRef.get())
+          && expectedParameters.length == actualParameters.length):
+        var allMatch = true;
+        for (index in 0...expectedParameters.length)
+          if (!matchesSameShape(expectedParameters[index],
+            actualParameters[index], false, depth + 1)) {
+            allMatch = false;
+            break;
+          }
+        allMatch;
+      case [TFun(expectedArgs, expectedRet), TFun(actualArgs, actualRet)]
+        if (expectedArgs.length == actualArgs.length):
+        var allMatch = matchesSameShape(expectedRet, actualRet, false,
+          depth + 1);
+        if (allMatch) {
+          for (index in 0...expectedArgs.length) {
+            if (expectedArgs[index].opt != actualArgs[index].opt
+              || !matchesSameShape(expectedArgs[index].t, actualArgs[index].t,
+                false, depth + 1)) {
+              allMatch = false;
+              break;
+            }
+          }
+        }
+        allMatch;
+      default:
+        false;
+    };
+  }
+
+  static function isStructuralAnonymous(status: AnonStatus): Bool {
+    return switch status {
+      case AClosed | AConst | AExtend(_):
+        true;
+      default:
+        false;
+    };
   }
 
   static function supportsPlannedArgumentEmission(callee: TypedExpr): Bool {
