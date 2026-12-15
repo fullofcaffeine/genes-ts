@@ -389,8 +389,31 @@ class ExprEmitter extends Emitter {
    * `TypeUtil` fact wraps non-identity templates as one semantic value while
    * retaining the classic emitter's existing object-literal protection.
    */
+  /**
+   * Whether an unchecked cast (`TCast(inner, null)`) owns a planned target
+   * projection and must not be stripped by classic access-receiver helpers.
+   */
+  function shouldPreserveImplicitCast(e: TypedExpr): Bool {
+    return false;
+  }
+
+  function wrapAccessReceiverObjectDecl(e: TypedExpr): TypedExpr {
+    function loop(cur: TypedExpr): TypedExpr
+      return switch cur.expr {
+        case TCast(e1, null) if (!shouldPreserveImplicitCast(cur)):
+          loop(e1);
+        case TMeta(_, e1):
+          loop(e1);
+        case TObjectDecl(_):
+          with(cur, TParenthesis(cur));
+        case _:
+          cur;
+      }
+    return loop(e);
+  }
+
   function emitAccessReceiver(receiver: TypedExpr): Void {
-    emitPostfixOperand(addObjectdeclParens(receiver));
+    emitPostfixOperand(wrapAccessReceiverObjectDecl(receiver));
   }
 
   /**
@@ -1061,7 +1084,8 @@ class ExprEmitter extends Emitter {
       case TField(x, f):
         function skip(e: TypedExpr): TypedExpr
           return switch e.expr {
-            case TCast(e1, null) | TMeta(_, e1): skip(e1);
+            case TCast(e1, null) if (!shouldPreserveImplicitCast(e)): skip(e1);
+            case TMeta(_, e1): skip(e1);
             case TConst(TInt(_) | TFloat(_)) | TObjectDecl(_): with(e,
                 TParenthesis(e));
             case _: e;
@@ -2330,7 +2354,9 @@ class ExprEmitter extends Emitter {
 
   function simpleBindReceiver(e: TypedExpr): TypedExpr {
     return switch e.expr {
-      case TMeta(_, e1) | TParenthesis(e1) | TCast(e1, null):
+      case TCast(e1, null) if (!shouldPreserveImplicitCast(e)):
+        simpleBindReceiver(e1);
+      case TMeta(_, e1) | TParenthesis(e1):
         simpleBindReceiver(e1);
       case _:
         e;

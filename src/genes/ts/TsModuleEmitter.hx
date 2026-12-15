@@ -3295,10 +3295,25 @@ class TsModuleEmitter extends JsModuleEmitter {
     return buf.toString();
   }
 
-  static function addChainedAccessReceiverParens(e: TypedExpr): TypedExpr {
+  override function shouldPreserveImplicitCast(e: TypedExpr): Bool {
+    return boundaryPlan != null && boundaryPlan.uncheckedCastBridge(e) != null;
+  }
+
+  function emitUncheckedCastBridge(bridge: TsBoundaryPlan.TsValueBridge): Void {
+    write(runtimeTypeAccessor(TypeUtil.registerType));
+    write('.unsafeCast<');
+    TypeEmitter.emitType(this, bridge.target);
+    write('>(');
+    emitValueWithExpectedType(null, bridge.source);
+    write(')');
+  }
+
+  function addChainedAccessReceiverParens(e: TypedExpr): TypedExpr {
     function loop(e: TypedExpr): TypedExpr
       return switch e.expr {
-        case TCast(e1, null) | TMeta(_, e1):
+        case TCast(e1, null) if (!shouldPreserveImplicitCast(e)):
+          loop(e1);
+        case TMeta(_, e1):
           loop(e1);
         case TConst(TInt(_) | TFloat(_)) | TObjectDecl(_):
           TypeUtil.with(e, TParenthesis(e));
@@ -3465,7 +3480,9 @@ class TsModuleEmitter extends JsModuleEmitter {
       switch value.expr {
         case TBlock([]):
           write('return null');
-        case TBlock([single]) | TParenthesis(single) | TCast(single, null):
+        case TBlock([single]) | TParenthesis(single):
+          emitReturnLeaf(single);
+        case TCast(single, null) if (!shouldPreserveImplicitCast(value)):
           emitReturnLeaf(single);
         case TBlock(el):
           for (element in el.slice(0, el.length - 1))
@@ -3654,6 +3671,12 @@ class TsModuleEmitter extends JsModuleEmitter {
           && !suppressOptionalFieldNullNormalization
           && shouldNormalizeOptionalFieldRead(e)):
         emitOptionalFieldAsNull(e);
+      case TCast(_, null) if (shouldPreserveImplicitCast(e)):
+        final bridge = boundaryPlan == null ? null : boundaryPlan.uncheckedCastBridge(e);
+        if (bridge != null)
+          emitUncheckedCastBridge(bridge);
+        else
+          super.emitValue(e);
       case TBlock(_):
         super.emitValue(e);
       default:
@@ -3780,30 +3803,11 @@ class TsModuleEmitter extends JsModuleEmitter {
           write('>(null)');
         }
       case TCast(e1, null):
-        // Haxe inserts implicit casts in a few places where its non-null-safe
-        // type system differs from TS strict null checks. Preserve those casts
-        // as TS-only assertions (no runtime effect).
-        // If the cast target is `any`, emitting `unsafeCast<any>(...)` would
-        // leak `any` into user modules. For `any`, the cast is a no-op in TS
-        // anyway, so omit it.
-        final nullThenableCast = suppressPromiseResolveNullThenableCast
-          && isNullConst(unwrapExpr(e1)) && isPromiseThenableType(e.t);
-        // In the scoped `Promise.resolve(null)` path, TypeScript can choose its
-        // value overload naturally, so Haxe's internal thenable-overload cast
-        // would only make the generated code noisier and harder to import.
-        if (typeEmitsAny(e.t)
-          || nullThenableCast
-          || TsBoundaryPlan.acceptsTopLevelWidening(e.t, e1.t)
-          || (!typeAllowsNull(e.t) && typeAllowsNull(e1.t)
-            && isNarrowedNonNull(e1))) {
-          emitValue(e1);
+        final bridge = boundaryPlan == null ? null : boundaryPlan.uncheckedCastBridge(e);
+        if (bridge != null) {
+          emitUncheckedCastBridge(bridge);
         } else {
-          write(runtimeTypeAccessor(TypeUtil.registerType));
-          write('.unsafeCast<');
-          TypeEmitter.emitType(this, e.t);
-          write('>(');
           emitValue(e1);
-          write(')');
         }
       case TBinop(op = OpAssign, lhs, rhs)
         if (boundaryPlan != null && boundaryPlan.hostCallbackBridge(e) != null):
@@ -3900,7 +3904,8 @@ class TsModuleEmitter extends JsModuleEmitter {
           && optionalFieldNeedsNullNormalization(f);
         function skip(e: TypedExpr): TypedExpr
           return switch e.expr {
-            case TCast(e1, null) | TMeta(_, e1): skip(e1);
+            case TCast(e1, null) if (!shouldPreserveImplicitCast(e)): skip(e1);
+            case TMeta(_, e1): skip(e1);
             case TConst(TInt(_) | TFloat(_)) | TObjectDecl(_): TypeUtil.with(e,
                 TParenthesis(e));
             case _: e;
