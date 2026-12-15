@@ -93,8 +93,10 @@ class PromiseResolveProbe {
   }
 
   public static function completedTsOptLiteralNullable(maybeNote: Null<String>): Promise<PromiseResolveCrossModule.TsOptReply> {
-    return Promise.resolve(({status: 204,
-      note: maybeNote} : PromiseResolveCrossModule.TsOptReply));
+    return Promise.resolve(({
+      status: 204,
+      note: maybeNote
+    } : PromiseResolveCrossModule.TsOptReply));
   }
 
   public static function completedNativeRenamedLiteral(): Promise<PromiseResolveCrossModule.NativeRenamedReply> {
@@ -110,6 +112,22 @@ class PromiseResolveProbe {
   public static function completedChainedDirectMode(): Promise<PromiseResolveCrossModule.Mode> {
     return Promise.resolve((Fast : PromiseResolveCrossModule.Mode))
       .then(mode -> mode);
+  }
+
+  public static function completedModeArray(items: Array<String>): Promise<Array<PromiseResolveCrossModule.Mode>> {
+    return Promise.resolve(cast items);
+  }
+
+  public static function completedHostShellAlias(raw: {final status: String;}): Promise<PromiseResolveCrossModule.HostShellReplyAlias> {
+    return Promise.resolve(raw);
+  }
+
+  public static function completedHostShellIdentity(value: PromiseResolveCrossModule.HostShellReply): Promise<PromiseResolveCrossModule.HostShellReplyAlias> {
+    return Promise.resolve(value);
+  }
+
+  public static function completedModeSlotFromStringSlot(raw: PromiseResolveCrossModule.StringSlot): Promise<PromiseResolveCrossModule.ModeSlot> {
+    return Promise.resolve(cast raw);
   }
 
   static function main() {

@@ -1529,18 +1529,25 @@ private class TsBoundaryPlanBuilder {
 
     final literalWideningRisk = isLiteralBearingSource(inner)
       && containsLiteralSensitiveTarget(strippedTarget, 0);
+    final innerNullish = NullishContract.forType(inner.t);
+    final strippedNullish = NullishContract.forType(strippedTarget);
+    final matchesUndefinableWidening = strippedNullish.explicitUndefined
+      && !innerNullish.haxeAllowsNull
+      && !innerNullish.explicitUndefined
+      && switch resolveProjectionShell(strippedTarget) {
+        case TAbstract(_, [expectedValue]):
+          matchesSameShape(expectedValue, inner.t, false, 0);
+        default:
+          false;
+      };
     final skipCast = isAnyTarget(strippedTarget)
       || (!literalWideningRisk
-        && !hasDistinctTypeProjection(strippedTarget, inner.t)
-        && (compareBoundaryTypes(strippedTarget, inner.t) == Identical
-          || isTypeScriptAcceptedTopLevelWidening(strippedTarget, inner.t)
-          || TsBoundaryPlan.matchesNonNullPromiseValue(strippedTarget, inner)
-          || (isKnownNonNull(arguments[0])
-            && (compareBoundaryTypes(strippedTarget, inner.t) == NullabilityOnly
-              || (!hasDistinctTypeProjection(strippedTarget,
-                NullishContract.stripHaxeNull(inner.t))
-                && matchesSameShape(strippedTarget,
-                  NullishContract.stripHaxeNull(inner.t), false, 0))))));
+        && (TsBoundaryPlan.matchesNonNullPromiseValue(strippedTarget, inner)
+          || matchesUndefinableWidening
+          || (innerNullish.haxeAllowsNull
+            && isKnownNonNull(arguments[0])
+            && matchesSameShape(strippedTarget,
+              NullishContract.stripHaxeNull(inner.t), false, 0))));
 
     if (skipCast) {
       elidedPromiseResolves.set(callee, {
@@ -1948,21 +1955,58 @@ private class TsBoundaryPlanBuilder {
   }
 
   /**
-   * Fail-closed structural equality for non-null `Promise.resolve` value
-   * arguments (including inline anonymous records, typedef aliases, and object
-   * literals with omitted `@:optional` fields).
+   * Fail-closed non-erasing structural and nominal equality for non-null
+   * `Promise.resolve` value arguments (including inline anonymous records,
+   * typedef aliases, extended typedefs, and object literals with omitted
+   * `@:optional` fields).
+   *
+   * Unlike `compareBoundaryTypes`, this relation never projects closed
+   * `@:enum abstract` literal unions or `@:ts.type` / `@:genes.type` types to
+   * their underlying Haxe representation, including inside generic parameters
+   * and transparent typedef alias chains.
    */
   public static function matchesSameShape(expected: Type, actual: Type,
       allowOmittedOptional: Bool, depth: Int): Bool {
     if (depth > MAX_TYPE_DEPTH)
       return false;
-    if (hasDistinctTypeProjection(expected, actual))
-      return false;
-    if (compareBoundaryTypes(expected, actual) == Identical)
-      return true;
 
-    final expectedResolved = resolve(expected);
-    final actualResolved = resolve(actual);
+    final expectedShell = resolveProjectionShell(expected);
+    final actualShell = resolveProjectionShell(actual);
+    if (expectedShell == null || actualShell == null)
+      return false;
+
+    final expectedShellNull = nullableInner(expectedShell);
+    final actualShellNull = nullableInner(actualShell);
+    if (expectedShellNull != null || actualShellNull != null) {
+      if (expectedShellNull == null || actualShellNull == null)
+        return false;
+      return matchesSameShape(expectedShellNull, actualShellNull, false,
+        depth + 1);
+    }
+
+    switch [expectedShell, actualShell] {
+      case [TType(expectedRef,
+        expectedParameters), TType(actualRef, actualParameters)]
+        if (sameBaseIdentity(expectedRef.get(), actualRef.get())):
+        return matchesSameShapeParameters(expectedParameters,
+          actualParameters, depth + 1);
+      case [
+        TAbstract(expectedRef, expectedParameters),
+        TAbstract(actualRef, actualParameters)
+      ] if (sameBaseIdentity(expectedRef.get(), actualRef.get())):
+        return matchesSameShapeParameters(expectedParameters,
+          actualParameters, depth + 1);
+      default:
+    }
+
+    if (hasSpecialShellProjection(expectedShell)
+      || hasSpecialShellProjection(actualShell))
+      return false;
+
+    final expectedOwner = extractTypedefOwner(expected);
+    final actualOwner = extractTypedefOwner(actual);
+    final expectedResolved = resolve(expectedShell);
+    final actualResolved = resolve(actualShell);
     if (expectedResolved == null || actualResolved == null)
       return false;
 
@@ -2019,20 +2063,36 @@ private class TsBoundaryPlanBuilder {
             if (expectedContract.explicitUndefined != actualContract.explicitUndefined)
               return false;
           }
+          var expectedFieldType = expectedContract.emittedType;
+          var actualFieldType = actualContract.emittedType;
           if (Context.defined('genes.ts')) {
-            final expectedCachedTs = SignatureCache.getAnonFieldTsType(expectedField.pos);
-            final actualCachedTs = SignatureCache.getAnonFieldTsType(actualField.pos);
+            final expectedCachedTs = SignatureCache.getAnonFieldTsType(expectedField.pos,
+              expectedOwner);
+            final actualCachedTs = SignatureCache.getAnonFieldTsType(actualField.pos,
+              actualOwner);
             if (expectedCachedTs != actualCachedTs)
               return false;
+            final expectedCachedSource = SignatureCache.getAnonFieldSourceType(expectedField.pos,
+              expectedOwner);
+            if (expectedCachedSource != null) {
+              expectedFieldType = (expectedContract.normalizeNullWriteToUndefined
+                || expectedContract.explicitUndefined) ? NullishContract.stripHaxeNull(expectedCachedSource) : expectedCachedSource;
+            }
+            final actualCachedSource = SignatureCache.getAnonFieldSourceType(actualField.pos,
+              actualOwner);
+            if (actualCachedSource != null) {
+              actualFieldType = (actualContract.normalizeNullWriteToUndefined
+                || actualContract.explicitUndefined) ? NullishContract.stripHaxeNull(actualCachedSource) : actualCachedSource;
+            }
           }
-          if (!matchesSameShape(expectedContract.emittedType,
-            actualContract.emittedType, false, depth + 1)) {
+          if (!matchesSameShape(expectedFieldType, actualFieldType, false,
+            depth + 1)) {
             if (allowOmittedOptional && expectedContract.mayBeOmitted) {
-              final expectedFieldShell = resolveBoundaryShell(expectedContract.emittedType);
+              final expectedFieldShell = resolveBoundaryShell(expectedFieldType);
               final expectedFieldInner = expectedFieldShell == null ? null : nullableInner(expectedFieldShell);
               if (expectedFieldInner == null
-                || !matchesSameShape(expectedFieldInner,
-                  actualContract.emittedType, false, depth + 1))
+                || !matchesSameShape(expectedFieldInner, actualFieldType,
+                  false, depth + 1))
                 return false;
             } else {
               return false;
@@ -2041,43 +2101,39 @@ private class TsBoundaryPlanBuilder {
         }
         matchedActual == actualAnon.fields.length;
       case [TInst(expectedRef,
-        expectedParameters), TInst(actualRef, actualParameters)]
-        if (sameClassIdentity(expectedRef, actualRef)
-          && expectedParameters.length == actualParameters.length):
-        var allMatch = true;
-        for (index in 0...expectedParameters.length)
-          if (!matchesSameShape(expectedParameters[index],
-            actualParameters[index], false, depth + 1)) {
-            allMatch = false;
-            break;
-          }
-        allMatch;
+        expectedParameters), TInst(actualRef, actualParameters)]:
+        if (sameClassIdentity(expectedRef,
+          actualRef)) matchesSameShapeParameters(expectedParameters,
+            actualParameters, depth + 1) else {
+          final projected = projectClassParameters(actualRef,
+            actualParameters, expectedRef, new ObjectMap(), depth + 1);
+          projected != null && matchesSameShapeParameters(expectedParameters,
+            projected, depth + 1)
+          ;
+        }
       case [TEnum(expectedRef,
         expectedParameters), TEnum(actualRef, actualParameters)]
-        if (sameBaseIdentity(expectedRef.get(), actualRef.get())
-          && expectedParameters.length == actualParameters.length):
-        var allMatch = true;
-        for (index in 0...expectedParameters.length)
-          if (!matchesSameShape(expectedParameters[index],
-            actualParameters[index], false, depth + 1)) {
-            allMatch = false;
-            break;
-          }
-        allMatch;
+        if (sameBaseIdentity(expectedRef.get(), actualRef.get())):
+        matchesSameShapeParameters(expectedParameters, actualParameters,
+          depth + 1);
       case [
         TAbstract(expectedRef, expectedParameters),
         TAbstract(actualRef, actualParameters)
-      ]
-        if (sameBaseIdentity(expectedRef.get(), actualRef.get())
-          && expectedParameters.length == actualParameters.length):
-        var allMatch = true;
-        for (index in 0...expectedParameters.length)
-          if (!matchesSameShape(expectedParameters[index],
-            actualParameters[index], false, depth + 1)) {
-            allMatch = false;
-            break;
-          }
-        allMatch;
+      ] if (sameBaseIdentity(expectedRef.get(), actualRef.get())):
+        matchesSameShapeParameters(expectedParameters, actualParameters,
+          depth + 1);
+      case [TAbstract(expectedRef, expectedParameters), _]
+        if (isTransparentPlainAbstract(expectedRef.get())):
+        matchesSameShape(TypeTools.applyTypeParameters(expectedRef.get().type,
+          expectedRef.get().params, expectedParameters),
+          actualResolved, false, depth
+          + 1);
+      case [_, TAbstract(actualRef, actualParameters)]
+        if (isTransparentPlainAbstract(actualRef.get())):
+        matchesSameShape(expectedResolved,
+          TypeTools.applyTypeParameters(actualRef.get().type,
+            actualRef.get().params, actualParameters),
+          false, depth + 1);
       case [TFun(expectedArgs, expectedRet), TFun(actualArgs, actualRet)]
         if (expectedArgs.length == actualArgs.length):
         var allMatch = matchesSameShape(expectedRet, actualRet, false,
@@ -2096,6 +2152,24 @@ private class TsBoundaryPlanBuilder {
       default:
         false;
     };
+  }
+
+  static function matchesSameShapeParameters(expected: Array<Type>,
+      actual: Array<Type>, depth: Int): Bool {
+    if (expected.length != actual.length)
+      return false;
+    for (index in 0...expected.length)
+      if (!matchesSameShape(expected[index], actual[index], false, depth + 1))
+        return false;
+    return true;
+  }
+
+  static function isTransparentPlainAbstract(ab: AbstractType): Bool {
+    return !ab.meta.has(":coreType")
+      && !hasBaseTypeOverride(ab)
+      && !isClosedEnumAbstract(ab)
+      && !(ab.module == "genes.ts.Undefinable" && ab.name == "Undefinable")
+      && !(ab.module == "genes.ts.Unknown" && ab.name == "Unknown");
   }
 
   public static function isLiteralBearingSource(expression: TypedExpr): Bool {
@@ -2203,30 +2277,78 @@ private class TsBoundaryPlanBuilder {
     };
   }
 
-  static function hasDistinctTypeProjection(expected: Type,
-      actual: Type): Bool {
-    final expectedShell = resolveBoundaryShell(expected);
-    final actualShell = resolveBoundaryShell(actual);
-    if (expectedShell == null || actualShell == null)
-      return false;
-    switch [expectedShell, actualShell] {
-      case [TType(expectedRef, _), TType(actualRef, _)]
-        if (sameBaseIdentity(expectedRef.get(), actualRef.get())):
-        return false;
-      case [TAbstract(expectedRef, _), TAbstract(actualRef, _)]
-        if (sameBaseIdentity(expectedRef.get(), actualRef.get())):
-        return false;
+  /**
+   * Unwraps transparent non-overridden `TType` alias chains while preserving
+   * `@:ts.type` / `@:genes.type` typedefs, `TAbstract` shells, and the
+   * innermost `TType` wrapping an anonymous structure.
+   */
+  static function resolveProjectionShell(type: Type, depth = 0): Null<Type> {
+    if (depth > MAX_TYPE_DEPTH)
+      return null;
+    final shell = resolveBoundaryShell(type);
+    if (shell == null)
+      return null;
+    return switch shell {
+      case TType(defRef, params):
+        final def = defRef.get();
+        if (hasBaseTypeOverride(def)) shell else {
+          final body = resolveBoundaryShell(TypeTools.applyTypeParameters(def.type,
+            def.params, params));
+          if (body == null)
+            null
+          else
+            switch body {
+              case TType(_, _) | TAbstract(_, _):
+                resolveProjectionShell(body, depth + 1);
+              default:
+                shell;
+            }
+        }
       default:
-    }
-    return hasSpecialShellProjection(expectedShell)
-      || hasSpecialShellProjection(actualShell);
+        shell;
+    };
+  }
+
+  /**
+   * Extracts the innermost `DefType` whose direct body is an anonymous
+   * structure so `SignatureCache.getAnonFieldTsType` and
+   * `getAnonFieldSourceType` look up extended-typedef specializations under
+   * the exact owner recorded in `onAfterTyping`.
+   */
+  static function extractTypedefOwner(type: Type, depth = 0): Null<DefType> {
+    if (depth > MAX_TYPE_DEPTH)
+      return null;
+    final shell = resolveBoundaryShell(type);
+    if (shell == null)
+      return null;
+    return switch shell {
+      case TType(defRef, params):
+        final def = defRef.get();
+        final body = resolveBoundaryShell(TypeTools.applyTypeParameters(def.type,
+          def.params, params));
+        if (body == null) null else switch body {
+          case TType(_, _):
+            extractTypedefOwner(body, depth + 1);
+          case TAnonymous(_):
+            def;
+          default:
+            null;
+        }
+      default:
+        null;
+    };
   }
 
   static function hasSpecialShellProjection(shell: Type): Bool {
     return switch shell {
       case TType(defRef, _):
         hasBaseTypeOverride(defRef.get());
-      case TAbstract(abRef, _): final ab = abRef.get(); hasBaseTypeOverride(ab) || isClosedEnumAbstract(ab);
+      case TAbstract(abRef, _):
+        final ab = abRef.get();
+        hasBaseTypeOverride(ab)
+        || isClosedEnumAbstract(ab)
+        || (ab.module == "genes.ts.Undefinable" && ab.name == "Undefinable")
+        || (ab.module == "genes.ts.Unknown" && ab.name == "Unknown");
       default:
         false;
     };

@@ -90,6 +90,43 @@ class PromiseResolveBoundaryProbe {
       Context.error("Constant closed @:enum abstract value must fail closed",
         Context.currentPos());
 
+    final modeArrayType = Context.typeof(macro(null : Array<PromiseResolveCrossModule.Mode>));
+    final stringArrayExpr = Context.typeExpr(macro(null : Array<String>));
+    if (TsBoundaryPlan.matchesNonNullPromiseValue(modeArrayType,
+      stringArrayExpr))
+      Context.error("Nested Array<Mode> vs Array<String> must fail closed",
+        Context.currentPos());
+
+    final hostShellAliasType = Context.typeof(macro(null : PromiseResolveCrossModule.HostShellReplyAlias));
+    if (TsBoundaryPlan.matchesNonNullPromiseValue(hostShellAliasType,
+      plainStatusExpr))
+      Context.error("Transparent typedef alias over @:ts.type typedef must fail closed",
+        Context.currentPos());
+
+    final hostShellExpr = Context.typeExpr(macro(null : PromiseResolveCrossModule.HostShellReply));
+    if (!TsBoundaryPlan.matchesNonNullPromiseValue(hostShellAliasType,
+      hostShellExpr))
+      Context.error("Alias targeting same @:ts.type typedef must match without cast",
+        Context.currentPos());
+
+    final modeAliasType = Context.typeof(macro(null : PromiseResolveCrossModule.ModeAlias));
+    final stringExpr = Context.typeExpr(macro(null : String));
+    if (TsBoundaryPlan.matchesNonNullPromiseValue(modeAliasType, stringExpr))
+      Context.error("Transparent typedef alias over closed @:enum abstract must fail closed",
+        Context.currentPos());
+
+    final modeLocalExpr = Context.typeExpr(macro(null : PromiseResolveCrossModule.Mode));
+    if (!TsBoundaryPlan.matchesNonNullPromiseValue(modeAliasType,
+      modeLocalExpr))
+      Context.error("Alias targeting same closed @:enum abstract must match without cast",
+        Context.currentPos());
+
+    final modeSlotType = Context.typeof(macro(null : PromiseResolveCrossModule.ModeSlot));
+    final stringSlotExpr = Context.typeExpr(macro(null : PromiseResolveCrossModule.StringSlot));
+    if (TsBoundaryPlan.matchesNonNullPromiseValue(modeSlotType, stringSlotExpr))
+      Context.error("Extended typedef ModeSlot vs StringSlot must fail closed",
+        Context.currentPos());
+
     // Keep local references used.
     if (inlineReply == null
       || wrongField == null
