@@ -1095,7 +1095,7 @@ class TsModuleEmitter extends JsModuleEmitter {
    */
   function emitCallCallee(callee: TypedExpr,
       arguments: Null<Array<ExplicitTypeArgument>>): Void {
-    emitPostfixOperand(callee);
+    emitAccessReceiver(callee);
     if (arguments != null) {
       write('<');
       for (index in 0...arguments.length) {
@@ -3624,15 +3624,15 @@ class TsModuleEmitter extends JsModuleEmitter {
         emitOperand(e2);
       case TIf(cond, thenExpr, elseExpr):
         final expected = currentExpectedValueType;
-        emitValue(cond);
+        emitRawSyntaxGroupedValue(cond);
         write(' ? ');
-        emitValueWithExpectedType(expected, thenExpr);
+        emitRawSyntaxGroupedValueWithExpectedType(expected, thenExpr);
         write(' : ');
         switch elseExpr {
           case null:
             write('null');
           case branch:
-            emitValueWithExpectedType(expected, branch);
+            emitRawSyntaxGroupedValueWithExpectedType(expected, branch);
         }
       case TField(_, field)
         if (StdlibTypeOverrides.needsArrayBufferAssertion(e.t, field)):
@@ -4236,13 +4236,8 @@ class TsModuleEmitter extends JsModuleEmitter {
     switch unwrapExpr(e).expr {
       case TField(receiver, f):
         write('(');
-        emitValue(receiver);
-        switch f {
-          case FStatic(_.get() => c, _):
-            emitStaticField(c, TypeUtil.fieldName(f));
-          case FEnum(_), FInstance(_), FAnon(_), FDynamic(_), FClosure(_):
-            emitField(TypeUtil.fieldName(f));
-        }
+        emitChainedAccessReceiver(receiver, false);
+        emitTsFieldAccess(f);
         write('!)');
       default:
         emitValue(e);

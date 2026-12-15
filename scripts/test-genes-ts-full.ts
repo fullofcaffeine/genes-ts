@@ -673,7 +673,14 @@ for (const expectedSnippet of [
   "(3 + 4) * 2",
   "-(3 + 4)",
   "('a' + 'b').length",
-  "(useFloor ? Math.floor : Math.abs)(-6)"
+  "(useFloor ? Math.floor : Math.abs)(-6)",
+  "(yes ? TestSyntax.nullablePickFirst : TestSyntax.nullablePickSecond)(null)",
+  '(yes ? false : true) ? "wrong" : "right"',
+  "(TestSyntax.precedenceStep(), 20)",
+  '(emptyRec || fallbackRec)["k"]',
+  'delete((emptyRec || delBox)["k"])',
+  'new (useFloor ? TestSyntaxBoxA : TestSyntaxBoxB)("ok")',
+  "((constructed) instanceof (nullCtor || TestSyntaxBoxB))"
 ]) {
   if (!syntaxOutput.includes(expectedSnippet)) {
     throw new Error(`TestSyntax.ts lost expected unmarked js.Syntax grouping: ${expectedSnippet}`);

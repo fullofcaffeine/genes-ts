@@ -1,5 +1,23 @@
 package syntaxcodeforms;
 
+@:keep
+private class BoxA {
+  public final tag: String;
+
+  public function new(tag: String) {
+    this.tag = tag;
+  }
+}
+
+@:keep
+private class BoxB {
+  public final tag: String;
+
+  public function new(tag: String) {
+    this.tag = tag;
+  }
+}
+
 /**
  * Precedence preservation for unmarked `js.Syntax` receivers and literal
  * operands in both Classic JS and strict TypeScript profiles.
@@ -12,6 +30,23 @@ package syntaxcodeforms;
  * `Array.isArray({0})`, `'four'`) must stay unwrapped.
  */
 class SyntaxPrecedence {
+  static var steps = 0;
+
+  static function step(): Int
+    return ++steps;
+
+  static function pickFirst(value: Null<Int>): Int
+    return value == null ? 1 : value;
+
+  static function pickSecond(value: Null<Int>): Int
+    return (value == null ? 0 : value) + 2;
+
+  static function nullableRecord(value: Null<{k: String}>): Null<{k: String}>
+    return value;
+
+  static function nullableBoxClass(value: Null<Class<BoxB>>): Null<Class<BoxB>>
+    return value;
+
   static function nonConstantString(value: String): String
     return value;
 
@@ -72,6 +107,42 @@ class SyntaxPrecedence {
     final typedCallee: Int = (js.Syntax.code("{0} ? Math.floor : Math.abs",
       no) : Int->Int)(-6);
     out.push(Std.string(typedCallee));
+    // TS-cast/bridged call path (`TsModuleEmitter.emitCallCallee`) passing `null`
+    // to a nullable parameter on a raw-syntax ternary callee.
+    final bridgedCallYes: Int = (js.Syntax.code("{0} ? {1} : {2}", yes,
+      pickFirst, pickSecond) : Null<Int>->Int)(null);
+    final bridgedCallNo: Int = (js.Syntax.code("{0} ? {1} : {2}", no,
+      pickFirst, pickSecond) : Null<Int>->Int)(null);
+    out.push(Std.string(bridgedCallYes));
+    out.push(Std.string(bridgedCallNo));
+
+    // Value-position `TIf` with non-atomic raw-syntax condition and branches.
+    final condResult: String = (js.Syntax.code("{0} ? false : true",
+      yes) : Bool) ? "wrong" : "right";
+    out.push(condResult);
+    steps = 0;
+    final branchResult: Int = yes ? (js.Syntax.code("{0}(), 20",
+      step) : Int) : (js.Syntax.code("{0}(), 40", step) : Int);
+    out.push(Std.string(branchResult) + ":" + Std.string(steps));
+
+    // `js.Syntax.field`, `js.Syntax.delete`, `js.Syntax.construct`, and
+    // `js.Syntax.instanceof` with non-atomic raw-syntax receivers/RHS operands.
+    final emptyRec = nullableRecord(null);
+    final fallbackRec: {k: String} = {k: "found"};
+    final rawFieldVal: String = js.Syntax.field(js.Syntax.code("{0} || {1}",
+      emptyRec, fallbackRec), "k");
+    out.push(rawFieldVal);
+    final delTarget: Dynamic = {k: 1};
+    final delRawOk: Bool = js.Syntax.delete(js.Syntax.code("{0} || {1}",
+      emptyRec, delTarget), "k");
+    out.push(Std.string(delRawOk && !Reflect.hasField(delTarget, "k")));
+    final built: {tag: String} = js.Syntax.construct(js.Syntax.code("{0} ? {1} : {2}",
+      no, BoxA, BoxB), "ok");
+    out.push(built.tag);
+    final nullCtor = nullableBoxClass(null);
+    final isBoxB: Bool = js.Syntax.instanceof(built,
+      js.Syntax.code("{0} || {1}", nullCtor, BoxB));
+    out.push(Std.string(isBoxB));
 
     // Null comparison, nullable relational comparison, and nested raw placeholders.
     final nonNullRaw: Bool = (js.Syntax.code("{0} || 'ok'",

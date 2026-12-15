@@ -854,6 +854,17 @@ class ExprEmitter extends Emitter {
       write(')');
   }
 
+  /** Emits a value with an expected destination type, grouping raw syntax operands. */
+  function emitRawSyntaxGroupedValueWithExpectedType(expected: Null<Type>,
+      value: TypedExpr): Void {
+    final wrap = rawSyntaxOperandNeedsParens(value);
+    if (wrap)
+      write('(');
+    emitValueWithExpectedType(expected, value);
+    if (wrap)
+      write(')');
+  }
+
   /**
    * Records the authored position that owns one emitted typed expression.
    *
@@ -1828,7 +1839,7 @@ class ExprEmitter extends Emitter {
         }
       case 'construct':
         write('new ');
-        emitValue(args[0]);
+        emitAccessReceiver(args[0]);
         write('(');
         for (arg in join(args.slice(1), write.bind(', ')))
           emitValue(arg);
@@ -1837,7 +1848,7 @@ class ExprEmitter extends Emitter {
         write('((');
         emitValue(args[0]);
         write(') instanceof ');
-        emitValue(args[1]);
+        emitRawSyntaxGroupedValue(args[1]);
         write(')');
       case 'typeof':
         write('typeof(');
@@ -1857,15 +1868,15 @@ class ExprEmitter extends Emitter {
         write('))');
       case 'delete':
         write('delete(');
-        emitValue(args[0]);
+        emitAccessReceiver(args[0]);
         write('[');
         emitValue(args[1]);
         write('])');
       case 'field':
-        emitValue(args[0]);
+        emitAccessReceiver(args[0]);
         write('[');
         emitValue(args[1]);
-        write('])');
+        write(']');
       default:
         throw 'Unknown js.Syntax method "$method"';
     }
@@ -2018,15 +2029,15 @@ class ExprEmitter extends Emitter {
         });
       case TIf(cond, e, eo):
         final expected = currentExpectedValueType;
-        emitValue(cond);
+        emitRawSyntaxGroupedValue(cond);
         write(' ? ');
-        emitValueWithExpectedType(expected, e);
+        emitRawSyntaxGroupedValueWithExpectedType(expected, e);
         write(' : ');
         switch eo {
           case null:
             write('null');
           case e:
-            emitValueWithExpectedType(expected, e);
+            emitRawSyntaxGroupedValueWithExpectedType(expected, e);
         }
       case TSwitch(cond, cases, def):
         asValue(e, assign -> {
