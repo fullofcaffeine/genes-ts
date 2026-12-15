@@ -434,7 +434,7 @@ class CleanRuleProbe {
       genes.Module.reachesAtRuntime('a.A', 'a.Missing', lookup));
     final initial: genes.incremental.GenerationCache.CachedInitialModule = {
       members: 'class a.A 0',
-      memberNames: ['A'],
+      memberKeys: ['class:a.A'],
       concreteChecks: ['a.Base=1'],
       hasNonType: true,
       emits: true,

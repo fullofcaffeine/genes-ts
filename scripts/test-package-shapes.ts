@@ -187,7 +187,7 @@ function assertDuplicateEmittedNamesFailClosed(): void {
       id: "abstract_and_class",
       module: "DuplicateEmittedNameMain",
       emitted: "Counter",
-      first: "class `",
+      first: "abstract `DuplicateEmittedNameMain.Counter`",
       second: "class `CounterAlias`"
     },
     {
@@ -251,33 +251,39 @@ function assertDuplicateEmittedNamesFailClosed(): void {
       );
     }
 
-    const allowedOut = path.join(
-      fixtureRoot,
-      `out/allowed-extern-twins-${profile}`,
-      profile === "ts" ? "index.ts" : "index.js"
-    );
-    const allowed = spawnSync(
-      "haxe",
-      [
-        "-lib", "genes-ts",
-        "-cp", "tests/genes-ts/package-shapes/invalid",
-        "-main", "DuplicateEmittedNameMain",
-        "-js", allowedOut,
-        ...(profile === "ts" ? ["-D", "genes.ts"] : ["-D", "dts"]),
-        "-D", "duplicate_case=extern_twins_allowed",
-        "-D", "no-deprecation-warnings",
-        "-D", "js-es=6",
-        "-dce", "full"
-      ],
-      { cwd: repoRoot, encoding: "utf8" }
-    );
-    if (allowed.error !== undefined) {
-      throw allowed.error;
+    for (const allowedCase of [
+      "extern_twins_allowed",
+      "abstract_then_impl_named_class_allowed",
+      "impl_named_class_then_abstract_allowed"
+    ] as const) {
+      const allowedOut = path.join(
+        fixtureRoot,
+        `out/allowed-${allowedCase}-${profile}`,
+        profile === "ts" ? "index.ts" : "index.js"
+      );
+      const allowed = spawnSync(
+        "haxe",
+        [
+          "-lib", "genes-ts",
+          "-cp", "tests/genes-ts/package-shapes/invalid",
+          "-main", "DuplicateEmittedNameMain",
+          "-js", allowedOut,
+          ...(profile === "ts" ? ["-D", "genes.ts"] : ["-D", "dts"]),
+          "-D", `duplicate_case=${allowedCase}`,
+          "-D", "no-deprecation-warnings",
+          "-D", "js-es=6",
+          "-dce", "full"
+        ],
+        { cwd: repoRoot, encoding: "utf8" }
+      );
+      if (allowed.error !== undefined) {
+        throw allowed.error;
+      }
+      ok(
+        allowed.status === 0,
+        `${profile}/${allowedCase} must succeed:\n${allowed.stdout}${allowed.stderr}`
+      );
     }
-    ok(
-      allowed.status === 0,
-      `${profile}/extern_twins_allowed must succeed:\n${allowed.stdout}${allowed.stderr}`
-    );
   }
 }
 

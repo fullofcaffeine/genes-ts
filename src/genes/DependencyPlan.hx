@@ -464,6 +464,43 @@ class DependencyPlan {
   }
 
   /**
+   * Returns `base`'s pre-`Filters.rename_types` `module.name` key by reading
+   * `:realPath` when Haxe renamed a `@:native` declaration before generation,
+   * and preserving a module's private/abstract-impl `_<Module>` subpackage
+   * segment so `abstract Counter`'s `Counter_Impl_` stays distinct from a
+   * top-level `class Counter_Impl_` in the same module.
+   */
+  public static function declaredFullName(base: BaseType): String {
+    final modDot = base.module.lastIndexOf('.');
+    final privateSeg = '_'
+      + (modDot >= 0 ? base.module.substr(modDot + 1) : base.module);
+    if (base.meta.has(':realPath')) {
+      for (entry in base.meta.extract(':realPath')) {
+        final params = entry.params;
+        if (params != null && params.length == 1) {
+          switch params[0].expr {
+            case EConst(CString(path, _)):
+              final lastDot = path.lastIndexOf('.');
+              if (lastDot < 0)
+                return base.module + '.' + path;
+              final declaredName = path.substr(lastDot + 1);
+              final prevDot = path.lastIndexOf('.', lastDot - 1);
+              final parentSeg = path.substr(prevDot + 1,
+                lastDot - (prevDot + 1));
+              if (parentSeg == privateSeg)
+                return base.module + '.' + privateSeg + '.' + declaredName;
+              return base.module + '.' + declaredName;
+            default:
+          }
+        }
+      }
+    }
+    if (base.pack.length > 0 && base.pack[base.pack.length - 1] == privateSeg)
+      return base.module + '.' + privateSeg + '.' + base.name;
+    return TypeUtil.baseTypeFullName(base);
+  }
+
+  /**
    * Returns the same key as `moduleTypeKey`, for a caller that already read
    * the declaration record. `base` must be the record of `type`.
    *
@@ -481,7 +518,7 @@ class DependencyPlan {
       case TTypeDecl(_): 'typedef';
       case TAbstract(_): 'abstract';
     }
-    return '$kind:' + TypeUtil.baseTypeFullName(base);
+    return kind + ':' + declaredFullName(base);
   }
 
   /** Converts a declaration ref back to the applied `Type` Module consumes. */
