@@ -18,8 +18,8 @@ const source = readFileSync(
   "utf8"
 );
 assert.ok(
-  !source.includes("unsafeCast"),
-  `Promise.resolve probe must not emit unsafeCast:\n${source}`
+  !/Promise\.resolve\([^)]*\|\s*null>\(/.test(source),
+  `Non-null Promise.resolve calls must not emit nullable unsafeCast:\n${source}`
 );
 assert.ok(
   source.includes("Promise.resolve(result)"),
@@ -32,6 +32,30 @@ assert.ok(
 assert.ok(
   !source.includes("unsafeCast<ThenableStruct"),
   `Expected Promise.resolve(null) to avoid leaking a ThenableStruct cast:\n${source}`
+);
+assert.ok(
+  source.includes("unsafeCast<CrossReply>(sub)"),
+  `Expected planned non-null cross-module assertion for structural subtype:\n${source}`
+);
+assert.ok(
+  source.includes("unsafeCast<CrossUnnarrowedReply>(raw)"),
+  `Expected planned non-null cross-module assertion for unnarrowed nullable:\n${source}`
+);
+assert.ok(
+  source.includes("unsafeCast<ModeReply>"),
+  `Expected planned non-null assertion for chained enum-abstract object literal:\n${source}`
+);
+assert.ok(
+  source.includes("unsafeCast<HostReply>(raw)"),
+  `Expected planned non-null assertion for @:ts.type override mismatch:\n${source}`
+);
+assert.ok(
+  source.includes("unsafeCast<TsOptReply>(plain)"),
+  `Expected planned non-null assertion for @:ts.optional mismatch:\n${source}`
+);
+assert.ok(
+  source.includes('Promise.resolve({"http_status": 205})'),
+  `Expected @:native field renaming on elided object literal:\n${source}`
 );
 
 runTypeScriptMatrix(["-p", `${relative}/tsconfig.json`]);

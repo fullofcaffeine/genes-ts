@@ -175,11 +175,14 @@ class TsCallArgumentBridge {
   public final index: Int;
   public final source: TypedExpr;
   public final target: Type;
+  public final preserveObjectExpectedType: Bool;
 
-  public function new(index: Int, source: TypedExpr, target: Type) {
+  public function new(index: Int, source: TypedExpr, target: Type,
+      preserveObjectExpectedType = false) {
     this.index = index;
     this.source = source;
     this.target = target;
+    this.preserveObjectExpectedType = preserveObjectExpectedType;
   }
 }
 
@@ -357,6 +360,16 @@ typedef TsBoundaryReference = {
 }
 
 /**
+ * One single-argument non-null `Promise.resolve(value)` call whose Haxe
+ * optional-argument `Null<T>` wrapper is elided directly to `inner` with
+ * contextual target type `expected`.
+ */
+typedef TsElidedPromiseResolve = {
+  final inner: TypedExpr;
+  final expected: Type;
+}
+
+/**
  * Immutable TypeScript-only decisions built from Haxe's checked program.
  *
  * Why: Haxe and strict TypeScript disagree at a small set of otherwise valid
@@ -393,6 +406,7 @@ class TsBoundaryPlan {
   final runtimeByteCacheReads: ObjectMap<TypedExpr, TsRuntimeByteCacheRead>;
   final runtimeByteCacheReadDecisions: Array<TsRuntimeByteCacheRead>;
   final retaggedLocalReads: ObjectMap<TypedExpr, Bool>;
+  final elidedPromiseResolves: ObjectMap<TypedExpr, TsElidedPromiseResolve>;
   final valueBridges: Array<TsValueBridge>;
 
   public static function build(module: Module): TsBoundaryPlan {
@@ -443,6 +457,9 @@ class TsBoundaryPlan {
    */
   public static function matchesNonNullPromiseValue(expected: Type,
       source: TypedExpr): Bool {
+    if (TsBoundaryPlanBuilder.isLiteralBearingSource(source)
+      && TsBoundaryPlanBuilder.containsLiteralSensitiveTarget(expected, 0))
+      return false;
     final allowOmittedOptional = switch source.expr {
       case TObjectDecl(_): true;
       default: false;
@@ -495,6 +512,7 @@ class TsBoundaryPlan {
       runtimeByteCacheReads: ObjectMap<TypedExpr, TsRuntimeByteCacheRead>,
       runtimeByteCacheReadDecisions: Array<TsRuntimeByteCacheRead>,
       retaggedLocalReads: ObjectMap<TypedExpr, Bool>,
+      elidedPromiseResolves: ObjectMap<TypedExpr, TsElidedPromiseResolve>,
       valueBridges: Array<TsValueBridge>) {
     this.enumCalls = enumCalls;
     this.enumDecisions = enumDecisions.copy();
@@ -515,6 +533,7 @@ class TsBoundaryPlan {
     this.runtimeByteCacheReads = runtimeByteCacheReads;
     this.runtimeByteCacheReadDecisions = runtimeByteCacheReadDecisions.copy();
     this.retaggedLocalReads = retaggedLocalReads;
+    this.elidedPromiseResolves = elidedPromiseResolves;
     this.valueBridges = valueBridges.copy();
   }
 
@@ -581,6 +600,15 @@ class TsBoundaryPlan {
    */
   public function localReadNeedsNonNullAssertion(expression: TypedExpr): Bool {
     return retaggedLocalReads.exists(expression);
+  }
+
+  /**
+   * Returns the planned elision for a single-argument non-null
+   * `Promise.resolve(value)` call whose Haxe optional-argument `Null<T>` cast
+   * is redundant in TypeScript.
+   */
+  public function elidedPromiseResolve(callee: TypedExpr): Null<TsElidedPromiseResolve> {
+    return elidedPromiseResolves.get(callee);
   }
 
   /** Every planned type reference, in deterministic source order. */
@@ -675,6 +703,8 @@ private class TsBoundaryPlanBuilder {
     TsRuntimeByteCacheRead>();
   final runtimeByteCacheReadDecisions = new Array<TsRuntimeByteCacheRead>();
   final retaggedLocalReads = new ObjectMap<TypedExpr, Bool>();
+  final elidedPromiseResolves = new ObjectMap<TypedExpr,
+    TsElidedPromiseResolve>();
   final prototypeBackedLocals = new Map<Int, Type>();
   // Haxe lowering can clone TVar wrapper objects. The compiler-assigned id is
   // the stable, function-local identity also used by Genes' name/flow plans.
@@ -736,7 +766,8 @@ private class TsBoundaryPlanBuilder {
       calls, callDecisions, constructors, constructorDecisions, returnBridges,
       initializerBridges, assignmentBridges, hostCallbackBridges,
       runtimeGuardBridges, runtimeGuardDecisions, runtimeByteCacheReads,
-      runtimeByteCacheReadDecisions, retaggedLocalReads, valueBridges);
+      runtimeByteCacheReadDecisions, retaggedLocalReads,
+      elidedPromiseResolves, valueBridges);
   }
 
   /**
@@ -794,7 +825,7 @@ private class TsBoundaryPlanBuilder {
       case TCall(callee, arguments):
         if (!planEnumCall(expression, callee, arguments, expected,
           sourceExpected))
-          planCall(expression, callee, arguments);
+          planCall(expression, callee, arguments, expected);
         visit(callee, null, currentReturn, sourceReturn);
         final formal = callableArguments(callee.t);
         for (index in 0...arguments.length)
@@ -1399,29 +1430,19 @@ private class TsBoundaryPlanBuilder {
    * as `js.Syntax.code(...)` with an ordinary TypeScript function call.
    */
   function planCall(call: TypedExpr, callee: TypedExpr,
-      arguments: Array<TypedExpr>): Void {
+      arguments: Array<TypedExpr>, expected: Null<Type>): Void {
     if (!supportsPlannedArgumentEmission(callee))
       return;
     final formal = callableArguments(callee.t);
     if (formal == null)
       return;
 
+    if (planNonNullPromiseResolveCall(call, callee, arguments, formal,
+      expected))
+      return;
+
     final bridges = new Array<TsCallArgumentBridge>();
     final resolvedArguments = [for (argument in formal) argument.t];
-    if (TypeUtil.isJsPromiseResolveCallee(callee)
-      && arguments.length == 1
-      && formal.length >= 1
-      && !TypeUtil.isNullConstant(arguments[0])) {
-      final promiseValueType = TypeUtil.jsPromiseValueType(call.t);
-      final sourceType = erasedCastSource(arguments[0]).t;
-      if (promiseValueType != null
-        && !NullishContract.forType(promiseValueType).haxeAllowsNull
-        && !NullishContract.forType(sourceType).haxeAllowsNull
-        && !TypeUtil.isJsPromiseThenableType(formal[0].t)
-        && NullishContract.stripHaxeNull(formal[0].t) != formal[0].t) {
-        resolvedArguments[0] = promiseValueType;
-      }
-    }
     final count = arguments.length < resolvedArguments.length ? arguments.length : resolvedArguments.length;
     for (index in 0...count) {
       final source = erasedCastSource(arguments[index]);
@@ -1439,6 +1460,111 @@ private class TsBoundaryPlanBuilder {
       bridges);
     calls.set(callee, decision);
     callDecisions.push(decision);
+  }
+
+  /**
+   * Plans a single-argument non-null `Promise.resolve(value)` call.
+   *
+   * Why: Haxe's `Promise.resolve(?value: T): Promise<T>` marks `value` optional,
+   * so Haxe wraps non-null values in an erased `TCast` to `Null<T>` (or unifies
+   * against `Null<T>`). Left unstripped, `Register.unsafeCast<T | null>(...)`
+   * widens TypeScript's inferred `Promise<T>` to `Promise<T | null>`.
+   *
+   * What/How: keep both outcomes inside the boundary plan so `DependencyPlan`
+   * and `LexicalBindingUsePlan` remain the single authority for every emitted
+   * `import type` and `Register` binding:
+   * - When the value already matches `strippedTarget` without literal-widening
+   *   loss, record an elision (`elidedPromiseResolves`) so emission prints
+   *   `Promise.resolve(inner)` directly with `strippedTarget` as expected type.
+   * - Otherwise, record a `TsCallDecision` with a non-null
+   *   `TsCallArgumentBridge` to `strippedTarget` so cross-module target types
+   *   are automatically reserved before writers open.
+   */
+  function planNonNullPromiseResolveCall(call: TypedExpr, callee: TypedExpr,
+      arguments: Array<TypedExpr>, formal: Array<{
+      name: String,
+      opt: Bool,
+      t: Type
+    }>, expected: Null<Type>): Bool {
+    if (!TypeUtil.isJsPromiseResolveCallee(callee)
+      || arguments.length != 1
+      || formal.length < 1
+      || TypeUtil.isNullConstant(arguments[0]))
+      return false;
+
+    final callValueType = TypeUtil.jsPromiseValueType(call.t);
+    if (callValueType == null
+      || NullishContract.forType(callValueType).haxeAllowsNull)
+      return false;
+
+    final expectedValueType = expected == null ? null : TypeUtil.jsPromiseValueType(expected);
+    if (expectedValueType != null
+      && NullishContract.forType(expectedValueType).haxeAllowsNull)
+      return false;
+
+    final inner = erasedCastSource(arguments[0]);
+    if (TypeUtil.isJsPromiseThenableType(inner.t)
+      || TypeUtil.jsPromiseValueType(inner.t) != null)
+      return false;
+
+    final castExpr = explicitErasedCast(arguments[0]);
+    final castTarget = if (castExpr != null
+      && NullishContract.forType(castExpr.t).haxeAllowsNull) {
+      final candidate = NullishContract.stripHaxeNull(castExpr.t);
+      if (!isAnyTarget(candidate)
+        && !TypeUtil.isJsPromiseThenableType(candidate))
+        candidate
+      else
+        null;
+    } else {
+      null;
+    };
+    final preferredExpected = if (expectedValueType != null
+      && !isAnyTarget(expectedValueType)
+      && !TypeUtil.isJsPromiseThenableType(expectedValueType))
+      expectedValueType else null;
+    final strippedTarget = preferredExpected != null ? preferredExpected : (castTarget != null ? castTarget : callValueType);
+    if (TypeUtil.isJsPromiseThenableType(strippedTarget))
+      return false;
+
+    final literalWideningRisk = isLiteralBearingSource(inner)
+      && containsLiteralSensitiveTarget(strippedTarget, 0);
+    final skipCast = isAnyTarget(strippedTarget)
+      || (!literalWideningRisk
+        && !hasDistinctTypeProjection(strippedTarget, inner.t)
+        && (compareBoundaryTypes(strippedTarget, inner.t) == Identical
+          || isTypeScriptAcceptedTopLevelWidening(strippedTarget, inner.t)
+          || TsBoundaryPlan.matchesNonNullPromiseValue(strippedTarget, inner)
+          || (isKnownNonNull(arguments[0])
+            && (compareBoundaryTypes(strippedTarget, inner.t) == NullabilityOnly
+              || (!hasDistinctTypeProjection(strippedTarget,
+                NullishContract.stripHaxeNull(inner.t))
+                && matchesSameShape(strippedTarget,
+                  NullishContract.stripHaxeNull(inner.t), false, 0))))));
+
+    if (skipCast) {
+      elidedPromiseResolves.set(callee, {
+        inner: inner,
+        expected: strippedTarget
+      });
+      return true;
+    }
+
+    final bridge = new TsCallArgumentBridge(0, inner, strippedTarget,
+      inner.expr.match(TObjectDecl(_)));
+    final decision = new TsCallDecision(call, callee, [strippedTarget],
+      [bridge]);
+    calls.set(callee, decision);
+    callDecisions.push(decision);
+    return true;
+    }
+
+  static function explicitErasedCast(expression: TypedExpr): Null<TypedExpr> {
+    return switch expression.expr {
+      case TCast(_, null): expression;
+      case TParenthesis(inner) | TMeta(_, inner): explicitErasedCast(inner);
+      default: null;
+    };
   }
 
   static function callableArgumentsAndReturn(type: Null<Type>): Null<{
@@ -1732,7 +1858,19 @@ private class TsBoundaryPlanBuilder {
     if (narrowingPlan.isKnownNonNull(source))
       return true;
     final unwrapped = erasedCastSource(source);
-    return unwrapped != source && narrowingPlan.isKnownNonNull(unwrapped);
+    if (unwrapped != source && narrowingPlan.isKnownNonNull(unwrapped))
+      return true;
+    return switch unwrapped.expr {
+      case TIf(_, thenExpr, elseExpr) if (elseExpr != null): isBranchKnownNonNull(thenExpr) && isBranchKnownNonNull(elseExpr);
+      default:
+        false;
+    };
+  }
+
+  function isBranchKnownNonNull(branch: TypedExpr): Bool {
+    final unwrapped = erasedCastSource(branch);
+    return !NullishContract.forType(unwrapped.t).haxeAllowsNull
+      || isKnownNonNull(branch);
   }
 
   /**
@@ -1818,6 +1956,8 @@ private class TsBoundaryPlanBuilder {
       allowOmittedOptional: Bool, depth: Int): Bool {
     if (depth > MAX_TYPE_DEPTH)
       return false;
+    if (hasDistinctTypeProjection(expected, actual))
+      return false;
     if (compareBoundaryTypes(expected, actual) == Identical)
       return true;
 
@@ -1846,25 +1986,53 @@ private class TsBoundaryPlanBuilder {
           actualByName.set(field.name, field);
         var matchedActual = 0;
         for (expectedField in expectedAnon.fields) {
+          if (hasAuthoredTypeOverride(expectedField))
+            return false;
+          final expectedContract = NullishContract.forField(expectedField);
           final actualField = actualByName.get(expectedField.name);
-          final expectedOptional = expectedField.meta.has(':optional');
           if (actualField == null) {
-            if (!allowOmittedOptional || !expectedOptional)
+            if (!allowOmittedOptional || !expectedContract.mayBeOmitted)
               return false;
             continue;
           }
           matchedActual++;
-          final actualOptional = actualField.meta.has(':optional');
-          if (!allowOmittedOptional && expectedOptional != actualOptional)
+          if (hasAuthoredTypeOverride(actualField))
             return false;
-          if (!matchesSameShape(expectedField.type, actualField.type, false,
-            depth + 1)) {
-            if (allowOmittedOptional && expectedOptional) {
-              final expectedFieldShell = resolveBoundaryShell(expectedField.type);
+          if (!allowOmittedOptional
+            && TypeUtil.classFieldName(expectedField) != TypeUtil.classFieldName(actualField))
+            return false;
+          final actualContract = NullishContract.forField(actualField);
+          if (expectedContract.unknownBoundary != actualContract.unknownBoundary
+            || expectedContract.dynamicBoundary != actualContract.dynamicBoundary)
+            return false;
+          if (!allowOmittedOptional) {
+            if (expectedContract.mayBeOmitted != actualContract.mayBeOmitted
+              || expectedContract.emittedAllowsNull != actualContract.emittedAllowsNull
+              || expectedContract.explicitUndefined != actualContract.explicitUndefined
+              || expectedContract.normalizeNullWriteToUndefined != actualContract.normalizeNullWriteToUndefined
+              || expectedContract.normalizeUndefinedReadToNull != actualContract.normalizeUndefinedReadToNull)
+              return false;
+          } else {
+            if (expectedContract.normalizeNullWriteToUndefined
+              && actualContract.haxeAllowsNull)
+              return false;
+            if (expectedContract.explicitUndefined != actualContract.explicitUndefined)
+              return false;
+          }
+          if (Context.defined('genes.ts')) {
+            final expectedCachedTs = SignatureCache.getAnonFieldTsType(expectedField.pos);
+            final actualCachedTs = SignatureCache.getAnonFieldTsType(actualField.pos);
+            if (expectedCachedTs != actualCachedTs)
+              return false;
+          }
+          if (!matchesSameShape(expectedContract.emittedType,
+            actualContract.emittedType, false, depth + 1)) {
+            if (allowOmittedOptional && expectedContract.mayBeOmitted) {
+              final expectedFieldShell = resolveBoundaryShell(expectedContract.emittedType);
               final expectedFieldInner = expectedFieldShell == null ? null : nullableInner(expectedFieldShell);
               if (expectedFieldInner == null
-                || !matchesSameShape(expectedFieldInner, actualField.type,
-                  false, depth + 1))
+                || !matchesSameShape(expectedFieldInner,
+                  actualContract.emittedType, false, depth + 1))
                 return false;
             } else {
               return false;
@@ -1925,6 +2093,196 @@ private class TsBoundaryPlanBuilder {
           }
         }
         allMatch;
+      default:
+        false;
+    };
+  }
+
+  public static function isLiteralBearingSource(expression: TypedExpr): Bool {
+    return switch expression.expr {
+      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
+        isLiteralBearingSource(inner);
+      case TConst(TString(_) | TInt(_) | TFloat(_) | TBool(_)) |
+        TObjectDecl(_) | TArrayDecl(_):
+        true;
+      case TIf(_, thenExpr, elseExpr): isLiteralBearingSource(thenExpr) || (elseExpr != null
+          && isLiteralBearingSource(elseExpr));
+      case TBlock(values): values.length > 0 && isLiteralBearingSource(values[values.length
+          - 1]);
+      default:
+        false;
+    };
+  }
+
+  public static function containsLiteralSensitiveTarget(type: Type,
+      depth: Int, ?typedefOwner: DefType): Bool {
+    if (depth > MAX_TYPE_DEPTH)
+      return true;
+    return switch type {
+      case TLazy(resolve):
+        containsLiteralSensitiveTarget(resolve(), depth + 1, typedefOwner);
+      case TMono(reference): final inner = reference.get(); inner != null && containsLiteralSensitiveTarget(inner,
+          depth
+          + 1, typedefOwner);
+      case TType(defRef, params):
+        final def = defRef.get();
+        if (hasBaseTypeOverride(def))
+          return true;
+        final sourceBody = SignatureCache.getTypedefSourceType(def, params);
+        if (sourceBody != null
+          && containsLiteralSensitiveTarget(sourceBody, depth + 1, def))
+          return true;
+        for (param in params)
+          if (containsLiteralSensitiveTarget(param, depth + 1))
+            return true;
+        containsLiteralSensitiveTarget(TypeTools.applyTypeParameters(def.type,
+          def.params, params),
+          depth
+          + 1, def);
+      case TAbstract(abRef, params):
+        final ab = abRef.get();
+        if (hasBaseTypeOverride(ab) || isClosedEnumAbstract(ab))
+          return true;
+        for (param in params)
+          if (containsLiteralSensitiveTarget(param, depth + 1))
+            return true;
+        if (!ab.meta.has(":coreType")
+          && !(ab.pack.length == 0 && ab.name == "Null"))
+          containsLiteralSensitiveTarget(TypeTools.applyTypeParameters(ab.type,
+            ab.params, params),
+            depth
+            + 1); else false;
+      case TAnonymous(anonRef):
+        var found = false;
+        for (field in anonRef.get().fields) {
+          if (hasAuthoredTypeOverride(field)) {
+            found = true;
+            break;
+          }
+          if (Context.defined('genes.ts')) {
+            if (SignatureCache.getAnonFieldTsType(field.pos,
+              typedefOwner) != null) {
+              found = true;
+              break;
+            }
+            final cachedSource = SignatureCache.getAnonFieldSourceType(field.pos,
+              typedefOwner);
+            if (cachedSource != null
+              && containsLiteralSensitiveTarget(cachedSource, depth + 1)) {
+              found = true;
+              break;
+            }
+          }
+          if (containsLiteralSensitiveTarget(field.type, depth + 1)) {
+            found = true;
+            break;
+          }
+        }
+        found;
+      case TInst(_, params) | TEnum(_, params):
+        var found = false;
+        for (param in params)
+          if (containsLiteralSensitiveTarget(param, depth + 1)) {
+            found = true;
+            break;
+          }
+        found;
+      case TFun(args, ret):
+        var found = containsLiteralSensitiveTarget(ret, depth + 1);
+        if (!found) {
+          for (arg in args)
+            if (containsLiteralSensitiveTarget(arg.t, depth + 1)) {
+              found = true;
+              break;
+            }
+        }
+        found;
+      case TDynamic(inner): inner != null && containsLiteralSensitiveTarget(inner,
+          depth
+          + 1);
+    };
+  }
+
+  static function hasDistinctTypeProjection(expected: Type,
+      actual: Type): Bool {
+    final expectedShell = resolveBoundaryShell(expected);
+    final actualShell = resolveBoundaryShell(actual);
+    if (expectedShell == null || actualShell == null)
+      return false;
+    switch [expectedShell, actualShell] {
+      case [TType(expectedRef, _), TType(actualRef, _)]
+        if (sameBaseIdentity(expectedRef.get(), actualRef.get())):
+        return false;
+      case [TAbstract(expectedRef, _), TAbstract(actualRef, _)]
+        if (sameBaseIdentity(expectedRef.get(), actualRef.get())):
+        return false;
+      default:
+    }
+    return hasSpecialShellProjection(expectedShell)
+      || hasSpecialShellProjection(actualShell);
+  }
+
+  static function hasSpecialShellProjection(shell: Type): Bool {
+    return switch shell {
+      case TType(defRef, _):
+        hasBaseTypeOverride(defRef.get());
+      case TAbstract(abRef, _): final ab = abRef.get(); hasBaseTypeOverride(ab) || isClosedEnumAbstract(ab);
+      default:
+        false;
+    };
+  }
+
+  static function hasBaseTypeOverride(type: BaseType): Bool {
+    return type.meta.has(":ts.type") || type.meta.has(":genes.type");
+  }
+
+  static function isClosedEnumAbstract(ab: AbstractType): Bool {
+    return genes.dts.TypeEmitter.enumAbstractLiteralUnion(ab) != null
+      || SignatureCache.getEnumAbstractTsType(ab) != null;
+  }
+
+  static function isAnyTarget(type: Type, depth = 0): Bool {
+    if (depth > MAX_TYPE_DEPTH)
+      return false;
+    return switch type {
+      case TDynamic(_):
+        true;
+      case TMono(reference):
+        final inner = reference.get();
+        inner == null ? true : isAnyTarget(inner, depth + 1);
+      case TLazy(resolve):
+        isAnyTarget(resolve(), depth + 1);
+      case TType(defRef, params):
+        final def = defRef.get();
+        final overrideType = TypeUtil.stringMetadata(def.meta,
+          ":ts.type") ?? TypeUtil.stringMetadata(def.meta, ":genes.type");
+        if (overrideType != null) overrideType == "any" else
+          isAnyTarget(TypeTools.applyTypeParameters(def.type, def.params,
+            params),
+          depth
+          + 1);
+      case TAbstract(abRef, params):
+        final ab = abRef.get();
+        final overrideType = TypeUtil.stringMetadata(ab.meta,
+          ":ts.type") ?? TypeUtil.stringMetadata(ab.meta, ":genes.type");
+        if (overrideType != null) overrideType == "any" else
+          if (ab.pack.length == 0
+          && (ab.name == "Int" || ab.name == "Float" || ab.name == "Bool"
+            || ab.name == "Void")) false else if (ab.pack.length == 0
+          && ab.name == "Null" && params.length == 1) isAnyTarget(params[0],
+            depth + 1) else if (ab.module == "js.lib.Symbol"
+          && ab.name == "Symbol") false else if (ab.meta.has(":coreType"))
+            true else if (isClosedEnumAbstract(ab)) false else
+            isAnyTarget(TypeTools.applyTypeParameters(ab.type, ab.params,
+              params),
+          depth
+          + 1);
+      case TAnonymous(anonRef):
+        for (field in anonRef.get().fields)
+          if (StringTools.startsWith(field.name, "__")
+            || StringTools.startsWith(field.name, "_hx_"))
+            return true;
+        false;
       default:
         false;
     };

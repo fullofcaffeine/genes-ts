@@ -58,6 +58,38 @@ class PromiseResolveBoundaryProbe {
     if (TsBoundaryPlan.matchesNonNullPromiseValue(reply, dynExpr))
       Context.error("Dynamic must fail closed", Context.currentPos());
 
+    final hostReply = Context.typeof(macro(null : PromiseResolveCrossModule.HostReply));
+    final plainStatusExpr = Context.typeExpr(macro(null : {final status: String;}));
+    if (TsBoundaryPlan.matchesNonNullPromiseValue(hostReply, plainStatusExpr))
+      Context.error("@:ts.type field override mismatch must fail closed",
+        Context.currentPos());
+
+    final tsOptReply = Context.typeof(macro(null : PromiseResolveCrossModule.TsOptReply));
+    final plainOptExpr = Context.typeExpr(macro(null : {final status: Int; final ?note: String;}));
+    if (TsBoundaryPlan.matchesNonNullPromiseValue(tsOptReply, plainOptExpr))
+      Context.error("@:ts.optional vs plain @:optional mismatch must fail closed",
+        Context.currentPos());
+
+    final nativeRenamedReply = Context.typeof(macro(null : PromiseResolveCrossModule.NativeRenamedReply));
+    if (TsBoundaryPlan.matchesNonNullPromiseValue(nativeRenamedReply,
+      inlineExpr))
+      Context.error("@:native renamed field on non-literal must fail closed",
+        Context.currentPos());
+
+    final modeReply = Context.typeof(macro(null : PromiseResolveCrossModule.ModeReply));
+    final modeLiteralExpr = Context.typeExpr(macro {
+      mode: PromiseResolveCrossModule.Mode.Fast
+    });
+    if (TsBoundaryPlan.matchesNonNullPromiseValue(modeReply, modeLiteralExpr))
+      Context.error("Object literal with closed @:enum abstract field must fail closed",
+        Context.currentPos());
+
+    final modeType = Context.typeof(macro(null : PromiseResolveCrossModule.Mode));
+    final modeConstExpr = Context.typeExpr(macro PromiseResolveCrossModule.Mode.Fast);
+    if (TsBoundaryPlan.matchesNonNullPromiseValue(modeType, modeConstExpr))
+      Context.error("Constant closed @:enum abstract value must fail closed",
+        Context.currentPos());
+
     // Keep local references used.
     if (inlineReply == null
       || wrongField == null

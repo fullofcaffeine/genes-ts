@@ -1,5 +1,11 @@
 import { PromiseResolveProbe } from "./out/typescript/PromiseResolveProbe.js";
 import type { Reply, ReplyWithNote } from "./out/typescript/PromiseResolveProbe.js";
+import type {
+  HostReply,
+  ModeReply,
+  NativeRenamedReply,
+  TsOptReply
+} from "./out/typescript/PromiseResolveCrossModule.js";
 
 const reply: Reply = { status: 200 };
 const nonNullPromise: Promise<Reply> = PromiseResolveProbe.completed(reply);
@@ -22,6 +28,23 @@ const customThenable: PromiseLike<Reply> = {
 };
 const thenablePromise: Promise<Reply> = PromiseResolveProbe.completedThenable(customThenable);
 const chainedPromise: Promise<Reply> = PromiseResolveProbe.completedPromise(Promise.resolve(reply));
+const crossSubtypePromise: Promise<number> = PromiseResolveProbe.completedCrossModuleSubtype();
+const crossUnnarrowedPromise: Promise<number> = PromiseResolveProbe.completedCrossModuleUnnarrowed({
+  code: 203,
+  extra: false
+});
+const hostReplyPromise: Promise<HostReply> = PromiseResolveProbe.completedHostReply({ status: "ok" });
+const tsOptFromPlainPromise: Promise<TsOptReply> = PromiseResolveProbe.completedTsOptFromPlain({
+  status: 204
+});
+const tsOptLiteralNullPromise: Promise<TsOptReply> =
+  PromiseResolveProbe.completedTsOptLiteralNullable(null);
+const nativeRenamedPromise: Promise<NativeRenamedReply> =
+  PromiseResolveProbe.completedNativeRenamedLiteral();
+const chainedEnumLiteralPromise: Promise<ModeReply> =
+  PromiseResolveProbe.completedChainedEnumLiteral();
+const chainedDirectModePromise: Promise<"fast" | "safe"> =
+  PromiseResolveProbe.completedChainedDirectMode();
 
 // @ts-expect-error Nullable Promise.resolve result must not satisfy non-null Promise<Reply>.
 const wrongNullable: Promise<Reply> = PromiseResolveProbe.completedNullable(null);
@@ -41,6 +64,14 @@ void [
   explicitNullPromise,
   thenablePromise,
   chainedPromise,
+  crossSubtypePromise,
+  crossUnnarrowedPromise,
+  hostReplyPromise,
+  tsOptFromPlainPromise,
+  tsOptLiteralNullPromise,
+  nativeRenamedPromise,
+  chainedEnumLiteralPromise,
+  chainedDirectModePromise,
   wrongNullable,
   wrongExplicitNull
 ];
