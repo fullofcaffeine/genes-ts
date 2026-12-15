@@ -13,7 +13,8 @@ typedef ReplyWithNote = {
 }
 
 /**
- * Verifies non-nullable values, nullable values, explicit `null`, and thenables
+ * Verifies non-nullable values, nullable values, explicit `null`, thenables,
+ * cross-module assertions, field overrides, and chained enum-abstract literals
  * flowing through `Promise.resolve`.
  */
 @:keep
@@ -66,6 +67,49 @@ class PromiseResolveProbe {
 
   public static function completedPromise(pending: Promise<Reply>): Promise<Reply> {
     return Promise.resolve(pending);
+  }
+
+  public static function completedCrossModuleSubtype(): Promise<Int> {
+    final sub = {status: 202, extra: true};
+    return PromiseResolveCrossModule.consumeToStatus(Promise.resolve(cast sub));
+  }
+
+  public static function completedCrossModuleUnnarrowed(raw: Null<{
+    final code: Int;
+    final extra: Bool;
+  }>): Promise<Int> {
+    return PromiseResolveCrossModule.consumeToCode(Promise.resolve(cast raw));
+  }
+
+  public static function completedHostReply(raw: {final status: String;}): Promise<PromiseResolveCrossModule.HostReply> {
+    return Promise.resolve(raw);
+  }
+
+  public static function completedTsOptFromPlain(plain: {
+    final status: Int;
+    final ?note: String;
+  }): Promise<PromiseResolveCrossModule.TsOptReply> {
+    return Promise.resolve(plain);
+  }
+
+  public static function completedTsOptLiteralNullable(maybeNote: Null<String>): Promise<PromiseResolveCrossModule.TsOptReply> {
+    return Promise.resolve(({status: 204,
+      note: maybeNote} : PromiseResolveCrossModule.TsOptReply));
+  }
+
+  public static function completedNativeRenamedLiteral(): Promise<PromiseResolveCrossModule.NativeRenamedReply> {
+    return
+      Promise.resolve(({status: 205} : PromiseResolveCrossModule.NativeRenamedReply));
+  }
+
+  public static function completedChainedEnumLiteral(): Promise<PromiseResolveCrossModule.ModeReply> {
+    return Promise.resolve(({mode: Fast} : PromiseResolveCrossModule.ModeReply))
+      .finally(() -> {});
+  }
+
+  public static function completedChainedDirectMode(): Promise<PromiseResolveCrossModule.Mode> {
+    return Promise.resolve((Fast : PromiseResolveCrossModule.Mode))
+      .then(mode -> mode);
   }
 
   static function main() {

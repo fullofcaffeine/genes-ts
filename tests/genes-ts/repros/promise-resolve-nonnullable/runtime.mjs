@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
 
+const modulePath = process.argv[2];
+const isTypeScriptRuntime = modulePath.includes("/typescript/");
 const { PromiseResolveProbe: probe } = await import(
-  pathToFileURL(path.resolve(process.argv[2])).href
+  pathToFileURL(path.resolve(modulePath)).href
 );
 
 const reply = { status: 200 };
@@ -29,3 +31,25 @@ const customThenable = {
 };
 assert.equal(await probe.completedThenable(customThenable), reply);
 assert.equal(await probe.completedPromise(Promise.resolve(reply)), reply);
+assert.equal(await probe.completedCrossModuleSubtype(), 202);
+assert.equal(
+  await probe.completedCrossModuleUnnarrowed({ code: 203, extra: false }),
+  203
+);
+assert.deepEqual(await probe.completedHostReply({ status: "ok" }), {
+  status: "ok"
+});
+assert.deepEqual(await probe.completedTsOptFromPlain({ status: 204 }), {
+  status: 204
+});
+const tsOptNull = await probe.completedTsOptLiteralNullable(null);
+assert.equal(tsOptNull.status, 204);
+assert.equal(tsOptNull.note, isTypeScriptRuntime ? undefined : null);
+const nativeRenamed = await probe.completedNativeRenamedLiteral();
+if (isTypeScriptRuntime) {
+  assert.deepEqual(nativeRenamed, { http_status: 205 });
+} else {
+  assert.equal(nativeRenamed.http_status ?? nativeRenamed.status, 205);
+}
+assert.deepEqual(await probe.completedChainedEnumLiteral(), { mode: "fast" });
+assert.equal(await probe.completedChainedDirectMode(), "fast");
