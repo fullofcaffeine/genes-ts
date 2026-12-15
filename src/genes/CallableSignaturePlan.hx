@@ -211,6 +211,7 @@ class CallableSignaturePlan {
       bound: Null<Map<String, Bool>>,
       freeParameters: Array<TypeParameter>): Void {
     var seenAnonymous: Null<ObjectMap<Ref<AnonType>, Bool>> = null;
+    var activeBound = bound;
     function visit(current: Type, depth: Int): Void {
       if (depth > 64)
         return;
@@ -218,7 +219,8 @@ class CallableSignaturePlan {
         case TInst(reference, parameters):
           final declaration = reference.get();
           if (declaration.kind.match(KTypeParameter(_))
-            && (bound == null || !bound.exists(stableIdentity(declaration)))
+            && (activeBound == null
+              || !activeBound.exists(stableIdentity(declaration)))
             && !containsParameter(freeParameters, current))
             freeParameters.push({
               name: declaration.name,
@@ -240,8 +242,40 @@ class CallableSignaturePlan {
           if (seenAnonymous.exists(reference))
             return;
           seenAnonymous.set(reference, true);
-          for (field in reference.get().fields)
-            visit(field.type, depth + 1);
+          for (field in reference.get().fields) {
+            if (field.params.length == 0) {
+              visit(field.type, depth + 1);
+            } else {
+              // Structure fields can declare their own generic parameters
+              // (for example `{function sel<U>(item: U): U;}`). Bind those
+              // parameters only for this field while still walking their
+              // constraints so outer free parameters used in constraints are
+              // projected onto the enclosing static callable.
+              final added: Array<String> = [];
+              if (activeBound == null)
+                activeBound = new Map();
+              for (parameter in field.params) {
+                final declaration = typeParameterDeclaration(parameter.t);
+                if (declaration != null) {
+                  final key = stableIdentity(declaration);
+                  if (!activeBound.exists(key)) {
+                    activeBound.set(key, true);
+                    added.push(key);
+                  }
+                }
+              }
+              for (parameter in field.params)
+                switch parameter.t {
+                  case TInst(_.get() => {kind: KTypeParameter(constraints)}, _):
+                    for (constraint in constraints)
+                      visit(constraint, depth + 1);
+                  default:
+                }
+              visit(field.type, depth + 1);
+              for (key in added)
+                activeBound.remove(key);
+            }
+          }
         case TDynamic(inner):
           if (inner != null)
             visit(inner, depth + 1);

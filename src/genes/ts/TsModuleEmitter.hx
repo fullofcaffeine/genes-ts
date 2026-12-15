@@ -2537,7 +2537,8 @@ class TsModuleEmitter extends JsModuleEmitter {
    */
   static function collectUsedTypeParamKeys(type: Type,
       used: Map<String, Bool>,
-      ?seenAnonymous: haxe.ds.ObjectMap<Ref<AnonType>, Bool>) {
+      ?seenAnonymous: haxe.ds.ObjectMap<Ref<AnonType>, Bool>,
+      ?boundKeys: Map<String, Bool>) {
     if (seenAnonymous == null)
       seenAnonymous = new haxe.ds.ObjectMap();
     // Do not call `followWithAbstracts` here. For this question, generic
@@ -2549,31 +2550,64 @@ class TsModuleEmitter extends JsModuleEmitter {
         final cl = ref.get();
         switch cl.kind {
           case KTypeParameter(_):
-            used.set(cl.module + '.' + cl.name, true);
+            final key = cl.module + '.' + cl.name;
+            if (boundKeys == null || !boundKeys.exists(key)) used.set(key,
+              true);
           default:
         }
         for (p in params)
-          collectUsedTypeParamKeys(p, used, seenAnonymous);
+          collectUsedTypeParamKeys(p, used, seenAnonymous, boundKeys);
       case TEnum(_, params) | TType(_, params) | TAbstract(_, params):
         for (p in params)
-          collectUsedTypeParamKeys(p, used, seenAnonymous);
+          collectUsedTypeParamKeys(p, used, seenAnonymous, boundKeys);
       case TFun(args, ret):
         for (a in args)
-          collectUsedTypeParamKeys(a.t, used, seenAnonymous);
-        collectUsedTypeParamKeys(ret, used, seenAnonymous);
+          collectUsedTypeParamKeys(a.t, used, seenAnonymous, boundKeys);
+        collectUsedTypeParamKeys(ret, used, seenAnonymous, boundKeys);
       case TAnonymous(a):
         if (seenAnonymous.exists(a))
           return;
         seenAnonymous.set(a, true);
-        for (f in a.get().fields)
-          collectUsedTypeParamKeys(f.type, used, seenAnonymous);
+        for (f in a.get().fields) {
+          if (f.params.length == 0) {
+            collectUsedTypeParamKeys(f.type, used, seenAnonymous, boundKeys);
+          } else {
+            final added: Array<String> = [];
+            final activeBound = boundKeys == null ? new Map<String,
+              Bool>() : boundKeys;
+            for (param in f.params)
+              switch param.t {
+                case TInst(ref, _):
+                  final decl = ref.get();
+                  if (decl.kind.match(KTypeParameter(_))) {
+                    final key = decl.module + '.' + decl.name;
+                    if (!activeBound.exists(key)) {
+                      activeBound.set(key, true);
+                      added.push(key);
+                    }
+                  }
+                default:
+              }
+            for (param in f.params)
+              switch param.t {
+                case TInst(_.get() => {kind: KTypeParameter(constraints)}, _):
+                  for (constraint in constraints)
+                    collectUsedTypeParamKeys(constraint, used, seenAnonymous,
+                      activeBound);
+                default:
+              }
+            collectUsedTypeParamKeys(f.type, used, seenAnonymous, activeBound);
+            for (key in added)
+              activeBound.remove(key);
+          }
+        }
       case TDynamic(t):
         if (t != null)
-          collectUsedTypeParamKeys(t, used, seenAnonymous);
+          collectUsedTypeParamKeys(t, used, seenAnonymous, boundKeys);
       case TMono(r):
         final inner = r.get();
         if (inner != null)
-          collectUsedTypeParamKeys(inner, used, seenAnonymous);
+          collectUsedTypeParamKeys(inner, used, seenAnonymous, boundKeys);
       default:
     }
   }

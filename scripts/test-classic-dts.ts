@@ -212,6 +212,55 @@ if (
     "Classic declarations lost a projected static parameter constraint or its dependency."
   );
 }
+const structureFieldGenericDeclaration = readFileSync(
+  path.join(
+    repoRoot,
+    "bin/tests/staticcallable/StructureFieldGenericApi.d.ts"
+  ),
+  "utf8"
+);
+for (const expectedSnippet of [
+  'import {StaticConstraint} from "./StaticConstraint.js"',
+  "static call(api: {",
+  "sel: <U>(item: U) => U",
+  "static wide(api: {",
+  "sel: <W extends {",
+  "static importedConstraint(api: {",
+  "sel: <W extends StaticConstraint<string>>(item: W) => string",
+  "static outerFromConstraint<Outer>(api: {",
+  "sel: <W extends StaticConstraint<Outer>>(item: W) => Outer"
+]) {
+  if (!structureFieldGenericDeclaration.includes(expectedSnippet)) {
+    throw new Error(
+      `Classic StructureFieldGenericApi.d.ts lost expected structure-field generic shape: ${expectedSnippet}`
+    );
+  }
+}
+if (/static (?:call|wide|importedConstraint)</.test(structureFieldGenericDeclaration)) {
+  throw new Error(
+    "Classic StructureFieldGenericApi.d.ts leaked a structure-field type parameter onto its enclosing static."
+  );
+}
+const structureFieldConstraintOnlyDeclaration = readFileSync(
+  path.join(
+    repoRoot,
+    "bin/tests/staticcallable/StructureFieldConstraintOnly.d.ts"
+  ),
+  "utf8"
+);
+if (
+  !structureFieldConstraintOnlyDeclaration.includes(
+    'import {StaticConstraint} from "./StaticConstraint.js"'
+  ) ||
+  !structureFieldConstraintOnlyDeclaration.includes("static check(api: {") ||
+  !structureFieldConstraintOnlyDeclaration.includes(
+    "sel: <W extends StaticConstraint<string>>(item: W) => number"
+  )
+) {
+  throw new Error(
+    "Classic StructureFieldConstraintOnly.d.ts lost its constraint-only type import or generic constraint."
+  );
+}
 
 // Classic implementation and declaration output share the registry contract
 // with genes-ts. The private construction helper must stay out of the public

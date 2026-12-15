@@ -20,6 +20,8 @@ import {
   ConstrainedStaticFactory,
   ConstrainedStaticSignatureApi
 } from "../../bin/tests/staticcallable/ConstrainedStaticFactory.js";
+import { StructureFieldConstraintOnly } from "../../bin/tests/staticcallable/StructureFieldConstraintOnly.js";
+import { StructureFieldGenericApi } from "../../bin/tests/staticcallable/StructureFieldGenericApi.js";
 import type { StaticConstraint } from "../../bin/tests/staticcallable/StaticConstraint.js";
 import { OptionalBeforeRest } from "../../bin/tests/classicdts/OptionalBeforeRest.js";
 
@@ -97,6 +99,45 @@ const invalidWrappedStatic: InferredStaticFactory<number> =
 // @ts-expect-error the ordinary declared method generic remains precise.
 const invalidOrdinaryStatic: number =
   StaticCallableSignatureApi.ordinary("wrong");
+
+// Structure fields that declare their own type parameters must keep them
+// scoped inside the field signature rather than leaking onto enclosing statics.
+const fieldGenericStatic: number = StructureFieldGenericApi.call(
+  { sel: <U>(item: U) => item },
+  7
+);
+const fieldWideStatic: number = StructureFieldGenericApi.wide({
+  sel: <W extends { w: number }>(item: W) => item.w + 1
+});
+const fieldImportedStatic: string = StructureFieldGenericApi.importedConstraint(
+  { sel: <W extends StaticConstraint<string>>(item: W) => item.get() },
+  constrainedStaticValue
+);
+const fieldOuterStatic: string =
+  StructureFieldGenericApi.outerFromConstraint<string>(
+    { sel: <W extends StaticConstraint<string>>(item: W) => item.get() },
+    constrainedStaticValue
+  );
+const fieldConstraintOnlyStatic: number = StructureFieldConstraintOnly.check(
+  { sel: <W extends StaticConstraint<string>>(item: W) => item.get().length },
+  true
+);
+// @ts-expect-error call must not acquire an outer <U> type parameter.
+const invalidFieldGenericCall: number = StructureFieldGenericApi.call<number>(
+  { sel: <U>(item: U) => item },
+  7
+);
+const invalidFieldWideConstraint: number = StructureFieldGenericApi.wide({
+  // @ts-expect-error wide keeps its inner `{w: number}` constraint.
+  sel: (item: { w: string }) => item.w.length
+});
+void fieldGenericStatic;
+void fieldWideStatic;
+void fieldImportedStatic;
+void fieldOuterStatic;
+void fieldConstraintOnlyStatic;
+void invalidFieldGenericCall;
+void invalidFieldWideConstraint;
 
 // A rest parameter accepts zero values, so it cannot make the preceding Haxe
 // optional parameter required for classic declaration consumers.

@@ -143,17 +143,32 @@ writeFileSync(
   [
     'import {InferredStaticFactory, InferredStaticPayload, StaticCallableSignatureApi} from "./tests/staticcallable/InferredStaticFactory.js";',
     'import {ConstrainedStaticFactory, ConstrainedStaticSignatureApi} from "./tests/staticcallable/ConstrainedStaticFactory.js";',
+    'import {StructureFieldConstraintOnly} from "./tests/staticcallable/StructureFieldConstraintOnly.js";',
+    'import {StructureFieldGenericApi} from "./tests/staticcallable/StructureFieldGenericApi.js";',
     'import type {StaticConstraint} from "./tests/staticcallable/StaticConstraint.js";',
     'const wrapped: InferredStaticFactory<string> = InferredStaticFactory.wrap(new InferredStaticPayload("typed"));',
     "const ordinary: number = StaticCallableSignatureApi.ordinary(7);",
     'const constrainedValue: StaticConstraint<string> = {get: () => "closed"};',
     "const constrained: ConstrainedStaticFactory<StaticConstraint<string>> =",
     "  ConstrainedStaticSignatureApi.create<string, StaticConstraint<string>>(constrainedValue);",
+    "const fieldGeneric: number = StructureFieldGenericApi.call({sel: <U>(item: U) => item}, 7);",
+    "const fieldWide: number = StructureFieldGenericApi.wide({sel: <W extends {w: number}>(item: W) => item.w + 1});",
+    "const fieldImported: string = StructureFieldGenericApi.importedConstraint({sel: <W extends StaticConstraint<string>>(item: W) => item.get()}, constrainedValue);",
+    "const fieldOuter: string = StructureFieldGenericApi.outerFromConstraint<string>({sel: <W extends StaticConstraint<string>>(item: W) => item.get()}, constrainedValue);",
+    "const fieldConstraintOnly: number = StructureFieldConstraintOnly.check({sel: <W extends StaticConstraint<string>>(item: W) => item.get().length}, true);",
+    "// @ts-expect-error call must not acquire an outer <U> type parameter from its structure field",
+    "const invalidFieldCallGeneric: number = StructureFieldGenericApi.call<number>({sel: <U>(item: U) => item}, 7);",
+    "// @ts-expect-error wide must not acquire an outer <W> type parameter from its structure field",
+    "const invalidFieldWideGeneric: number = StructureFieldGenericApi.wide<{w: number}>({sel: <W extends {w: number}>(item: W) => item.w});",
+    "// @ts-expect-error the structure field's inner constraint requires `{w: number}`",
+    "const invalidFieldWideConstraint: number = StructureFieldGenericApi.wide({sel: (item: {w: string}) => item.w.length});",
     "// @ts-expect-error the projected wrap parameter remains string, not number",
     'const invalidWrapped: InferredStaticFactory<number> = InferredStaticFactory.wrap(new InferredStaticPayload("wrong"));',
     "// @ts-expect-error the ordinary declared method generic remains precise",
     'const invalidOrdinary: number = StaticCallableSignatureApi.ordinary("wrong");',
     "void wrapped; void ordinary; void constrained;",
+    "void fieldGeneric; void fieldWide; void fieldImported; void fieldOuter; void fieldConstraintOnly;",
+    "void invalidFieldCallGeneric; void invalidFieldWideGeneric; void invalidFieldWideConstraint;",
     "void invalidWrapped; void invalidOrdinary;",
     "export {};",
     ""
@@ -468,6 +483,61 @@ if (
 ) {
   throw new Error(
     "A projected static parameter lost its transitive constraint or planned type import."
+  );
+}
+
+const structureFieldGenericOutput = readFileSync(
+  path.join(
+    repoRoot,
+    "tests/genes-ts/full/out/src-gen/tests/staticcallable/StructureFieldGenericApi.ts"
+  ),
+  "utf8"
+);
+for (const expectedSnippet of [
+  'import type {StaticConstraint} from "./StaticConstraint.js"',
+  "static call(api: {",
+  "sel: <U>(item: U) => U",
+  "static wide(api: {",
+  "sel: <W extends {",
+  "static importedConstraint(api: {",
+  "sel: <W extends StaticConstraint<string>>(item: W) => string",
+  "static outerFromConstraint<Outer>(api: {",
+  "sel: <W extends StaticConstraint<Outer>>(item: W) => Outer"
+]) {
+  if (!structureFieldGenericOutput.includes(expectedSnippet)) {
+    throw new Error(
+      `StructureFieldGenericApi.ts lost expected structure-field generic shape: ${expectedSnippet}`
+    );
+  }
+}
+if (/static (?:call|wide|importedConstraint)</.test(structureFieldGenericOutput)) {
+  throw new Error(
+    "StructureFieldGenericApi.ts leaked a structure-field type parameter onto its enclosing static."
+  );
+}
+if (structureFieldGenericOutput.includes("outerFromConstraint<Outer = never")) {
+  throw new Error(
+    "StructureFieldGenericApi.ts treated Outer as unused despite its reference in a structure-field constraint."
+  );
+}
+const structureFieldConstraintOnlyOutput = readFileSync(
+  path.join(
+    repoRoot,
+    "tests/genes-ts/full/out/src-gen/tests/staticcallable/StructureFieldConstraintOnly.ts"
+  ),
+  "utf8"
+);
+if (
+  !structureFieldConstraintOnlyOutput.includes(
+    'import type {StaticConstraint} from "./StaticConstraint.js"'
+  ) ||
+  !structureFieldConstraintOnlyOutput.includes("static check(api: {") ||
+  !structureFieldConstraintOnlyOutput.includes(
+    "sel: <W extends StaticConstraint<string>>(item: W) => number"
+  )
+) {
+  throw new Error(
+    "StructureFieldConstraintOnly.ts lost its constraint-only type import or generic constraint."
   );
 }
 

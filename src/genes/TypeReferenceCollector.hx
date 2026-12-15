@@ -120,7 +120,7 @@ class TypeReferenceCollector {
           return;
         for (field in anonymous.fields) {
           final fieldRule = '$rule.anonymous-field';
-          collectParams([for (parameter in field.params) parameter.t], false,
+          collectParams([for (parameter in field.params) parameter.t], true,
             '$fieldRule.parameters', field.pos);
           if (hasTypeOverride(field.meta)) {
             collectOverride(field.meta,
