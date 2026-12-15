@@ -174,6 +174,7 @@ run("node", ["tests/genes-ts/repros/nullable-record-widening/check.mjs"]);
 run("node", ["tests/genes-ts/repros/optional-enum-abstract-writes/check.mjs"]);
 run("node", ["tests/genes-ts/repros/react-css-properties/check.mjs"]);
 run("node", ["tests/genes-ts/repros/promise-resolve-nonnullable/check.mjs"]);
+run("node", ["tests/genes-ts/repros/unchecked-value-cast/check.mjs"]);
 
 rmrf("tests/genes-ts/snapshot/resource-imports/out");
 run("haxe", ["tests/genes-ts/snapshot/resource-imports/build.hxml"]);

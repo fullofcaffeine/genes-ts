@@ -1,0 +1,4 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/unchecked-value-cast/src
+-main UncheckedCastProbe
+-js tests/genes-ts/repros/unchecked-value-cast/out/classic/index.js

@@ -1274,6 +1274,7 @@ private final class LexicalBindingUsePlanBuilder {
       || boundary.constructor(expression) != null
       || boundary.returnBridge(expression) != null
       || boundary.assignmentBridge(expression) != null
+      || boundary.uncheckedCastBridge(expression) != null
       || boundary.hostCallbackBridge(expression) != null
       || boundary.runtimeByteCacheRead(expression) != null;
     if (needsRegister)
