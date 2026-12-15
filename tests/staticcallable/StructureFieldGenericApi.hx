@@ -1,5 +1,27 @@
 package tests.staticcallable;
 
+typedef FieldReturning<Outer> = {
+  function sel<T>(item: T, fallback: Outer): Outer;
+}
+
+enum abstract FieldConstraintTone(String) {
+  var Calm = "calm";
+  var Loud = "loud";
+}
+
+typedef ToneConstraintApi = {
+  function sel<W: {tone: FieldConstraintTone}>(item: W): FieldConstraintTone;
+}
+
+/**
+ * Same-module enum sharing parameter name `T` with `FieldReturning.sel<T>`.
+ * Proves position-qualified parameter keys keep `T` marked used on `Action<T>`.
+ */
+@:keep
+enum StructureFieldAction<T> {
+  Apply(api: { > FieldReturning<T>, tag: Int}, fallback: T);
+}
+
 /**
  * Package-neutral fixture for anonymous structure fields with their own type
  * parameters.
@@ -37,5 +59,46 @@ class StructureFieldGenericApi {
   public static function outerFromConstraint<Outer>(api: {function sel<W: StaticConstraint<Outer>>(item: W): Outer;},
       value: StaticConstraint<Outer>): Outer {
     return api.sel(value);
+  }
+
+  /** Ordinary Haxe optional generic structure field (`(<U>(...) => ...) | null`). */
+  public static function optionalField(api: {@:optional function sel<U>(item: U): U;},
+    n: Int): Int {
+    final sel = api.sel;
+    return sel == null ? n : sel(n);
+  }
+
+  /** `@:ts.optional` generic structure field (`(<U>(...) => ...) | undefined`). */
+  public static function tsOptionalField(api: {@:ts.optional @:optional function sel<U>(item: U): U;},
+      n: Int): Int {
+    final sel = api.sel;
+    return sel == null ? n : sel(n);
+  }
+
+  /**
+   * Same-named outer `<T>` extended into a field that declares its own `<T>`.
+   * The inner field parameter must rename to `<T_1>` so it does not capture
+   * the outer `T` used for `fallback` and the return type.
+   */
+  public static function sameNameOuter<T>(api: { > FieldReturning<T>, tag: Int},
+    fallback: T): T {
+    return api.sel(1, fallback);
+  }
+
+  /** Runs a same-module enum carrying a same-named generic structure field. */
+  public static function runAction<T>(action: StructureFieldAction<T>): T {
+    return switch action {
+      case Apply(api, fallback): api.sel(1, fallback);
+    };
+  }
+
+  /** Enum abstract referenced inside a structure field's type-parameter constraint. */
+  public static function enumAbstractConstraint(api: {function sel<W: {tone: FieldConstraintTone}>(item: W): FieldConstraintTone;}): FieldConstraintTone {
+    return api.sel({tone: FieldConstraintTone.Calm});
+  }
+
+  /** Named typedef carrying an enum-abstract constraint on a generic structure field. */
+  public static function typedefEnumAbstractConstraint(api: ToneConstraintApi): FieldConstraintTone {
+    return api.sel({tone: FieldConstraintTone.Loud});
   }
 }

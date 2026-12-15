@@ -2515,7 +2515,7 @@ class TsModuleEmitter extends JsModuleEmitter {
       case TInst(ref, _):
         final cl = ref.get();
         switch cl.kind {
-          case KTypeParameter(_): cl.module + '.' + cl.name;
+          case KTypeParameter(_): CallableSignaturePlan.stableIdentity(cl);
           default: null;
         }
       default:
@@ -2550,7 +2550,7 @@ class TsModuleEmitter extends JsModuleEmitter {
         final cl = ref.get();
         switch cl.kind {
           case KTypeParameter(_):
-            final key = cl.module + '.' + cl.name;
+            final key = CallableSignaturePlan.stableIdentity(cl);
             if (boundKeys == null || !boundKeys.exists(key)) used.set(key,
               true);
           default:
@@ -2580,7 +2580,7 @@ class TsModuleEmitter extends JsModuleEmitter {
                 case TInst(ref, _):
                   final decl = ref.get();
                   if (decl.kind.match(KTypeParameter(_))) {
-                    final key = decl.module + '.' + decl.name;
+                    final key = CallableSignaturePlan.stableIdentity(decl);
                     if (!activeBound.exists(key)) {
                       activeBound.set(key, true);
                       added.push(key);

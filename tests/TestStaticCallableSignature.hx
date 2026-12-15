@@ -5,6 +5,8 @@ import tests.staticcallable.ConstrainedStaticFactory.ConstrainedStaticSignatureA
 import tests.staticcallable.StaticConstraint;
 import tests.staticcallable.StructureFieldConstraintOnly;
 import tests.staticcallable.StructureFieldGenericApi;
+import tests.staticcallable.StructureFieldGenericApi.FieldConstraintTone;
+import tests.staticcallable.StructureFieldGenericApi.StructureFieldAction;
 
 @:asserts
 class TestStaticCallableSignature {
@@ -30,6 +32,19 @@ class TestStaticCallableSignature {
       constraint) == "field-bound");
     asserts.assert(StructureFieldConstraintOnly.check(new ConstraintLengthSelector(),
       true) == 1);
+    asserts.assert(StructureFieldGenericApi.optionalField({}, 9) == 9);
+    asserts.assert(StructureFieldGenericApi.optionalField(new IdentitySelector(),
+      9) == 9);
+    asserts.assert(StructureFieldGenericApi.tsOptionalField({}, 11) == 11);
+    asserts.assert(StructureFieldGenericApi.tsOptionalField(new IdentitySelector(),
+      11) == 11);
+    final tagged = new TaggedReturningSelector<String>(3);
+    asserts.assert(StructureFieldGenericApi.sameNameOuter(tagged,
+      "field-bound") == "field-bound");
+    asserts.assert(StructureFieldGenericApi.runAction(StructureFieldAction.Apply(tagged,
+      "field-bound")) == "field-bound");
+    asserts.assert(StructureFieldGenericApi.enumAbstractConstraint(new ToneConstraintSelector()) == FieldConstraintTone.Calm);
+    asserts.assert(StructureFieldGenericApi.typedefEnumAbstractConstraint(new ToneConstraintSelector()) == FieldConstraintTone.Loud);
     return asserts.done();
   }
 }
@@ -83,5 +98,26 @@ private class ConstraintLengthSelector {
 
   public function sel<W: StaticConstraint<String>>(item: W): Int {
     return item.get().length;
+  }
+}
+
+private class TaggedReturningSelector<Outer> {
+  public var tag: Int;
+
+  public function new(tag: Int) {
+    this.tag = tag;
+  }
+
+  public function sel<T>(item: T, fallback: Outer): Outer {
+    return item == null ? fallback : fallback;
+  }
+}
+
+private class ToneConstraintSelector {
+  public function new() {}
+
+  public function sel<W: {tone: FieldConstraintTone}>(item: W): FieldConstraintTone {
+    return
+      item.tone == FieldConstraintTone.Loud ? FieldConstraintTone.Loud : FieldConstraintTone.Calm;
   }
 }

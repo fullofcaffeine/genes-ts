@@ -1,11 +1,13 @@
 package genes.dts;
 
+import genes.CallableSignaturePlan;
 import genes.SourceMapGenerator;
 import genes.TypedModuleInventory;
 import genes.ExternTypeContract;
 import genes.IdentifierPolicy;
 import genes.NullishContract;
 import genes.NullishContract.NullishMissingValue;
+import haxe.ds.ObjectMap;
 import haxe.macro.Type;
 import haxe.macro.Context;
 import haxe.macro.Expr;
@@ -703,8 +705,6 @@ class TypeEmitter {
                 field))
               write('?');
             write(': ');
-            if (field.params.length > 0)
-              emitParams(writer, [for (param in field.params) param.t], true);
             // Public property syntax and value nullability are separate facts:
             // the shared contract keeps ordinary Haxe optionals nullable while
             // projecting `@:ts.optional` and optional `Undefinable<T>` fields
@@ -712,11 +712,41 @@ class TypeEmitter {
             final fieldNullish = NullishContract.forField(field);
             final fieldType = fieldNullish.emittedType;
             final fieldTypeOverride = typeOverrideFromMeta(field.meta);
+            final cachedFieldSourceType = fieldTypeOverride == null
+              && Context.defined('genes.ts') ? genes.ts.SignatureCache.getAnonFieldSourceType(field.pos) : null;
+            final cachedFieldType = fieldTypeOverride == null
+              && Context.defined('genes.ts') ? genes.ts.SignatureCache.getAnonFieldTsType(field.pos) : null;
+            final fieldWriter = field.params.length > 0 ? scopedTypeWriterForAnonymousField(writer,
+              field, fieldType, cachedFieldSourceType) : writer;
+            final fieldParamTypes = field.params.length > 0 ? [
+              for (param in field.params)
+                param.t
+            ] : null;
             if (fieldTypeOverride != null) {
-              emitNullishProjection(writer, fieldNullish,
-                () -> emitTypeOverride(writer, fieldTypeOverride,
-                  [for (param in field.params) param.t]),
-                true);
+              emitNullishProjection(fieldWriter, fieldNullish, () -> {
+                if (fieldParamTypes != null)
+                  emitParams(fieldWriter, fieldParamTypes, true);
+                emitTypeOverride(fieldWriter, fieldTypeOverride,
+                  fieldParamTypes != null ? fieldParamTypes : []);
+              }, true);
+              continue;
+            }
+            if (fieldParamTypes != null) {
+              // Emit generic field parameters inside the callable arm so
+              // optional/nullable wrappers produce `(<U>(...) => ...) | null`
+              // or `(<U>(...) => ...) | undefined` instead of invalid
+              // `<U>((...) => ...) | null`.
+              emitNullishProjection(fieldWriter, fieldNullish, () -> {
+                if (cachedFieldSourceType != null)
+                  emitGenericAnonymousFieldType(fieldWriter, fieldParamTypes,
+                    cachedFieldSourceType, true);
+                else if (cachedFieldType != null) {
+                  emitParams(fieldWriter, fieldParamTypes, true);
+                  fieldWriter.write(cachedFieldType);
+                } else
+                  emitGenericAnonymousFieldType(fieldWriter, fieldParamTypes,
+                    fieldType, false);
+              }, true);
               continue;
             }
             // Anonymous typedef fields can carry enum abstracts whose typed
@@ -725,8 +755,6 @@ class TypeEmitter {
             // this same recursive printer handle functions, containers, and
             // nullability. The direct string cache remains the narrow fallback
             // for a singleton/top-level literal projection.
-            final cachedFieldSourceType = Context.defined('genes.ts') ? genes.ts.SignatureCache.getAnonFieldSourceType(field.pos) : null;
-            final cachedFieldType = Context.defined('genes.ts') ? genes.ts.SignatureCache.getAnonFieldTsType(field.pos) : null;
             emitNullishProjection(writer, fieldNullish, () -> {
               if (cachedFieldSourceType != null)
                 emitCapturedSourceType(writer, cachedFieldSourceType, false);
@@ -881,6 +909,202 @@ class TypeEmitter {
       case TInst(_.get() => {kind: KTypeParameter(_)}, _): true;
       default: false;
     }
+
+  /**
+   * Emits a generic anonymous-structure field's callable type, keeping its
+   * `<T extends ...>` parameters inside any outer Haxe `Null<...>` union arm.
+   */
+  static function emitGenericAnonymousFieldType(writer: TypeWriter,
+      fieldParamTypes: Array<Type>, targetType: Type,
+      isCapturedSource: Bool): Void {
+    final innerNullable = unwrapHaxeNullType(targetType);
+    if (innerNullable != null) {
+      if (Context.defined('genes.ts')
+        && Context.defined('genes.ts.no_null_union')) {
+        emitParams(writer, fieldParamTypes, true);
+        if (isCapturedSource)
+          emitCapturedSourceType(writer, innerNullable, false);
+        else
+          emitType(writer, innerNullable, false);
+      } else {
+        writer.write('(');
+        emitParams(writer, fieldParamTypes, true);
+        if (isCapturedSource)
+          emitCapturedSourceType(writer, innerNullable, false);
+        else
+          emitType(writer, innerNullable, false);
+        writer.write(') | null');
+      }
+      return;
+    }
+    emitParams(writer, fieldParamTypes, true);
+    if (isCapturedSource)
+      emitCapturedSourceType(writer, targetType, false);
+    else
+      emitType(writer, targetType, false);
+  }
+
+  static function unwrapHaxeNullType(type: Type): Null<Type> {
+    return switch type {
+      case TLazy(resolve):
+        unwrapHaxeNullType(resolve());
+      case TAbstract(_.get() => {pack: [], name: "Null"}, [inner]):
+        inner;
+      case TType(_.get() => {pack: [], name: "Null"}, [inner]):
+        inner;
+      default:
+        null;
+    }
+  }
+
+  /**
+   * Creates a child `TypeWriter` that gives a structure field's own generic
+   * parameters collision-safe names when they would otherwise shadow a free
+   * outer type parameter referenced inside the field or its constraints.
+   *
+   * Returns `parent` unchanged when every field parameter keeps its authored
+   * name without collision.
+   */
+  static function scopedTypeWriterForAnonymousField(parent: TypeWriter,
+      field: ClassField, fieldType: Type,
+      cachedSourceType: Null<Type>): TypeWriter {
+    final ownIdentities = new Map<String, Bool>();
+    for (parameter in field.params)
+      switch parameter.t {
+        case TInst(ref, _):
+          final decl = ref.get();
+          if (decl.kind.match(KTypeParameter(_)))
+            ownIdentities.set(CallableSignaturePlan.stableIdentity(decl), true);
+        default:
+      }
+
+    final reserved = new Map<String, Bool>();
+    var seenAnonymous: Null<ObjectMap<Ref<AnonType>, Bool>> = null;
+    function collectReserved(current: Type, bound: Map<String, Bool>,
+        depth: Int): Void {
+      if (depth > 64)
+        return;
+      switch current {
+        case TInst(ref, params):
+          final decl = ref.get();
+          if (decl.kind.match(KTypeParameter(_))) {
+            final id = CallableSignaturePlan.stableIdentity(decl);
+            if (!bound.exists(id))
+              reserved.set(parent.typeParameterName(decl), true);
+          }
+          for (p in params)
+            collectReserved(p, bound, depth + 1);
+        case TEnum(_, params) | TType(_, params) | TAbstract(_, params):
+          for (p in params)
+            collectReserved(p, bound, depth + 1);
+        case TFun(args, ret):
+          for (arg in args)
+            collectReserved(arg.t, bound, depth + 1);
+          collectReserved(ret, bound, depth + 1);
+        case TAnonymous(anonRef):
+          if (seenAnonymous == null)
+            seenAnonymous = new ObjectMap();
+          if (seenAnonymous.exists(anonRef))
+            return;
+          seenAnonymous.set(anonRef, true);
+          for (innerField in anonRef.get().fields) {
+            if (innerField.params.length == 0) {
+              collectReserved(innerField.type, bound, depth + 1);
+            } else {
+              final added: Array<String> = [];
+              for (p in innerField.params)
+                switch p.t {
+                  case TInst(ref, _):
+                    final decl = ref.get();
+                    if (decl.kind.match(KTypeParameter(_))) {
+                      final id = CallableSignaturePlan.stableIdentity(decl);
+                      if (!bound.exists(id)) {
+                        bound.set(id, true);
+                        added.push(id);
+                      }
+                    }
+                  default:
+                }
+              for (p in innerField.params)
+                switch p.t {
+                  case TInst(_.get() => {kind: KTypeParameter(constraints)}, _):
+                    for (c in constraints)
+                      collectReserved(c, bound, depth + 1);
+                  default:
+                }
+              collectReserved(innerField.type, bound, depth + 1);
+              for (id in added)
+                bound.remove(id);
+            }
+          }
+        case TDynamic(inner) if (inner != null):
+          collectReserved(inner, bound, depth + 1);
+        case TMono(ref):
+          final inner = ref.get();
+          if (inner != null)
+            collectReserved(inner, bound, depth + 1);
+        case TLazy(resolve):
+          collectReserved(resolve(), bound, depth + 1);
+        default:
+      }
+    }
+
+    for (parameter in field.params)
+      switch parameter.t {
+        case TInst(_.get() => {kind: KTypeParameter(constraints)}, _):
+          for (c in constraints)
+            collectReserved(c, ownIdentities, 0);
+        default:
+      }
+    collectReserved(fieldType, ownIdentities, 0);
+    if (cachedSourceType != null)
+      collectReserved(cachedSourceType, ownIdentities, 0);
+
+    final namesByExact = new ObjectMap<ClassType, String>();
+    final namesByIdentity = new Map<String, String>();
+    var renamedAny = false;
+    for (parameter in field.params)
+      switch parameter.t {
+        case TInst(ref, _):
+          final decl = ref.get();
+          if (!decl.kind.match(KTypeParameter(_)))
+            continue;
+          final base = decl.name;
+          var suffix = 0;
+          var emitted = base;
+          while (reserved.exists(emitted)) {
+            suffix++;
+            emitted = '' + base + '_' + suffix;
+          }
+          if (emitted != base)
+            renamedAny = true;
+          reserved.set(emitted, true);
+          namesByExact.set(decl, emitted);
+          namesByIdentity.set(CallableSignaturePlan.stableIdentity(decl),
+            emitted);
+        default:
+      }
+
+    if (!renamedAny)
+      return parent;
+    return {
+      write: parent.write,
+      writeNewline: parent.writeNewline,
+      emitComment: parent.emitComment,
+      increaseIndent: parent.increaseIndent,
+      decreaseIndent: parent.decreaseIndent,
+      emitPos: parent.emitPos,
+      includeType: parent.includeType,
+      typeAccessor: parent.typeAccessor,
+      typeParameterName: (parameter: ClassType) -> {
+        final exact = namesByExact.get(parameter);
+        if (exact != null)
+          return exact;
+        final byId = namesByIdentity.get(CallableSignaturePlan.stableIdentity(parameter));
+        return byId != null ? byId : parent.typeParameterName(parameter);
+      }
+    };
+  }
 
   static function emitArgs(writer: TypeWriter, args: Array<{
     name: String,
