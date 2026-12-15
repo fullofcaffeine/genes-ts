@@ -599,6 +599,18 @@ class TypeUtil {
     }
   }
 
+  /** Returns the resolved value type `T` when `t` is `js.lib.Promise<T>`. */
+  public static function jsPromiseValueType(t: Type): Null<Type> {
+    return switch Context.follow(t) {
+      case TInst(_.get() => cl, [valueType])
+        if (cl.module == 'js.lib.Promise'
+          || (cl.pack.join('.') == 'js.lib' && cl.name == 'Promise')):
+        valueType;
+      default:
+        null;
+    }
+  }
+
   /** Whether a Haxe type is the nullable or direct `Int`/`Float` domain. */
   public static function isHaxeNumberLike(t: Type): Bool {
     return
