@@ -53,3 +53,17 @@ if (isTypeScriptRuntime) {
 }
 assert.deepEqual(await probe.completedChainedEnumLiteral(), { mode: "fast" });
 assert.equal(await probe.completedChainedDirectMode(), "fast");
+assert.deepEqual(await probe.completedModeArray(["fast", "safe"]), [
+  "fast",
+  "safe"
+]);
+assert.deepEqual(await probe.completedHostShellAlias({ status: "ok" }), {
+  status: "ok"
+});
+assert.deepEqual(await probe.completedHostShellIdentity({ status: "ok" }), {
+  status: "ok"
+});
+assert.deepEqual(
+  await probe.completedModeSlotFromStringSlot({ mode: "safe", ok: true }),
+  { mode: "safe", ok: true }
+);

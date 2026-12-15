@@ -57,6 +57,22 @@ assert.ok(
   source.includes('Promise.resolve({"http_status": 205})'),
   `Expected @:native field renaming on elided object literal:\n${source}`
 );
+assert.ok(
+  source.includes('unsafeCast<("fast" | "safe")[]>(items)'),
+  `Expected planned non-null assertion for nested Array<Mode>:\n${source}`
+);
+assert.ok(
+  source.includes("unsafeCast<HostShellReplyAlias>(raw)"),
+  `Expected planned non-null assertion for transparent alias over @:ts.type typedef:\n${source}`
+);
+assert.ok(
+  source.includes("Promise.resolve(value)"),
+  `Expected HostShellReply -> HostShellReplyAlias identity elision without unsafeCast:\n${source}`
+);
+assert.ok(
+  source.includes("unsafeCast<ModeSlot>(raw)"),
+  `Expected planned non-null assertion for extended typedef ModeSlot:\n${source}`
+);
 
 runTypeScriptMatrix(["-p", `${relative}/tsconfig.json`]);
 runTypeScriptMatrix(["-p", `${relative}/tsconfig.bundler.json`]);

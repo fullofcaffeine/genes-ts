@@ -2,7 +2,10 @@ import { PromiseResolveProbe } from "./out/typescript/PromiseResolveProbe.js";
 import type { Reply, ReplyWithNote } from "./out/typescript/PromiseResolveProbe.js";
 import type {
   HostReply,
+  HostShellReply,
+  HostShellReplyAlias,
   ModeReply,
+  ModeSlot,
   NativeRenamedReply,
   TsOptReply
 } from "./out/typescript/PromiseResolveCrossModule.js";
@@ -45,6 +48,18 @@ const chainedEnumLiteralPromise: Promise<ModeReply> =
   PromiseResolveProbe.completedChainedEnumLiteral();
 const chainedDirectModePromise: Promise<"fast" | "safe"> =
   PromiseResolveProbe.completedChainedDirectMode();
+const modeArrayPromise: Promise<Array<"fast" | "safe">> =
+  PromiseResolveProbe.completedModeArray(["fast"]);
+const hostShellAliasPromise: Promise<HostShellReplyAlias> =
+  PromiseResolveProbe.completedHostShellAlias({ status: "ok" });
+const hostShellValue: HostShellReply = { status: "ok" };
+const hostShellIdentityPromise: Promise<HostShellReplyAlias> =
+  PromiseResolveProbe.completedHostShellIdentity(hostShellValue);
+const modeSlotPromise: Promise<ModeSlot> =
+  PromiseResolveProbe.completedModeSlotFromStringSlot({
+    mode: "fast",
+    ok: true
+  });
 
 // @ts-expect-error Nullable Promise.resolve result must not satisfy non-null Promise<Reply>.
 const wrongNullable: Promise<Reply> = PromiseResolveProbe.completedNullable(null);
@@ -72,6 +87,10 @@ void [
   nativeRenamedPromise,
   chainedEnumLiteralPromise,
   chainedDirectModePromise,
+  modeArrayPromise,
+  hostShellAliasPromise,
+  hostShellIdentityPromise,
+  modeSlotPromise,
   wrongNullable,
   wrongExplicitNull
 ];

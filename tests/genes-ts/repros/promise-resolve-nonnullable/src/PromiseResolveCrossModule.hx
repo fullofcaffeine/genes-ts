@@ -33,6 +33,29 @@ typedef ModeReply = {
   final mode: Mode;
 }
 
+typedef ModeAlias = Mode;
+
+@:ts.type("{ readonly status: 'ok' | 'fail' }")
+typedef HostShellReply = {
+  final status: String;
+}
+
+typedef HostShellReplyAlias = HostShellReply;
+
+typedef GenericSlot<T> = {
+  final mode: T;
+}
+
+typedef ModeSlot = {
+  > GenericSlot<Mode>,
+  final ok: Bool;
+}
+
+typedef StringSlot = {
+  > GenericSlot<String>,
+  final ok: Bool;
+}
+
 /** Cross-module consumer and contract types for `Promise.resolve` boundary tests. */
 @:keep
 class PromiseResolveCrossModule {
