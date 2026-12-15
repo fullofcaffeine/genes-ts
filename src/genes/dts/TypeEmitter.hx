@@ -703,12 +703,8 @@ class TypeEmitter {
                 field))
               write('?');
             write(': ');
-            if (field.params.length > 0) {
-              write('<');
-              for (param in join(field.params, write.bind(', ')))
-                emitType(writer, param.t);
-              write('>');
-            }
+            if (field.params.length > 0)
+              emitParams(writer, [for (param in field.params) param.t], true);
             // Public property syntax and value nullability are separate facts:
             // the shared contract keeps ordinary Haxe optionals nullable while
             // projecting `@:ts.optional` and optional `Undefinable<T>` fields

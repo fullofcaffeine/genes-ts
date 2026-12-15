@@ -47,6 +47,13 @@ evaluation and values stay the same.
 - `InferredStaticFactory.hx` covers the ordinary inferred parameter.
 - `ConstrainedStaticFactory.hx` covers a retained parameter whose constraint
   names another parameter and a type imported from another module.
+- `StructureFieldGenericApi.hx` and `StructureFieldConstraintOnly.hx` cover
+  anonymous structure fields that declare their own type parameters
+  (unconstrained, structural constraint, imported constraint, constraint-only
+  import, and outer parameter referenced in a field constraint). They prove
+  those field-local parameters stay scoped inside the structure field rather
+  than leaking onto the enclosing static method, while keeping their `extends`
+  constraints and constraint imports in both TypeScript and classic `.d.ts`.
 - `CallableSignaturePlanProbe.hx` runs at macro time so it can inspect exact
   Haxe compiler identities. It proves two unrelated parameters both named `T`
   become `T` and `T_1`, constraints close transitively, ordinary declared

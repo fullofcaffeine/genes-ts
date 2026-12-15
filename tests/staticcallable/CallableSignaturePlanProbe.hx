@@ -77,6 +77,38 @@ class CallableSignaturePlanProbe {
       ownerParameter.t, [], false);
     require(propertyPlan.isEmpty(),
       "A static property incorrectly acquired callable type parameters");
+
+    final structureOwner = classType("tests.staticcallable.StructureFieldGenericApi");
+    final structureStatics = structureOwner.statics.get();
+    for (methodName in ["call", "wide", "importedConstraint"]) {
+      final field = structureStatics.filter(f -> f.name == methodName)[0];
+      final plan = CallableSignaturePlan.build(structureOwner, field.type,
+        field.params, true);
+      require(plan.isEmpty(),
+        'Structure-field type parameter leaked onto enclosing static $methodName');
+    }
+    final outerField = structureStatics.filter(f ->
+      f.name == "outerFromConstraint")[0];
+    final outerPlan = CallableSignaturePlan.build(structureOwner,
+      outerField.type, outerField.params, true);
+    require(outerPlan.parameters().length == 1
+      && outerPlan.parameters()[0].name == "Outer",
+      "outerFromConstraint leaked a structure-field parameter or lost Outer");
+
+    // A structure field whose own parameter's constraint mentions an enclosing
+    // class parameter must project ONLY that outer parameter onto a static.
+    final constrainedFromField = TFun([
+      {
+        name: "api",
+        opt: false,
+        t: outerField.type
+      }
+    ], outerField.type);
+    final outerOnlyPlan = CallableSignaturePlan.build(structureOwner,
+      constrainedFromField, [], true);
+    require(outerOnlyPlan.parameters().length == 1
+      && outerOnlyPlan.parameters()[0].name == "Outer",
+      "Free outer parameter in structure-field constraint was not projected cleanly");
     return macro null;
   }
 

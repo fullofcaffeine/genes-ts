@@ -366,8 +366,11 @@ different parameters share a name.
 
 `CallableSignaturePlan` examines the final typed function signature before
 printing. For a static callable, it finds every referenced compiler
-`KTypeParameter` that the method did not already declare, closes over any other
-parameters used by its constraints, and gives the resulting scope to both the
+`KTypeParameter` that the method did not already declare—treating each
+anonymous structure field's own `field.params` as locally bound inside that
+field while still walking their constraints for outer free parameters—closes
+over any other parameters used by its constraints, and gives the resulting
+scope to both the
 TypeScript implementation and classic declaration emitters:
 
 ```ts
