@@ -318,7 +318,7 @@ class CallableSignaturePlan {
    * different declaration positions, so they remain separate planned
    * parameters even when their readable names match.
    */
-  static function stableIdentity(parameter: ClassType): String {
+  public static function stableIdentity(parameter: ClassType): String {
     final position = Context.getPosInfos(parameter.pos);
     return ''
       + parameter.module

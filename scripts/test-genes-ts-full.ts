@@ -155,6 +155,12 @@ writeFileSync(
     "const fieldWide: number = StructureFieldGenericApi.wide({sel: <W extends {w: number}>(item: W) => item.w + 1});",
     "const fieldImported: string = StructureFieldGenericApi.importedConstraint({sel: <W extends StaticConstraint<string>>(item: W) => item.get()}, constrainedValue);",
     "const fieldOuter: string = StructureFieldGenericApi.outerFromConstraint<string>({sel: <W extends StaticConstraint<string>>(item: W) => item.get()}, constrainedValue);",
+    "const fieldOptional: number = StructureFieldGenericApi.optionalField({sel: <U>(item: U) => item}, 9);",
+    "const fieldOptionalOmitted: number = StructureFieldGenericApi.optionalField({}, 9);",
+    "const fieldTsOptional: number = StructureFieldGenericApi.tsOptionalField({sel: <U>(item: U) => item}, 11);",
+    "const fieldTsOptionalOmitted: number = StructureFieldGenericApi.tsOptionalField({}, 11);",
+    'const fieldSameNameOuter: string = StructureFieldGenericApi.sameNameOuter<string>({sel: <T_1>(_item: T_1, fallback: string) => fallback, tag: 3}, "outer");',
+    'const fieldTone: "calm" | "loud" = StructureFieldGenericApi.enumAbstractConstraint({sel: <W extends {tone: "calm" | "loud"}>(item: W) => item.tone});',
     "const fieldConstraintOnly: number = StructureFieldConstraintOnly.check({sel: <W extends StaticConstraint<string>>(item: W) => item.get().length}, true);",
     "// @ts-expect-error call must not acquire an outer <U> type parameter from its structure field",
     "const invalidFieldCallGeneric: number = StructureFieldGenericApi.call<number>({sel: <U>(item: U) => item}, 7);",
@@ -162,13 +168,16 @@ writeFileSync(
     "const invalidFieldWideGeneric: number = StructureFieldGenericApi.wide<{w: number}>({sel: <W extends {w: number}>(item: W) => item.w});",
     "// @ts-expect-error the structure field's inner constraint requires `{w: number}`",
     "const invalidFieldWideConstraint: number = StructureFieldGenericApi.wide({sel: (item: {w: string}) => item.w.length});",
+    "// @ts-expect-error sameNameOuter returns Outer (string), not number",
+    'const invalidFieldSameNameOuter: number = StructureFieldGenericApi.sameNameOuter<string>({sel: <T_1>(_item: T_1, fallback: string) => fallback, tag: 3}, "outer");',
     "// @ts-expect-error the projected wrap parameter remains string, not number",
     'const invalidWrapped: InferredStaticFactory<number> = InferredStaticFactory.wrap(new InferredStaticPayload("wrong"));',
     "// @ts-expect-error the ordinary declared method generic remains precise",
     'const invalidOrdinary: number = StaticCallableSignatureApi.ordinary("wrong");',
     "void wrapped; void ordinary; void constrained;",
     "void fieldGeneric; void fieldWide; void fieldImported; void fieldOuter; void fieldConstraintOnly;",
-    "void invalidFieldCallGeneric; void invalidFieldWideGeneric; void invalidFieldWideConstraint;",
+    "void fieldOptional; void fieldOptionalOmitted; void fieldTsOptional; void fieldTsOptionalOmitted; void fieldSameNameOuter; void fieldTone;",
+    "void invalidFieldCallGeneric; void invalidFieldWideGeneric; void invalidFieldWideConstraint; void invalidFieldSameNameOuter;",
     "void invalidWrapped; void invalidOrdinary;",
     "export {};",
     ""
@@ -502,7 +511,16 @@ for (const expectedSnippet of [
   "static importedConstraint(api: {",
   "sel: <W extends StaticConstraint<string>>(item: W) => string",
   "static outerFromConstraint<Outer>(api: {",
-  "sel: <W extends StaticConstraint<Outer>>(item: W) => Outer"
+  "sel: <W extends StaticConstraint<Outer>>(item: W) => Outer",
+  "static optionalField(api: {",
+  "sel?: (<U>(item: U) => U) | null",
+  "static tsOptionalField(api: {",
+  "sel?: (<U>(item: U) => U) | undefined",
+  "static sameNameOuter<T>(api: {",
+  "sel: <T_1>(item: T_1, fallback: T) => T",
+  "export type StructureFieldAction<T> =",
+  "export type ToneConstraintApi = {",
+  'tone: "calm" | "loud"'
 ]) {
   if (!structureFieldGenericOutput.includes(expectedSnippet)) {
     throw new Error(
@@ -510,7 +528,7 @@ for (const expectedSnippet of [
     );
   }
 }
-if (/static (?:call|wide|importedConstraint)</.test(structureFieldGenericOutput)) {
+if (/static (?:call|wide|importedConstraint|optionalField|tsOptionalField|enumAbstractConstraint|typedefEnumAbstractConstraint)</.test(structureFieldGenericOutput)) {
   throw new Error(
     "StructureFieldGenericApi.ts leaked a structure-field type parameter onto its enclosing static."
   );
@@ -518,6 +536,11 @@ if (/static (?:call|wide|importedConstraint)</.test(structureFieldGenericOutput)
 if (structureFieldGenericOutput.includes("outerFromConstraint<Outer = never")) {
   throw new Error(
     "StructureFieldGenericApi.ts treated Outer as unused despite its reference in a structure-field constraint."
+  );
+}
+if (structureFieldGenericOutput.includes("StructureFieldAction<T = never")) {
+  throw new Error(
+    "StructureFieldGenericApi.ts masked same-module enum parameter T with structure-field parameter T."
   );
 }
 const structureFieldConstraintOnlyOutput = readFileSync(

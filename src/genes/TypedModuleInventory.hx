@@ -356,8 +356,16 @@ class TypedModuleInventory {
               return;
             default:
           }
-          for (field in read.fields)
+          for (field in read.fields) {
+            for (param in field.params)
+              switch param.t {
+                case TInst(_.get() => {kind: KTypeParameter(constraints)}, _):
+                  for (constraint in constraints)
+                    visit(constraint, depth + 1);
+                default:
+              }
             visit(field.type, depth + 1);
+          }
         case TMono(ref):
           visit(ref.get(), depth + 1);
         case TDynamic(inner):

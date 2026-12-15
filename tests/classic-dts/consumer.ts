@@ -118,6 +118,26 @@ const fieldOuterStatic: string =
     { sel: <W extends StaticConstraint<string>>(item: W) => item.get() },
     constrainedStaticValue
   );
+const fieldOptionalStatic: number = StructureFieldGenericApi.optionalField(
+  { sel: <U>(item: U) => item },
+  9
+);
+const fieldOptionalOmittedStatic: number =
+  StructureFieldGenericApi.optionalField({}, 9);
+const fieldTsOptionalStatic: number = StructureFieldGenericApi.tsOptionalField(
+  { sel: <U>(item: U) => item },
+  11
+);
+const fieldTsOptionalOmittedStatic: number =
+  StructureFieldGenericApi.tsOptionalField({}, 11);
+const fieldSameNameOuterStatic: string =
+  StructureFieldGenericApi.sameNameOuter<string>(
+    {
+      sel: <T_1>(_item: T_1, fallback: string) => fallback,
+      tag: 3
+    },
+    "outer"
+  );
 const fieldConstraintOnlyStatic: number = StructureFieldConstraintOnly.check(
   { sel: <W extends StaticConstraint<string>>(item: W) => item.get().length },
   true
@@ -131,13 +151,28 @@ const invalidFieldWideConstraint: number = StructureFieldGenericApi.wide({
   // @ts-expect-error wide keeps its inner `{w: number}` constraint.
   sel: (item: { w: string }) => item.w.length
 });
+// @ts-expect-error sameNameOuter returns string, not number.
+const invalidFieldSameNameOuterStatic: number =
+  StructureFieldGenericApi.sameNameOuter<string>(
+    {
+      sel: <T_1>(_item: T_1, fallback: string) => fallback,
+      tag: 3
+    },
+    "outer"
+  );
 void fieldGenericStatic;
 void fieldWideStatic;
 void fieldImportedStatic;
 void fieldOuterStatic;
+void fieldOptionalStatic;
+void fieldOptionalOmittedStatic;
+void fieldTsOptionalStatic;
+void fieldTsOptionalOmittedStatic;
+void fieldSameNameOuterStatic;
 void fieldConstraintOnlyStatic;
 void invalidFieldGenericCall;
 void invalidFieldWideConstraint;
+void invalidFieldSameNameOuterStatic;
 
 // A rest parameter accepts zero values, so it cannot make the preceding Haxe
 // optional parameter required for classic declaration consumers.

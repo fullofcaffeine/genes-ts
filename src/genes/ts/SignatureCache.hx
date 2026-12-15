@@ -453,6 +453,17 @@ class SignatureCache {
       case TAnonymous(_.get() => anon):
         var found = false;
         for (field in anon.fields) {
+          for (param in field.params)
+            switch param.t {
+              case TInst(_.get() => {kind: KTypeParameter(constraints)}, _):
+                if (typesContainEnumAbstract(constraints, depth + 1, seen)) {
+                  found = true;
+                  break;
+                }
+              default:
+            }
+          if (found)
+            break;
           if (sourceTypeWithEnumAbstract(field.type, depth + 1, seen) != null) {
             found = true;
             break;
@@ -644,6 +655,13 @@ class SignatureCache {
         captureAnonFieldTypes(inner, owner, depth + 1);
       case TAnonymous(_.get() => anon):
         for (field in anon.fields) {
+          for (param in field.params)
+            switch param.t {
+              case TInst(_.get() => {kind: KTypeParameter(constraints)}, _):
+                for (constraint in constraints)
+                  captureAnonFieldTypes(constraint, owner, depth + 1);
+              default:
+            }
           // `@:ts.optional` means TS callers see omission/undefined, not null.
           // Capture literal unions from that emitted contract so the later
           // TypeEmitter cache does not reintroduce Haxe's optional-field Null.

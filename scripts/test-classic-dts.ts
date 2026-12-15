@@ -228,7 +228,13 @@ for (const expectedSnippet of [
   "static importedConstraint(api: {",
   "sel: <W extends StaticConstraint<string>>(item: W) => string",
   "static outerFromConstraint<Outer>(api: {",
-  "sel: <W extends StaticConstraint<Outer>>(item: W) => Outer"
+  "sel: <W extends StaticConstraint<Outer>>(item: W) => Outer",
+  "static optionalField(api: {",
+  "sel?: (<U>(item: U) => U) | null",
+  "static tsOptionalField(api: {",
+  "sel?: (<U>(item: U) => U) | undefined",
+  "static sameNameOuter<T>(api: {",
+  "sel: <T_1>(item: T_1, fallback: T) => T"
 ]) {
   if (!structureFieldGenericDeclaration.includes(expectedSnippet)) {
     throw new Error(
@@ -236,7 +242,7 @@ for (const expectedSnippet of [
     );
   }
 }
-if (/static (?:call|wide|importedConstraint)</.test(structureFieldGenericDeclaration)) {
+if (/static (?:call|wide|importedConstraint|optionalField|tsOptionalField)</.test(structureFieldGenericDeclaration)) {
   throw new Error(
     "Classic StructureFieldGenericApi.d.ts leaked a structure-field type parameter onto its enclosing static."
   );
