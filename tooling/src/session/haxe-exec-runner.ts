@@ -1,9 +1,19 @@
-import { readSync, writeSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { closeSync, fstatSync, readSync, writeSync } from "node:fs";
 import net, { type Socket } from "node:net";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { HAXE_ENVIRONMENT_PAYLOAD_LIMIT } from "./haxe-exec-contract.js";
+import {
+  HAXE_ENVIRONMENT_PAYLOAD_LIMIT,
+  HAXE_HOST_LIFELINE_ARGUMENT,
+  HAXE_HOST_LIFELINE_FD,
+} from "./haxe-exec-contract.js";
 import { inspectNativeExecutable } from "./haxe-launch.js";
+
+const WATCHDOG = fileURLToPath(
+  new URL("./haxe-exec-watchdog.js", import.meta.url),
+);
 
 class SafeRunnerError extends Error {}
 
@@ -131,12 +141,46 @@ function recoverableExecve(): NonNullable<typeof process.execve> {
   );
 }
 
+/**
+ * Starts the watchdog that stops Haxe when the host dies, then closes this
+ * helper's copy of the lifeline, so that Haxe does not inherit it.
+ *
+ * The watchdog is a child of this process, which becomes Haxe; see
+ * `haxe-exec-watchdog.ts` for why that makes its signal safe. It runs with
+ * an empty environment and the root folder as its working folder, so it
+ * reads no host configuration and holds no project folder open. When it
+ * cannot start, the launch fails instead of starting a Haxe process that
+ * could outlive its host.
+ */
+function startHostWatchdog(): void {
+  try {
+    fstatSync(HAXE_HOST_LIFELINE_FD);
+  } catch {
+    throw new SafeRunnerError("Haxe host lifeline is unavailable");
+  }
+  const watchdog = spawn(process.execPath, [WATCHDOG, String(process.pid)], {
+    cwd: "/",
+    env: {},
+    shell: false,
+    stdio: [HAXE_HOST_LIFELINE_FD, "ignore", "ignore"],
+    windowsHide: true,
+  });
+  // A failed spawn also reports an asynchronous error event; the launch
+  // has already failed by then, so that event must not end the helper.
+  watchdog.on("error", () => {});
+  if (watchdog.pid === undefined) {
+    throw new SafeRunnerError("Haxe host watchdog could not start");
+  }
+  closeSync(HAXE_HOST_LIFELINE_FD);
+}
+
 function execute(
   execve: NonNullable<typeof process.execve>,
   executable: string,
   args: readonly string[],
   environment: Record<string, string>,
   control?: Socket,
+  hostLifeline = false,
 ): void {
   const replace = (): void => {
     if (inspectNativeExecutable(executable, process.platform) === "not-native") {
@@ -144,6 +188,7 @@ function execute(
         "Haxe executable must be a native current-platform image",
       );
     }
+    if (hostLifeline) startHostWatchdog();
     execve(executable, [executable, ...args], environment);
   };
   if (control === undefined) {
@@ -171,15 +216,26 @@ function execute(
 }
 
 try {
-  const [controlPath, payloadLengthText, executable, ...args] =
-    process.argv.slice(2);
+  const helperArgs = process.argv.slice(2);
+  // `launchHaxe` passes a lifeline; `runHaxeSync` does not (see there).
+  const hostLifeline = helperArgs[0] === HAXE_HOST_LIFELINE_ARGUMENT;
+  const [controlPath, payloadLengthText, executable, ...args] = hostLifeline
+    ? helperArgs.slice(1)
+    : helperArgs;
   const payloadLength = environmentPayloadLength(payloadLengthText);
   if (executable === undefined || !path.isAbsolute(executable)) {
     throw new SafeRunnerError("Haxe executable must be an absolute path");
   }
   const execve = recoverableExecve();
   if (controlPath === "-") {
-    execute(execve, executable, args, environmentFromStdin(payloadLength));
+    execute(
+      execve,
+      executable,
+      args,
+      environmentFromStdin(payloadLength),
+      undefined,
+      hostLifeline,
+    );
   } else {
     if (controlPath === undefined || !path.isAbsolute(controlPath)) {
       throw new SafeRunnerError("Haxe raw-exec control path is invalid");
@@ -194,7 +250,7 @@ try {
         // READY means the bounded launch input is validated. The write callback
         // rechecks native process shape immediately before execve. The socket
         // closes on replacement; a failed check or exec appends fixed ERROR.
-        execute(execve, executable, args, environment, control);
+        execute(execve, executable, args, environment, control, hostLifeline);
       } catch (error) {
         finishFailure(error, control);
       }
