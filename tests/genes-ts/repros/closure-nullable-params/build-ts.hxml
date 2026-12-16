@@ -1,0 +1,7 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/closure-nullable-params/src
+-main ClosureNullableParamsProbe
+-D genes.ts
+-D genes.ts.minimal_runtime
+-D genes.lexical_binding_inventory
+-js tests/genes-ts/repros/closure-nullable-params/out/typescript/index.ts

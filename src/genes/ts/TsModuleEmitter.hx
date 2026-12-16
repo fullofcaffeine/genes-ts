@@ -3264,6 +3264,42 @@ class TsModuleEmitter extends JsModuleEmitter {
     return TypeUtil.isHaxeNumberLike(t);
   }
 
+  /**
+   * Whether an operand of a numeric/relational operator needs a TS-only
+   * `Register.unsafeCast<number>(...)` bridge because it is nullable in Haxe
+   * and not already proved non-null by `TsNarrowingPlan`.
+   */
+  function needsNullableNumericOperandCast(expr: TypedExpr): Bool {
+    return TypeUtil.isNullableHaxeNumber(expr.t) && !isNarrowedNonNull(expr);
+  }
+
+  /** Emits a numeric operand, wrapping it in `Register.unsafeCast<number>` when planned. */
+  function emitNullableNumericOperand(expr: TypedExpr, castToNumber: Bool,
+      ?op: Binop): Void {
+    if (castToNumber) {
+      write(runtimeTypeAccessor(TypeUtil.registerType));
+      write('.unsafeCast<number>(');
+      emitValue(expr);
+      write(')');
+    } else if (op != null) {
+      emitBinopOperand(op, expr);
+    } else {
+      emitValue(expr);
+    }
+  }
+
+  /**
+   * Whether expanding `lhs op= rhs` to `lhs = Register.unsafeCast<number>(lhs) op rhs`
+   * requires parentheses around `rhs` to preserve compound-assignment grouping.
+   */
+  static function needsAssignOpRhsParens(rhs: TypedExpr): Bool {
+    return switch rhs.expr {
+      case TMeta(_, inner) | TCast(inner, null): needsAssignOpRhsParens(inner);
+      case TBinop(_, _, _) | TIf(_, _, _) | TFunction(_): true;
+      default: false;
+    };
+  }
+
   static function isVoidLike(t: Type): Bool {
     return switch haxe.macro.Context.followWithAbstracts(t) {
       case TAbstract(_.get() => {pack: [], name: "Void"}, _):
@@ -3653,25 +3689,6 @@ class TsModuleEmitter extends JsModuleEmitter {
         // honestly nullable at the public boundary.
         emitCall(callee, params, true);
         write('!');
-      case TBinop(op = OpGt | OpGte | OpLt | OpLte, e1, e2)
-        if ((typeAllowsNull(e1.t) && isNumberLike(e1.t))
-          || (typeAllowsNull(e2.t) && isNumberLike(e2.t))):
-        // See `emitExpr` for rationale.
-        inline function emitOperand(expr: TypedExpr) {
-          if (typeAllowsNull(expr.t) && isNumberLike(expr.t)) {
-            write(runtimeTypeAccessor(TypeUtil.registerType));
-            write('.unsafeCast<number>(');
-            emitValue(expr);
-            write(')');
-          } else {
-            emitBinopOperand(op, expr);
-          }
-        }
-        emitOperand(e1);
-        writeSpace();
-        writeBinop(op);
-        writeSpace();
-        emitOperand(e2);
       case TIf(cond, thenExpr, elseExpr):
         final expected = currentExpectedValueType;
         emitRawSyntaxGroupedValue(cond);
@@ -3888,6 +3905,41 @@ class TsModuleEmitter extends JsModuleEmitter {
         write('>(');
         emitValueWithExpectedType(null, bridge.source);
         write(')');
+      case TBinop(op = OpAssignOp(innerOp), lhs, rhs)
+        if (TypeUtil.isNumericCoercingBinop(innerOp, e.t)):
+        final castLeft = TypeUtil.isSimpleNullableNumericLocal(lhs)
+          && !isNarrowedNonNull(lhs);
+        final castRight = needsNullableNumericOperandCast(rhs);
+        if (castLeft) {
+          emitAssignmentTargetForOperation(e, lhs);
+          write(' = ');
+          emitNullableNumericOperand(lhs, true);
+          writeSpace();
+          writeBinop(innerOp);
+          writeSpace();
+          if (castRight) {
+            emitNullableNumericOperand(rhs, true);
+          } else {
+            final groupRhs = needsAssignOpRhsParens(rhs);
+            if (groupRhs)
+              write('(');
+            emitValueWithExpectedType(lhs.t, rhs);
+            if (groupRhs)
+              write(')');
+          }
+        } else if (castRight) {
+          emitAssignmentTargetForOperation(e, lhs);
+          writeSpace();
+          writeBinop(op);
+          writeSpace();
+          emitNullableNumericOperand(rhs, true);
+        } else {
+          emitAssignmentTargetForOperation(e, lhs);
+          writeSpace();
+          writeBinop(op);
+          writeSpace();
+          emitValueWithExpectedType(lhs.t, rhs);
+        }
       case TBinop(op = OpAssign | OpAssignOp(_), lhs, rhs):
         emitAssignmentTargetForOperation(e, lhs);
         writeSpace();
@@ -3912,6 +3964,14 @@ class TsModuleEmitter extends JsModuleEmitter {
         } else {
           writeUnop(op);
           emitPlannedIndexedTarget(decision);
+        }
+      case TUnop(op, postFix, operand)
+        if (TypeUtil.isNumericCoercingUnop(op, postFix)):
+        if (needsNullableNumericOperandCast(operand)) {
+          writeUnop(op);
+          emitNullableNumericOperand(operand, true);
+        } else {
+          super.emitExpr(e);
         }
       case TField(_, f)
         if (!inAssignTarget && isOptionalField(f) && isNarrowedOptionalField(e)):
@@ -4084,27 +4144,23 @@ class TsModuleEmitter extends JsModuleEmitter {
         throw 'Unhandled try/catch, please report';
       case TFunction(f):
         emitFunctionExpression(e, f);
-      case TBinop(op = OpGt | OpGte | OpLt | OpLte, e1, e2)
-        if ((typeAllowsNull(e1.t) && isNumberLike(e1.t))
-          || (typeAllowsNull(e2.t) && isNumberLike(e2.t))):
-        // Relational operators on nullable numbers are allowed in Haxe but
-        // rejected by TS `strictNullChecks`. Cast to `number` to preserve JS
-        // coercion semantics (`null > 0` is `false`, etc).
-        inline function emitOperand(expr: TypedExpr) {
-          if (typeAllowsNull(expr.t) && isNumberLike(expr.t)) {
-            write(runtimeTypeAccessor(TypeUtil.registerType));
-            write('.unsafeCast<number>(');
-            emitValue(expr);
-            write(')');
-          } else {
-            emitBinopOperand(op, expr);
-          }
+      case TBinop(op, e1, e2) if (TypeUtil.isNumericCoercingBinop(op, e.t)):
+        final castLeft = needsNullableNumericOperandCast(e1);
+        final castRight = needsNullableNumericOperandCast(e2);
+        if (!castLeft && !castRight) {
+          super.emitExpr(e);
+        } else {
+          // Numeric and relational operators on nullable numbers are allowed
+          // in Haxe but rejected by TS `strictNullChecks`. Cast un-narrowed
+          // operands to `number` to preserve JS coercion semantics (`null + 2`
+          // is `2`, `null > 0` is `false`, etc.) while keeping narrowed locals
+          // and string concatenation cast-free.
+          emitNullableNumericOperand(e1, castLeft, op);
+          writeSpace();
+          writeBinop(op);
+          writeSpace();
+          emitNullableNumericOperand(e2, castRight, op);
         }
-        emitOperand(e1);
-        writeSpace();
-        writeBinop(op);
-        writeSpace();
-        emitOperand(e2);
       case TBinop(op = OpEq | OpNotEq, e1, e2)
         if (isNullConst(e1) || isNullConst(e2)):
         emitValueWithPlainNull(e1);

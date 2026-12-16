@@ -1,0 +1,4 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/closure-nullable-params/src
+-main ClosureNullableParamsProbe
+-js tests/genes-ts/repros/closure-nullable-params/out/classic/index.js

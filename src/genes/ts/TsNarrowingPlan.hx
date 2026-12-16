@@ -57,6 +57,8 @@ enum TsNarrowProofKind {
   MapExistsGuard;
   MapKeyIteration;
   NarrowedInitializer;
+  DefaultParameter;
+  NarrowedAssignment;
 }
 
 /** Describes the exact mutation that ended a previously valid fact. */
@@ -681,19 +683,30 @@ private final class TsNarrowingPlanBuilder {
   function analyzeMemberRoot(expression: TypedExpr): Void {
     switch expression.expr {
       case TFunction(func):
-        analyzeFunctionScope(func.expr);
+        analyzeFunctionScope(func.expr, func.args);
       default:
         analyzeFunctionScope(expression);
     }
   }
 
-  function analyzeFunctionScope(expression: TypedExpr): Void {
+  function analyzeFunctionScope(expression: TypedExpr,
+      ?args: Array<{v: TVar, value: Null<TypedExpr>}>): Void {
     final previousFunction = functionOrdinal;
     final previousExpression = expressionOrdinal;
     functionOrdinal = nextFunctionOrdinal;
     nextFunctionOrdinal++;
     expressionOrdinal = 0;
-    analyze(expression, new TsNarrowingState());
+    var initialState = new TsNarrowingState();
+    if (args != null) {
+      for (arg in args) {
+        if (arg.value != null && isNonNullDefaultConstant(arg.value)
+          && isNarrowableLocalVariable(arg.v)) {
+          initialState = initialState.addFact(new TsNarrowFact(LocalValue(arg.v.id),
+            DefaultParameter, arg.value.pos));
+        }
+      }
+    }
+    analyze(expression, initialState);
     functionOrdinal = previousFunction;
     expressionOrdinal = previousExpression;
   }
@@ -736,7 +749,7 @@ private final class TsNarrowingPlanBuilder {
       case TFor(variable, iteratorExpression, body):
         analyzeFor(variable, iteratorExpression, body, state);
       case TFunction(func):
-        analyzeFunctionScope(func.expr);
+        analyzeFunctionScope(func.expr, func.args);
         new TsNarrowFlow(state.copy());
       case TReturn(value):
         final valueFlow = value == null ? new TsNarrowFlow(state.copy()) : analyze(value,
@@ -749,8 +762,8 @@ private final class TsNarrowingPlanBuilder {
         new TsNarrowFlow(null);
       case TVar(variable, initializer):
         analyzeVariable(expression, variable, initializer, state);
-      case TBinop(OpAssign | OpAssignOp(_), left, right):
-        analyzeAssignment(expression, left, right, state);
+      case TBinop(op = OpAssign | OpAssignOp(_), left, right):
+        analyzeAssignment(expression, op, left, right, state);
       case TBinop(op = OpBoolAnd | OpBoolOr, left, right):
         analyzeShortCircuit(op, left, right, state);
       case TUnop(OpIncrement | OpDecrement, _, target):
@@ -828,9 +841,16 @@ private final class TsNarrowingPlanBuilder {
       afterCondition.addFacts(facts.whenTrue));
     final elseFlow = elseExpression == null ? new TsNarrowFlow(afterCondition.addFacts(facts.whenFalse)) : analyze(elseExpression,
       afterCondition.addFacts(facts.whenFalse));
-    final thenNormal = thenFlow.normal == null ? null : thenFlow.normal.removeFacts(facts.whenTrue);
-    final elseNormal = elseFlow.normal == null ? null : elseFlow.normal.removeFacts(facts.whenFalse);
-    return new TsNarrowFlow(TsNarrowingState.join(thenNormal, elseNormal),
+    final normal = if (thenFlow.normal != null && elseFlow.normal != null) {
+      // When both branches reach the join point, intersection keeps only facts
+      // proved on every incoming path (for example `if (a == null) a = 1;`).
+      TsNarrowingState.join(thenFlow.normal, elseFlow.normal);
+    } else {
+      final thenNormal = thenFlow.normal == null ? null : thenFlow.normal.removeFacts(facts.whenTrue);
+      final elseNormal = elseFlow.normal == null ? null : elseFlow.normal.removeFacts(facts.whenFalse);
+      TsNarrowingState.join(thenNormal, elseNormal);
+    };
+    return new TsNarrowFlow(normal,
       appendEffects(conditionFlow.effects,
         appendEffects(thenFlow.effects, elseFlow.effects)));
   }
@@ -918,8 +938,9 @@ private final class TsNarrowingPlanBuilder {
     return new TsNarrowFlow(normal, initializerFlow.effects);
   }
 
-  function analyzeAssignment(expression: TypedExpr, left: TypedExpr,
-      right: TypedExpr, state: TsNarrowingState): TsNarrowFlow {
+  function analyzeAssignment(expression: TypedExpr, op: Binop,
+      left: TypedExpr, right: TypedExpr,
+      state: TsNarrowingState): TsNarrowFlow {
     final leftFlow = analyze(left, state);
     final afterLeft = leftFlow.normal == null ? new TsNarrowingState() : leftFlow.normal;
     final rightFlow = analyze(right, afterLeft);
@@ -930,6 +951,16 @@ private final class TsNarrowingPlanBuilder {
       return new TsNarrowFlow(normal, effects);
     normal = normal.apply(effect);
     effects.push(effect);
+    if (op == OpAssign) {
+      switch unwrap(left).expr {
+        case TLocal(variable)
+          if (isNarrowableLocalVariable(variable)
+            && isGuaranteedNonNullValue(right, afterLeft)):
+          normal = normal.addFact(new TsNarrowFact(LocalValue(variable.id),
+            NarrowedAssignment, expression.pos));
+        default:
+      }
+    }
     return new TsNarrowFlow(normal, effects);
   }
 
@@ -1327,6 +1358,107 @@ private final class TsNarrowingPlanBuilder {
       case TConst(TNull): true;
       default: false;
     }
+  }
+
+  /**
+   * Whether a default parameter initializer is a non-null literal constant
+   * that `ExprEmitter.getFunctionBody` guards with `if (arg == null) arg = c;`.
+   */
+  static function isNonNullDefaultConstant(expression: TypedExpr): Bool {
+    return switch unwrap(expression).expr {
+      case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)): true;
+      default: false;
+    };
+  }
+
+  /** Whether a Haxe local variable is a plain nullable binding without overrides. */
+  static function isNarrowableLocalVariable(variable: TVar): Bool {
+    final contract = NullishContract.forType(variable.t);
+    return contract.haxeAllowsNull && !contract.preservesUndefined
+      && !contract.dynamicBoundary && !variable.meta.has(':ts.type')
+      && !variable.meta.has(':genes.type');
+  }
+
+  /**
+   * Fail-closed check that an assigned right-hand side is non-null in strict
+   * TypeScript so `if (a == null) a = rhs;` narrows `a` identically in both
+   * `TsNarrowingPlan` and TypeScript control-flow analysis.
+   */
+  static function isGuaranteedNonNullValue(expression: TypedExpr,
+      state: TsNarrowingState): Bool {
+    final unwrapped = unwrap(expression);
+    if (isNullConstant(unwrapped) || isRawSyntaxExpression(unwrapped))
+      return false;
+    if (isKnownInState(unwrapped, state))
+      return true;
+    switch unwrapped.expr {
+      case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) |
+        TObjectDecl(_) | TArrayDecl(_) | TNew(_, _, _) | TFunction(_):
+        return true;
+      case TArray(_, _):
+        return false;
+      case TLocal(variable):
+        if (variable.meta.has(':ts.type') || variable.meta.has(':genes.type'))
+          return false;
+        final declared = NullishContract.forType(variable.t);
+        if (declared.haxeAllowsNull || declared.preservesUndefined
+          || declared.dynamicBoundary)
+          return false;
+      case TField(_, FDynamic(_)):
+        return false;
+      case TField(_, field):
+        if (isOptionalField(field) || fieldHasExplicitTsType(field))
+          return false;
+      case TCall({expr: TField(_, field)}, _):
+        if (fieldHasExplicitTsReturnOrType(field))
+          return false;
+      case TCall({expr: TLocal(calleeLocal)}, _):
+        if (calleeLocal.meta.has(':ts.type')
+          || calleeLocal.meta.has(':genes.type'))
+          return false;
+      default:
+    }
+    final contract = NullishContract.forType(unwrapped.t);
+    if (contract.haxeAllowsNull || contract.preservesUndefined
+      || contract.dynamicBoundary)
+      return false;
+    return switch Context.follow(unwrapped.t) {
+      case TMono(ref) if (ref.get() == null): false;
+      case TDynamic(_): false;
+      default: true;
+    };
+  }
+
+  static function isRawSyntaxExpression(expression: TypedExpr): Bool {
+    return switch expression.expr {
+      case TCall({expr: TIdent('__js__')}, _):
+        true;
+      case TCall({
+        expr: TField(_,
+          FStatic(_.get() => {module: 'js.Syntax'}, _.get() => {name: 'code'}))
+      }, _):
+        true;
+      default:
+        false;
+    };
+  }
+
+  static function fieldHasExplicitTsType(field: FieldAccess): Bool {
+    return switch field {
+      case FInstance(_, _, cf) | FStatic(_, cf) | FAnon(cf): final meta = cf.get()
+          .meta; meta.has(':ts.type') || meta.has(':genes.type');
+      default:
+        false;
+    };
+  }
+
+  static function fieldHasExplicitTsReturnOrType(field: FieldAccess): Bool {
+    return switch field {
+      case FInstance(_, _, cf) | FStatic(_, cf) | FAnon(cf): final meta = cf.get()
+          .meta; meta.has(':ts.returnType') || meta.has(':genes.returnType') || meta.has(':ts.type') || meta.has(':genes.type');
+      default:
+        false;
+    };
   }
 
   static function unwrap(expression: TypedExpr): TypedExpr {
