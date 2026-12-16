@@ -1155,6 +1155,25 @@ Limits:
   existing files whose headers cannot be read fail closed. On Windows, tooling
   starts the canonical `.exe` directly with
   structured arguments and `shell: false`.
+- On POSIX (macOS and Linux), the Haxe processes that tooling starts stop
+  when the host process dies, also when only the host gets `SIGKILL` and no
+  cleanup code can run. Before, a busy compiler server or cold build kept
+  running until its request ended, and a busy server kept its lease from the
+  next session. Each launch gets a lifeline: one end of a socket pair whose
+  other end only the host holds. Just before the handoff becomes Haxe, it
+  starts a small Node watchdog that reads the lifeline. The system closes the
+  host's end when the host exits, so the watchdog sees the end of its input at
+  once, without polling, and stops Haxe with `SIGKILL`. The watchdog is a child
+  of the process that becomes Haxe, and it signals only while Haxe is still its
+  parent, so it cannot signal a process that later gets the same number. The
+  host releases the lifeline when Haxe exits, and the watchdog then exits too.
+  If the watchdog cannot start, the launch fails. Cost: one idle watchdog
+  process beside each running Haxe process (about 16 MB of private memory
+  on macOS), started in parallel with Haxe; it adds no work to a request.
+  `runHaxeSync` and Windows launches have no watchdog. A process group
+  signal (for example Ctrl-C in a terminal) still reaches Haxe directly.
+  `src/session-host-death-test.ts` sends `SIGKILL` to a host whose stdio
+  server and cold build are busy, and checks that both stop within 5 s.
 - Only files named by the exact compiler ownership manifest can become owned
   or stale. An unrelated file beside generated output is preserved. If a new
   generated path is already occupied by an unowned file, publication fails
