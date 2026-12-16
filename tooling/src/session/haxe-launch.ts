@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import {
   HAXE_ENVIRONMENT_PAYLOAD_LIMIT,
   HAXE_ENVIRONMENT_TEXT_LIMIT,
+  HAXE_HOST_LIFELINE_ARGUMENT,
 } from "./haxe-exec-contract.js";
 
 const RUNNER = fileURLToPath(new URL("./haxe-exec-runner.js", import.meta.url));
@@ -536,6 +537,15 @@ function rawExecHandoff(
  * never interpreted as a script. Child exit or server readiness remains the
  * final success evidence. Windows creates the canonical native `.exe`
  * directly.
+ *
+ * On POSIX, Haxe also stops when this host process dies, even by SIGKILL,
+ * which runs no cleanup code. The child gets a fourth descriptor, a socket
+ * pair end whose other end only this process holds (the lifeline). Just
+ * before the replacement, the helper starts a small watchdog process that
+ * reads the lifeline and stops Haxe when it ends (`haxe-exec-watchdog.ts`).
+ * The system closes this end when the host exits, so no process polls.
+ * This end is released when the child exits; release it earlier and the
+ * watchdog stops Haxe. Windows has no such watchdog.
  */
 export function launchHaxe(
   executable: string,
@@ -566,6 +576,7 @@ export function launchHaxe(
       [
         ...RUNNER_NODE_FLAGS,
         RUNNER,
+        HAXE_HOST_LIFELINE_ARGUMENT,
         control.path,
         String(Buffer.byteLength(environment)),
         executable,
@@ -579,7 +590,8 @@ export function launchHaxe(
         env: {},
         shell: false,
         windowsHide: true,
-        stdio: ["pipe", options.stdout, options.stderr],
+        // The fourth descriptor is the lifeline (`HAXE_HOST_LIFELINE_FD`).
+        stdio: ["pipe", options.stdout, options.stderr, "pipe"],
       },
     );
   } catch (error) {
@@ -587,6 +599,13 @@ export function launchHaxe(
     const message = error instanceof Error ? error.message : String(error);
     throw new HaxeLaunchError(message);
   }
+  // No byte crosses the lifeline. Releasing it only after the exit keeps the
+  // watchdog from stopping a live Haxe process, and lets the `close` event
+  // follow. (After a failed spawn, Node gives the stdio streams no handle.)
+  const lifeline = child.stdio[3];
+  child.once("exit", () => {
+    lifeline?.destroy();
+  });
   const handoff = control.handoff(child);
   if (options.stdin === "pipe") {
     // The helper reads exactly the declared byte count, so later bytes on the
@@ -598,7 +617,14 @@ export function launchHaxe(
   return Object.freeze({ child, handoff });
 }
 
-/** Runs a bounded synchronous Haxe command through the same launch authority. */
+/**
+ * Runs a bounded synchronous Haxe command through the same launch authority.
+ *
+ * It has no lifeline (see `launchHaxe`): `spawnSync` waits until every pipe
+ * of the child closes, and the watchdog would hold the lifeline open until
+ * this call returned. The call blocks this host until Haxe exits or
+ * `timeoutMs` passes.
+ */
 export function runHaxeSync(
   executable: string,
   args: readonly string[],
