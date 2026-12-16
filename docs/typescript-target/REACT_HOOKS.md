@@ -71,13 +71,11 @@ The explicit `<LabelFormatter>` is required. `setFormatter` has React's own
 parameters, also when it is nullable, TypeScript can match the updater member
 and infer `string`, and strict TypeScript then rejects the call with TS2345.
 Zero-parameter function types such as `() => void` infer correctly. Genes
-prints the same State type that it prints on `useState<T>`, so TypeScript does
-not have to infer it. A State local that
-stays a tuple (for example, one passed to another function) keeps the call
-`replaceCallable(state[1], next)` without a type argument. That dispatcher has
-genes' own `SetStateAction` alias, from which TypeScript reads `T` when the
-State and the replacement have the same type. A nullable function-valued State
-on that path is not covered by a fixture yet (genes-igbu).
+prints the same State type that it prints on `useState<T>` for both projected
+dispatchers (`replaceCallable<T>(setFormatter, next)`) and whole-State tuple
+fallbacks (`replaceCallable<T>(state[1], next)`), so TypeScript never has to
+infer `T` from React's updater union or from a narrower replacement such as a
+non-null function or `null` passed into a nullable `State<Null<LabelFormatter>>`.
 Classic JavaScript and JSX output emit the same call without type syntax. The
 React Hooks fixture checks strict `tsc` and runs the stored function through
 React's server renderer to prove that React never calls it as an updater.

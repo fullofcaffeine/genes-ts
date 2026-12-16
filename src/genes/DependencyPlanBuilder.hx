@@ -655,6 +655,10 @@ class DependencyPlanBuilder {
       final type: Type;
       final pos: Position;
     }> = [];
+    final callableReplacementTypes: Array<{
+      final type: Type;
+      final pos: Position;
+    }> = [];
 
     function visitExpressionTypes(expression: TypedExpr): Void {
       if (expression == null)
@@ -691,6 +695,14 @@ class DependencyPlanBuilder {
               type: marker.resultType,
               pos: expression.pos
             });
+          if (genes.react.ReactStateProjectionPlan.isCallableReplacementCall(expression)) {
+            final replacementType = module.reactStateProjectionPlan.callableReplacementType(expression);
+            if (replacementType != null)
+              callableReplacementTypes.push({
+                type: replacementType,
+                pos: expression.pos
+              });
+          }
         default:
       }
       genes.incremental.RequestMeasure.plannerNode();
@@ -713,10 +725,14 @@ class DependencyPlanBuilder {
       if (expression == null)
         return;
       undefinablePresentTypes.resize(0);
+      callableReplacementTypes.resize(0);
       visitExpressionTypes(expression);
       for (marker in undefinablePresentTypes)
         collector.collect(marker.type, 'type.undefinable-present-assertion',
           marker.pos);
+      for (replacement in callableReplacementTypes)
+        collector.collect(replacement.type, 'type.react-callable-replacement',
+          replacement.pos);
     }
 
     function collectSignature(field: Field): Void {

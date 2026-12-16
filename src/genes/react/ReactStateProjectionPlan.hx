@@ -6,6 +6,7 @@ import haxe.macro.Context;
 import haxe.macro.Expr.Binop;
 import haxe.macro.Expr.Unop;
 import haxe.macro.Type;
+import genes.ExplicitTypeArguments;
 import genes.LexicalBindingUsePlan.LexicalBindingProfile;
 import genes.LexicalBindingUsePlan.LexicalBindingRequest;
 import genes.Module;
@@ -192,51 +193,86 @@ final class ReactStateProjectionPlan {
   }
 
   /**
-   * Returns the State value type that a projected callable replacement must
-   * name as its explicit TypeScript type argument.
+   * Returns the State value type that a callable replacement must name as its
+   * explicit TypeScript type argument.
    *
    * Why: `State.set(next)` lowers a possibly callable `next` to
    * `StateRuntime.replaceCallable(dispatch, next)`, declared as
    * `replaceCallable<Value>(dispatch: Dispatch<SetStateAction<Value>>,
-   * next: Value)`. A whole-State local passes `state[1]`, whose type is
-   * genes' own `Dispatch<SetStateAction<T>>` alias, so TypeScript reads `T`
-   * straight from the matching alias. A projected local passes React's native
-   * `setState` instead. React's `SetStateAction<T>` is a different alias with
-   * the same shape, `T | ((prevState: T) => T)`, so TypeScript compares the
-   * union members structurally. When `T` is itself a function such as
-   * `(text: string) => string`, the updater member wins and TypeScript selects
-   * `string`, then rejects the call (TS2345).
+   * next: Value)`.
    *
-   * What: for a `replaceCallable` call whose dispatcher argument is an
-   * admitted projected dispatcher, this returns the same declaration-owned
-   * value type that the projected `useState<T>(...)` call already prints.
-   * The emitter then writes `replaceCallable<T>(setState, next)`, so the type
-   * no longer depends on TypeScript inference. Every other call returns
-   * `null` and keeps its current output, including whole-State fallbacks.
+   * - A projected local passes React's native `setState`, whose
+   *   `SetStateAction<T>` alias is distinct from genes' own alias; when `T` is
+   *   a function such as `(text: string) => string`, structural matching can
+   *   pick the updater arm and infer `string`, then reject the call (TS2345).
+   * - A whole-State fallback passes `state[1]`, whose type is genes'
+   *   `Dispatch<SetStateAction<T>>`, which is invariant in `T`. When `T` is
+   *   nullable (e.g. `LabelFormatter | null`) and `next` is narrower
+   *   (`LabelFormatter` or `null`), TypeScript can infer `Value` from `next`
+   *   and reject `state[1]` with TS2345.
    *
-   * How: the dispatcher argument is looked up in the frozen exact-access map
-   * first. The plan admits a dispatcher in argument position only for the
-   * exact helper, so ordinary calls stop after one map lookup. The callee is
-   * still checked against the same helper declaration before a type is
-   * granted. The type was validated by `ReactStateInitializationPlan` and is
-   * already among the module's referenced types, so printing it adds no
-   * import or dependency decision.
+   * What: for a `replaceCallable` call whose dispatcher is an admitted
+   * projected dispatcher, this returns the declaration-owned value type from
+   * `ReactStateInitializationPlan`. For any other exact `replaceCallable` call
+   * (whole-State `state[1]` fallback locals, parameters, fields, or generic
+   * helpers), this recovers the instantiated `Value` from the typed callee when
+   * it is a precise TypeScript type argument. Broad/unresolved types (`Dynamic`,
+   * `Any`, unbound monomorphs) return `null` and fail closed.
+   *
+   * How: `isCallableReplacementCall` gates the exact helper declaration before
+   * reading either plan. `DependencyPlanBuilder` queries this same method so
+   * any type printed on a whole-State fallback call is collected before imports
+   * are allocated.
    */
+  public static function isCallableReplacementCall(call: Null<TypedExpr>): Bool {
+    if (call == null)
+      return false;
+    return switch call.expr {
+      case TCall(callee, arguments) if (arguments.length >= 2):
+        ReactStateProjectionPlanBuilder.isExactCallableReplacement(callee);
+      default:
+        false;
+    };
+  }
+
   public function callableReplacementType(call: Null<TypedExpr>): Null<Type> {
-    if (call == null || !containsDispatcher)
+    if (call == null)
       return null;
     final parts = switch call.expr {
-      case TCall(callee, arguments) if (arguments.length > 0):
+      case TCall(callee, arguments) if (arguments.length >= 2):
         {callee: callee, dispatcher: arguments[0]};
       default:
         return null;
     }
-    final access = projectedAccessThroughShells(parts.dispatcher);
-    if (access == null || access.access != Dispatcher)
-      return null;
     if (!ReactStateProjectionPlanBuilder.isExactCallableReplacement(parts.callee))
       return null;
-    return declaredValueType(access.local);
+    if (containsDispatcher) {
+      final access = projectedAccessThroughShells(parts.dispatcher);
+      if (access != null && access.access == Dispatcher) {
+        final declared = declaredValueType(access.local);
+        if (declared != null)
+          return declared;
+      }
+    }
+    return fallbackCallableReplacementType(parts.callee.t);
+  }
+
+  static function fallbackCallableReplacementType(calleeType: Type,
+      depth: Int = 0): Null<Type> {
+    if (depth > 64)
+      return null;
+    return switch calleeType {
+      case TFun([_, nextArgument], _):
+        ExplicitTypeArguments.isSafeTypeArgument(nextArgument.t) ? nextArgument.t : null;
+      case TMono(reference) if (reference.get() != null):
+        fallbackCallableReplacementType(reference.get(), depth + 1);
+      case TLazy(resolve):
+        fallbackCallableReplacementType(resolve(), depth + 1);
+      case TType(_, _):
+        fallbackCallableReplacementType(Context.follow(calleeType), depth + 1);
+      default:
+        null;
+    };
   }
 
   /** Finds an admitted access below shells that the plan walk also skips. */

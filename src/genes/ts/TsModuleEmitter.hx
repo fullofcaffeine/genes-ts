@@ -859,9 +859,10 @@ class TsModuleEmitter extends JsModuleEmitter {
       currentExplicitTypeArguments = null;
     }
     final stateInitialization = reactStateInitializationPlan == null ? null : reactStateInitializationPlan.forCall(callExpression);
-    // A callable replacement through a projected React dispatcher names the
-    // State type explicitly. TypeScript cannot infer it reliably from React's
-    // own `SetStateAction<T>` when `T` is a function type; see
+    // A callable replacement through either a projected React dispatcher or a
+    // whole-State `state[1]` fallback names the State type explicitly so
+    // TypeScript never mis-infers `Value` from React's updater union or a
+    // narrower replacement such as `LabelFormatter` or `null`; see
     // `ReactStateProjectionPlan.callableReplacementType`.
     final callableReplacementType = stateInitialization != null
       || reactStateProjectionPlan == null ? null : reactStateProjectionPlan.callableReplacementType(callExpression);

@@ -175,31 +175,59 @@ class Main {
     final formatterHook = CallableStateReplacement.useFormatter;
     final optionalFormatterHook = CallableStateReplacement.useOptionalFormatter;
     final formattedLabel = CallableStateReplacement.FormattedLabel;
+    final fallbackFormatterHook = CallableStateReplacement.useFallbackFormatter;
+    final fallbackOptionalFormatterHook = CallableStateReplacement.useFallbackOptionalFormatter;
+    final fallbackFormattedLabel = CallableStateReplacement.FallbackFormattedLabel;
     final namedBoundary = Signup.namedBoundary;
     final signupPage = Signup.SignupPage;
     final browserVisitors = Signup.useBrowserVisitorCount;
     final instantSignup = Signup.useInstantSignup;
-    if (counter == null || projectedCounter == null || label == null
-      || list == null || computed == null || component == null
-      || typeOnlyComponent == null || optionalTypeOnlyComponent == null
-      || blockEdit == null || typedProjections == null
-      || lazyProjection == null || contextualProjection == null
-      || genericEnumProjection == null || genericProjection == null
-      || callableProjection == null || setterOnly == null
-      || stableSetterCallback == null || nestedSetterCollision == null
-      || deepNestedSetterCollision == null || switchSetterCollision == null
-      || projectionNameCollisions == null || importedSetterCollision == null
-      || moduleSetterCollision == null || constructorCollision == null
-      || nativeConstructorCollision == null || wholeStateFallbacks == null
-      || returnedState == null || opaqueDispatcherFallback == null
-      || opaqueValueOnlyFallback == null || opaqueDescendantFallback == null
+    if (counter == null
+      || projectedCounter == null
+      || label == null
+      || list == null
+      || computed == null
+      || component == null
+      || typeOnlyComponent == null
+      || optionalTypeOnlyComponent == null
+      || blockEdit == null
+      || typedProjections == null
+      || lazyProjection == null
+      || contextualProjection == null
+      || genericEnumProjection == null
+      || genericProjection == null
+      || callableProjection == null
+      || setterOnly == null
+      || stableSetterCallback == null
+      || nestedSetterCollision == null
+      || deepNestedSetterCollision == null
+      || switchSetterCollision == null
+      || projectionNameCollisions == null
+      || importedSetterCollision == null
+      || moduleSetterCollision == null
+      || constructorCollision == null
+      || nativeConstructorCollision == null
+      || wholeStateFallbacks == null
+      || returnedState == null
+      || opaqueDispatcherFallback == null
+      || opaqueValueOnlyFallback == null
+      || opaqueDescendantFallback == null
       || opaqueInitializerFallback == null
-      || opaqueSiblingProjection == null || customState == null
-      || customStateConsumer == null || stateInitialization == null
-      || keyedLists == null || formatterHook == null
-      || optionalFormatterHook == null || formattedLabel == null
-      || namedBoundary == null || signupPage == null
-      || browserVisitors == null || instantSignup == null) {
+      || opaqueSiblingProjection == null
+      || customState == null
+      || customStateConsumer == null
+      || stateInitialization == null
+      || keyedLists == null
+      || formatterHook == null
+      || optionalFormatterHook == null
+      || formattedLabel == null
+      || fallbackFormatterHook == null
+      || fallbackOptionalFormatterHook == null
+      || fallbackFormattedLabel == null
+      || namedBoundary == null
+      || signupPage == null
+      || browserVisitors == null
+      || instantSignup == null) {
       throw "React Hook functions were not retained";
     }
   }
