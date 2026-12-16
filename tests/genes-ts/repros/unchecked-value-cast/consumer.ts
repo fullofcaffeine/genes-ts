@@ -42,6 +42,20 @@ const primitive: number = UncheckedCastProbe.castUnrelatedPrimitive("42");
 const modeValue: "fast" | "safe" = UncheckedCastProbe.castModeFromInt(7);
 const modesLocal: ("fast" | "safe")[] = UncheckedCastProbe.castModesLocal(["fast"]);
 const modesReturn: ("fast" | "safe")[] = UncheckedCastProbe.castModesReturn(["safe"]);
+const fromModeSources: {
+  readonly fromCall: UncheckedCastTarget;
+  readonly fromField: UncheckedCastTarget;
+} = UncheckedCastProbe.castFromModeSource();
+const directMode: "fast" | "safe" = UncheckedCastProbe.castDirectModeLocalAndReassign("fast", "safe");
+const genericTagged: number = UncheckedCastProbe.castGenericTaggedArg("tagged");
+const tsOptLit: { item?: UncheckedCastTarget | undefined } =
+  UncheckedCastProbe.castTsOptionalRecordLiteral("opt-lit");
+const tsOptAssigned: { item?: UncheckedCastTarget | undefined } =
+  UncheckedCastProbe.castTsOptionalFieldAssign({}, "opt-set");
+const undefOptArgs: {
+  readonly target: UncheckedCastTarget | undefined;
+  readonly mode: ("fast" | "safe") | undefined;
+} = UncheckedCastProbe.castUndefinableOptionalArgs("u-target", "fast");
 const fromDict: UncheckedCastTarget = UncheckedCastProbe.castDynamicAccessToTarget({ a: "1" });
 const toDict: { [key: string]: number } = UncheckedCastProbe.castTargetToDynamicInt(localTarget);
 const fromEither: UncheckedCastTarget = UncheckedCastProbe.castEitherToTarget("x");
@@ -83,6 +97,12 @@ void [
   modeValue,
   modesLocal,
   modesReturn,
+  fromModeSources,
+  directMode,
+  genericTagged,
+  tsOptLit,
+  tsOptAssigned,
+  undefOptArgs,
   fromDict,
   toDict,
   fromEither,

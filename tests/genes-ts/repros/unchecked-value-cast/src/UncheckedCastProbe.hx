@@ -1,4 +1,5 @@
 import UncheckedCastCrossModule.CrossTarget;
+import genes.ts.Undefinable;
 import haxe.DynamicAccess;
 import haxe.extern.EitherType;
 
@@ -61,6 +62,10 @@ class MutableHolder implements IReadableHolder {
   public function new(item: ParentTarget) {
     this.item = item;
   }
+}
+
+typedef TsOptionalTargetHolder = {
+  @:optional @:ts.optional var item: UncheckedCastTarget;
 }
 
 @:keep
@@ -172,6 +177,69 @@ class UncheckedCastProbe {
 
   public static function castModesReturn(raw: Array<String>): Array<CastMode> {
     return cast raw;
+  }
+
+  static function currentMode(): CastMode {
+    return Fast;
+  }
+
+  static var savedMode: CastMode = Safe;
+
+  public static function castFromModeSource(): {
+    final fromCall: UncheckedCastTarget;
+    final fromField: UncheckedCastTarget;
+  } {
+    final fromCall: UncheckedCastTarget = cast currentMode();
+    final fromField: UncheckedCastTarget = cast savedMode;
+    return {fromCall: fromCall, fromField: fromField};
+  }
+
+  public static function castDirectModeLocalAndReassign(rawA: String,
+      rawB: String): CastMode {
+    final directInit: CastMode = cast rawA;
+    var reassigned: CastMode = Fast;
+    reassigned = cast rawB;
+    return rawA.length > 0 ? directInit : reassigned;
+  }
+
+  public static function takeTagged<T>(entry: {
+    final item: T;
+    final mode: CastMode;
+  }): T {
+    return entry.item;
+  }
+
+  public static function castGenericTaggedArg(raw: String): Int {
+    return takeTagged(cast raw);
+  }
+
+  public static function castTsOptionalRecordLiteral(rawOptional: String): TsOptionalTargetHolder {
+    return {item: cast rawOptional};
+  }
+
+  public static function castTsOptionalFieldAssign(holder: TsOptionalTargetHolder,
+      rawOptional: String): TsOptionalTargetHolder {
+    holder.item = cast rawOptional;
+    return holder;
+  }
+
+  public static function takeUndefinableTarget(?item: Undefinable<UncheckedCastTarget>): Undefinable<UncheckedCastTarget> {
+    return item;
+  }
+
+  public static function takeUndefinableMode(?mode: Undefinable<CastMode>): Undefinable<CastMode> {
+    return mode;
+  }
+
+  public static function castUndefinableOptionalArgs(rawTarget: String,
+      rawMode: String): {
+    final target: Undefinable<UncheckedCastTarget>;
+    final mode: Undefinable<CastMode>;
+  } {
+    return {
+      target: takeUndefinableTarget(cast rawTarget),
+      mode: takeUndefinableMode(cast rawMode)
+    };
   }
 
   public static function castDynamicAccessToTarget(dict: DynamicAccess<String>): UncheckedCastTarget {
