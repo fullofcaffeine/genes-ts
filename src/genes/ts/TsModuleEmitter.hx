@@ -169,7 +169,7 @@ class TsModuleEmitter extends JsModuleEmitter {
   var reactStateInitializationPlan: Null<ReactStateInitializationPlan> = null;
   var currentCallableSignature: Null<CallableSignaturePlan> = null;
   var inRawSyntaxTemplate: Bool = false;
-  var suppressOptionalFieldNullNormalization: Bool = false;
+  var suppressedOptionalFieldTarget: Null<TypedExpr> = null;
   var suppressPromiseResolveNullThenableCast: Bool = false;
 
   /**
@@ -1223,13 +1223,17 @@ class TsModuleEmitter extends JsModuleEmitter {
   /** JSX props preserve explicit `undefined`; omission is not Haxe `null`. */
   override function emitJsxValue(expression: TypedExpr,
       source: JsxValueSource): Void {
-    final previous = suppressOptionalFieldNullNormalization;
+    final target = switch source {
+      case DirectValue: sourceInlineJsxValue(expression);
+      case RuntimeValuePath(root, _): root;
+    };
+    final previous = suppressedOptionalFieldTarget;
     final previousExpected = currentExpectedValueType;
-    suppressOptionalFieldNullNormalization = true;
+    suppressedOptionalFieldTarget = target;
     currentExpectedValueType = expression.t;
     super.emitJsxValue(expression, source);
     currentExpectedValueType = previousExpected;
-    suppressOptionalFieldNullNormalization = previous;
+    suppressedOptionalFieldTarget = previous;
   }
 
   override function emitSourceJsxPropValue(value: TypedExpr): Void {
@@ -2714,6 +2718,8 @@ class TsModuleEmitter extends JsModuleEmitter {
     final inLoop = this.inLoop;
     final prevReturn = currentReturnType;
     final prevVoidLike = currentReturnIsVoidLike;
+    final prevSuppressedOptionalFieldTarget = suppressedOptionalFieldTarget;
+    final prevExpectedValueType = currentExpectedValueType;
     currentReturnType = switch e.t {
       case TFun(_, ret): ret;
       default: null;
@@ -2722,6 +2728,8 @@ class TsModuleEmitter extends JsModuleEmitter {
       && isVoidLike(currentReturnType);
     this.valueIifeDepth = 0;
     this.inLoop = false;
+    suppressedOptionalFieldTarget = null;
+    currentExpectedValueType = null;
     final args = switch e.t {
       case TFun(args, _): args;
       default: [];
@@ -2765,6 +2773,8 @@ class TsModuleEmitter extends JsModuleEmitter {
     this.inLoop = inLoop;
     currentReturnType = prevReturn;
     currentReturnIsVoidLike = prevVoidLike;
+    suppressedOptionalFieldTarget = prevSuppressedOptionalFieldTarget;
+    currentExpectedValueType = prevExpectedValueType;
   }
 
   /**
@@ -2848,26 +2858,30 @@ class TsModuleEmitter extends JsModuleEmitter {
       && isImmutableLocal
       && typeAllowsNull(declaredType)
       && isNarrowedNonNull(eo);
+    final narrowedConditionalInit = eo != null
+      && isImmutableLocal
+      && !TsNarrowingPlan.hasTsTypeOverride(v.meta)
+      && TsNarrowingPlan.canNarrowNullishType(declaredType)
+      && narrowingPlan != null
+      && narrowingPlan.isKnownNonNullConditional(eo);
+    final narrowedInit = narrowedOptionalInit || narrowedNonNullInit
+      || narrowedConditionalInit;
     // TypeArguments.call(...) has already fixed the exact generic result in
     // the emitted call. An unmodified local can safely infer that narrower
     // result instead of reintroducing Haxe's erased backing type. A reassigned
     // local keeps its declared annotation: otherwise TypeScript would freeze
     // the first narrow result and reject a later assignment Haxe accepted.
-    final inferExplicitCallType = eo != null
-      && plan != null
-      && !plan.isReassigned(v)
+    final inferExplicitCallType = eo != null && isImmutableLocal
       && ExplicitTypeArguments.infersPreciseLocalType(eo);
-    final emittedType = (narrowedOptionalInit || narrowedNonNullInit) ? stripNull(declaredType) : declaredType;
+    final emittedType = narrowedInit ? stripNull(declaredType) : declaredType;
     // Only an unchanged local may inherit the closed state domain. A mutable
     // String local must still accept later values outside that enum.
     final projectedStateValue = eo != null
-      && plan != null
-      && !plan.isReassigned(v)
+      && isImmutableLocal
       && reactStateProjectionPlan != null ? reactStateProjectionPlan.currentValueType(eo) : null;
     final projectedStateDomain = projectedStateValue == null ? null : SignatureCache.enumAbstractLiteralUnionTsType(projectedStateValue,
       true);
-    final emittedTypeOverride = (narrowedOptionalInit
-      || narrowedNonNullInit || inferExplicitCallType) ? null : (projectedStateDomain ?? localTsTypeOverride(eo));
+    final emittedTypeOverride = (narrowedInit || inferExplicitCallType) ? null : (projectedStateDomain ?? localTsTypeOverride(eo));
     rememberEmittedLocalType(v, emittedType, emittedTypeOverride,
       capturedLocalSourceType != null);
     write('' + localDeclaration(v, eo != null) + ' ');
@@ -3468,8 +3482,8 @@ class TsModuleEmitter extends JsModuleEmitter {
       // The following member/index access asserts the receiver is present, so
       // suppress TS-only optional-field `?? null` normalization for this inner
       // value and apply the usual Haxe non-null receiver assertion instead.
-      withoutOptionalFieldNullNormalization(() ->
-        emitValueWithExpectedType(null, value));
+      withoutOptionalFieldNullNormalizationFor(value,
+        () -> emitValueWithExpectedType(null, value));
     } else {
       emitValue(value);
     }
@@ -3584,12 +3598,14 @@ class TsModuleEmitter extends JsModuleEmitter {
     final prevInLoop = inLoop;
     final prevReturnType = currentReturnType;
     final prevReturnIsVoidLike = currentReturnIsVoidLike;
+    final prevSuppressedOptionalFieldTarget = suppressedOptionalFieldTarget;
     final expected = currentExpectedValueType;
     final returnAnnotation = expected == null ? null : SignatureCache.enumAbstractLiteralUnionTsType(expected,
       true);
     inLoop = false;
     currentReturnType = null;
     currentReturnIsVoidLike = false;
+    suppressedOptionalFieldTarget = null;
     currentExpectedValueType = null;
     write(returnAnnotation == null ? '(() => {' : '((): $returnAnnotation => {');
     increaseIndent();
@@ -3625,6 +3641,7 @@ class TsModuleEmitter extends JsModuleEmitter {
     inLoop = prevInLoop;
     currentReturnType = prevReturnType;
     currentReturnIsVoidLike = prevReturnIsVoidLike;
+    suppressedOptionalFieldTarget = prevSuppressedOptionalFieldTarget;
     currentExpectedValueType = expected;
   }
 
@@ -3758,7 +3775,7 @@ class TsModuleEmitter extends JsModuleEmitter {
         }
       case TIf(cond, thenExpr, elseExpr):
         final expected = currentExpectedValueType;
-        emitRawSyntaxGroupedValue(cond);
+        emitRawSyntaxGroupedValueWithExpectedType(null, cond);
         write(' ? ');
         emitRawSyntaxGroupedValueWithExpectedType(expected, thenExpr);
         write(' : ');
@@ -3780,7 +3797,7 @@ class TsModuleEmitter extends JsModuleEmitter {
       case TField(_, f)
         if (!inAssignTarget
           && isOptionalField(f)
-          && !suppressOptionalFieldNullNormalization
+          && !isSuppressedOptionalFieldTarget(suppressedOptionalFieldTarget, e)
           && shouldNormalizeOptionalFieldRead(e)):
         emitOptionalFieldAsNull(e);
       case TCast(_, null) if (shouldPreserveImplicitCast(e)):
@@ -4060,7 +4077,7 @@ class TsModuleEmitter extends JsModuleEmitter {
           && !(fieldAccessName(f) == "iterator"
             && genes.util.TypeUtil.isDynamicIterator(x))):
         final normalizeOptionalField = !inAssignTarget
-          && !suppressOptionalFieldNullNormalization
+          && !isSuppressedOptionalFieldTarget(suppressedOptionalFieldTarget, e)
           && optionalFieldNeedsNullNormalization(f);
         function skip(e: TypedExpr): TypedExpr
           return switch e.expr {
@@ -4081,7 +4098,7 @@ class TsModuleEmitter extends JsModuleEmitter {
           && !(fieldAccessName(f) == "iterator"
             && genes.util.TypeUtil.isDynamicIterator(x))):
         final normalizeOptionalField = !inAssignTarget
-          && !suppressOptionalFieldNullNormalization
+          && !isSuppressedOptionalFieldTarget(suppressedOptionalFieldTarget, e)
           && optionalFieldNeedsNullNormalization(f);
         if (normalizeOptionalField)
           write('(');
@@ -4090,7 +4107,8 @@ class TsModuleEmitter extends JsModuleEmitter {
         if (normalizeOptionalField)
           write(' ?? null)');
       case TField(_, f)
-        if (!inAssignTarget && !suppressOptionalFieldNullNormalization
+        if (!inAssignTarget
+          && !isSuppressedOptionalFieldTarget(suppressedOptionalFieldTarget, e)
           && optionalFieldNeedsNullNormalization(f)):
         // Optional anonymous structure fields may be absent at runtime (`undefined`)
         // but Haxe treats access as `null` in most contexts. Normalize to `null`
@@ -4420,11 +4438,34 @@ class TsModuleEmitter extends JsModuleEmitter {
     emitExpr(e);
   }
 
-  function withoutOptionalFieldNullNormalization(emit: Void->Void) {
-    final previous = suppressOptionalFieldNullNormalization;
-    suppressOptionalFieldNullNormalization = true;
+  /**
+   * Matches only the exact optional-field read(s) directly occupying a JSX prop
+   * or non-null receiver slot, never nested callbacks, calls, or lowered blocks.
+   */
+  static function isSuppressedOptionalFieldTarget(target: Null<TypedExpr>,
+      candidate: TypedExpr): Bool {
+    if (target == null)
+      return false;
+    if (target == candidate)
+      return true;
+    return switch target.expr {
+      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null) |
+        TBlock([inner]):
+        isSuppressedOptionalFieldTarget(inner, candidate);
+      case TIf(_, thenExpr, elseExpr): isSuppressedOptionalFieldTarget(thenExpr,
+          candidate) || (elseExpr != null
+          && isSuppressedOptionalFieldTarget(elseExpr, candidate));
+      default:
+        false;
+    };
+  }
+
+  function withoutOptionalFieldNullNormalizationFor(target: TypedExpr,
+      emit: Void->Void) {
+    final previous = suppressedOptionalFieldTarget;
+    suppressedOptionalFieldTarget = target;
     emit();
-    suppressOptionalFieldNullNormalization = previous;
+    suppressedOptionalFieldTarget = previous;
   }
 
   /**

@@ -3644,7 +3644,8 @@ private class TsBoundaryPlanBuilder {
   function isKnownNonNull(source: TypedExpr): Bool {
     if (narrowingPlan == null)
       return false;
-    if (narrowingPlan.isKnownNonNull(source))
+    if (narrowingPlan.isKnownNonNull(source)
+      || narrowingPlan.isKnownNonNullConditional(source))
       return true;
     final unwrapped = erasedCastSource(source);
     if (unwrapped != source && narrowingPlan.isKnownNonNull(unwrapped))

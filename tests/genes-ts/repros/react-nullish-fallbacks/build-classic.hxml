@@ -1,0 +1,6 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/react-nullish-fallbacks/src
+-main ReactNullishFallbacks
+-D genes.react.inline_markup
+-D js-es=6
+-js tests/genes-ts/repros/react-nullish-fallbacks/out/classic/index.js

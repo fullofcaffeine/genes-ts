@@ -202,7 +202,7 @@ export class BoundaryTypes {
 		return {"label": ((record.label ?? null) ?? undefined), "tags": ((record.tags ?? null) ?? undefined), "nested": ((record.nested ?? null) ?? undefined), "kind": ((record.kind ?? null) ?? undefined)};
 	}
 	static tsOptionalSummary(record: TsOptionalRecord): string {
-		const label: string | null = ((record.label ?? null) == null) ? "missing" : (record.label!);
+		const label: string = ((record.label ?? null) == null) ? "missing" : (record.label!);
 		const tagCount: number = ((record.tags ?? null) == null) ? 0 : (record.tags!).length;
 		const parsed: number = ((record.parse ?? null) == null) ? -1 : (record.parse!)("typed");
 		const nested: string = ((record.nested ?? null) == null) ? "missing" : (record.nested!).raw;

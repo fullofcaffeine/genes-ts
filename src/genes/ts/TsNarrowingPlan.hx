@@ -290,6 +290,7 @@ final class TsNarrowValueIdentityTools {
  */
 final class TsNarrowingPlan {
   final decisions: TypedExprMap<TsNarrowDecision>;
+  final guaranteedNonNullConditionals: TypedExprMap<Bool>;
   #if genes.ts.narrowing_inventory
   final sourceExpressions: ObjectMap<TypedExpr, Bool>;
   #end
@@ -298,10 +299,12 @@ final class TsNarrowingPlan {
     return new TsNarrowingPlanBuilder().build(module);
   }
 
-  public function new(decisions: TypedExprMap<TsNarrowDecision>
+  public function new(decisions: TypedExprMap<TsNarrowDecision>,
+      guaranteedNonNullConditionals: TypedExprMap<Bool>
       #if genes.ts.narrowing_inventory, sourceExpressions: ObjectMap<TypedExpr,
       Bool> #end) {
     this.decisions = decisions;
+    this.guaranteedNonNullConditionals = guaranteedNonNullConditionals;
     #if genes.ts.narrowing_inventory
     this.sourceExpressions = sourceExpressions;
     #end
@@ -342,6 +345,117 @@ final class TsNarrowingPlan {
         expression.pos);
     final identity = identityForRead(expression);
     return identity != null && decision.factFor(identity) != null;
+  }
+
+  /**
+   * Reports whether a pure conditional expression is proven non-null on both
+   * branches without introducing casts or assertions.
+   *
+   * Why: Haxe unifies `props.syncNote == null ? fallback : props.syncNote` to
+   * `Null<String>` even though every branch produces a present `String`.
+   * TypeScript narrows that exact conditional naturally, so recording this
+   * bounded proof lets immutable locals keep exact `string` typing while
+   * mutable, dynamic, cast, union, and effectful expressions fail closed.
+   */
+  public function isKnownNonNullConditional(expression: TypedExpr): Bool {
+    return
+      guaranteedNonNullConditionals.exists(TsNarrowingPlanBuilder.unwrapNonCast(expression));
+  }
+
+  /**
+   * Returns whether a type is an ordinary Haxe `Null<T>` safe to narrow to `T`.
+   *
+   * Excludes `Undefinable`, `Unknown`, `Dynamic`, explicit `@:ts.type` /
+   * `@:genes.type` projections, arbitrary `EitherType` unions, and unbound
+   * monomorphs so host or union contracts fail closed.
+   */
+  public static function canNarrowNullishType(type: Type): Bool {
+    final contract = NullishContract.forType(type);
+    if (!contract.haxeAllowsNull || contract.preservesUndefined
+      || contract.dynamicBoundary)
+      return false;
+    final stripped = NullishContract.stripHaxeNull(type);
+    return !hasExplicitTypeProjection(stripped)
+      && !isArbitraryUnionType(stripped) && !isUnboundMono(stripped);
+  }
+
+  public static function hasTsTypeOverride(meta: Null<MetaAccess>): Bool {
+    return meta != null && (meta.has(':ts.type') || meta.has(':genes.type'));
+  }
+
+  public static function hasExplicitTypeProjection(type: Type,
+      ?seen: Map<String, Bool>): Bool {
+    if (seen == null)
+      seen = [];
+    return switch type {
+      case TAbstract(ref, params):
+        final abs = ref.get();
+        if (hasTsTypeOverride(abs.meta))
+          return true;
+        if (abs.pack.length == 0 && abs.name == "Null" && params.length == 1)
+          return hasExplicitTypeProjection(params[0], seen);
+        false;
+      case TType(ref, _):
+        final def = ref.get();
+        if (hasTsTypeOverride(def.meta))
+          return true;
+        final key = def.module + "." + def.name;
+        if (seen.exists(key))
+          return false;
+        seen.set(key, true);
+        hasExplicitTypeProjection(Context.follow(type), seen);
+      case TInst(ref, _):
+        hasTsTypeOverride(ref.get().meta);
+      case TEnum(ref, _):
+        hasTsTypeOverride(ref.get().meta);
+      case TMono(ref): final inner = ref.get(); inner != null && hasExplicitTypeProjection(inner,
+          seen);
+      case TLazy(resolve):
+        hasExplicitTypeProjection(resolve(), seen);
+      default:
+        false;
+    };
+  }
+
+  public static function isArbitraryUnionType(type: Type,
+      ?seen: Map<String, Bool>): Bool {
+    if (seen == null)
+      seen = [];
+    return switch type {
+      case TAbstract(ref, params):
+        final abs = ref.get();
+        if (abs.pack.length == 2
+          && abs.pack[0] == "haxe"
+          && abs.pack[1] == "extern"
+          && abs.name == "EitherType")
+          return true;
+        if (abs.pack.length == 0 && abs.name == "Null" && params.length == 1)
+          return isArbitraryUnionType(params[0], seen);
+        false;
+      case TType(ref, _):
+        final def = ref.get();
+        final key = def.module + "." + def.name;
+        if (seen.exists(key))
+          return false;
+        seen.set(key, true);
+        isArbitraryUnionType(Context.follow(type), seen);
+      case TMono(ref): final inner = ref.get(); inner != null && isArbitraryUnionType(inner,
+          seen);
+      case TLazy(resolve):
+        isArbitraryUnionType(resolve(), seen);
+      default:
+        false;
+    };
+  }
+
+  public static function isUnboundMono(type: Type): Bool {
+    return switch type {
+      case TMono(ref): final inner = ref.get(); inner == null || isUnboundMono(inner);
+      case TLazy(resolve):
+        isUnboundMono(resolve());
+      default:
+        false;
+    };
   }
 
   /** Returns the mutation that explains a reviewed legacy/plan mismatch. */
@@ -622,9 +736,11 @@ private typedef TsNarrowCondition = {
 /** Source-ordered builder for the bounded function-local plan. */
 private final class TsNarrowingPlanBuilder {
   final decisions = new TypedExprMap<TsNarrowDecision>();
+  final guaranteedNonNullConditionals = new TypedExprMap<Bool>();
   #if genes.ts.narrowing_inventory
   final sourceExpressions = new ObjectMap<TypedExpr, Bool>();
   #end
+  var localBindingPlan: Null<genes.LocalBindingPlan> = null;
   var nextFunctionOrdinal = 0;
   var functionOrdinal = -1;
   var expressionOrdinal = 0;
@@ -632,6 +748,7 @@ private final class TsNarrowingPlanBuilder {
   public function new() {}
 
   public function build(module: Module): TsNarrowingPlan {
+    localBindingPlan = module.localBindingPlan;
     for (member in module.members) {
       switch member {
         case MClass(classType, _, fields):
@@ -657,7 +774,7 @@ private final class TsNarrowingPlanBuilder {
         case MEnum(_, _) | MType(_, _):
       }
     }
-    return new TsNarrowingPlan(decisions
+    return new TsNarrowingPlan(decisions, guaranteedNonNullConditionals
       #if genes.ts.narrowing_inventory, sourceExpressions #end);
   }
 
@@ -745,7 +862,7 @@ private final class TsNarrowingPlanBuilder {
     return switch expression.expr {
       case TBlock(elements): analyzeBlock(elements, state);
       case TIf(condition, thenExpression, elseExpression):
-        analyzeIf(condition, thenExpression, elseExpression, state);
+        analyzeIf(expression, condition, thenExpression, elseExpression, state);
       case TWhile(condition, body, normalWhile):
         analyzeWhile(condition, body, normalWhile, state);
       case TFor(variable, iteratorExpression, body):
@@ -833,16 +950,32 @@ private final class TsNarrowingPlanBuilder {
       appendEffects(leftFlow.effects, rightFlow.effects));
   }
 
-  function analyzeIf(condition: TypedExpr, thenExpression: TypedExpr,
-      elseExpression: Null<TypedExpr>, state: TsNarrowingState): TsNarrowFlow {
+  function analyzeIf(expression: TypedExpr, condition: TypedExpr,
+      thenExpression: TypedExpr, elseExpression: Null<TypedExpr>,
+      state: TsNarrowingState): TsNarrowFlow {
     final conditionFlow = analyze(condition, state);
     final afterCondition = conditionFlow.normal == null ? new TsNarrowingState() : conditionFlow.normal;
     final facts = conditionFactsAfterEvaluation(condition,
       conditionFlow.effects);
-    final thenFlow = analyze(thenExpression,
-      afterCondition.addFacts(facts.whenTrue));
-    final elseFlow = elseExpression == null ? new TsNarrowFlow(afterCondition.addFacts(facts.whenFalse)) : analyze(elseExpression,
-      afterCondition.addFacts(facts.whenFalse));
+    final thenState = afterCondition.addFacts(facts.whenTrue);
+    final elseState = afterCondition.addFacts(facts.whenFalse);
+    final thenFlow = analyze(thenExpression, thenState);
+    final elseFlow = elseExpression == null ? new TsNarrowFlow(elseState) : analyze(elseExpression,
+      elseState);
+    if (elseExpression != null
+      && conditionFlow.effects.length == 0
+      && canProveNonNullConditionalResultType(expression.t)
+      && isPureCondition(condition)) {
+      final plainFieldFacts = conditionalPlainFieldFacts(condition);
+      final thenPlainFields = new TsNarrowingState(plainFieldFacts.whenTrue);
+      final elsePlainFields = new TsNarrowingState(plainFieldFacts.whenFalse);
+      if (isGuaranteedNonNullConditionalBranch(thenExpression, thenState,
+        thenPlainFields)
+        && isGuaranteedNonNullConditionalBranch(elseExpression, elseState,
+          elsePlainFields)) {
+        guaranteedNonNullConditionals.set(expression, true);
+      }
+    }
     final normal = if (thenFlow.normal != null && elseFlow.normal != null) {
       // When both branches reach the join point, intersection keeps only facts
       // proved on every incoming path (for example `if (a == null) a = 1;`).
@@ -924,9 +1057,15 @@ private final class TsNarrowingPlanBuilder {
     final mapOrigin = mapKeysOrigin(initializer, state);
     final keyOrigin = mapIteratorNextOrigin(initializer, state);
     final initializerFlow = analyze(initializer, state);
+    final knownConditionalInitializer = !knownInitializer
+      && localBindingPlan != null
+      && !localBindingPlan.isReassigned(variable)
+      && !TsNarrowingPlan.hasTsTypeOverride(variable.meta)
+      && TsNarrowingPlan.canNarrowNullishType(variable.t)
+      && guaranteedNonNullConditionals.exists(unwrapNonCast(initializer));
     var normal = initializerFlow.normal == null ? new TsNarrowingState() : initializerFlow.normal;
-    if (knownInitializer && NullishContract.forType(variable.t)
-      .haxeAllowsNull) {
+    if ((knownInitializer && NullishContract.forType(variable.t).haxeAllowsNull)
+      || knownConditionalInitializer) {
       normal = normal.addFact(new TsNarrowFact(LocalValue(variable.id),
         NarrowedInitializer, expression.pos));
     }
@@ -1381,6 +1520,408 @@ private final class TsNarrowingPlanBuilder {
       case FDynamic(name): name;
       default: null;
     }
+  }
+
+  static function canProveNonNullConditionalResultType(type: Type): Bool {
+    final contract = NullishContract.forType(type);
+    if (contract.preservesUndefined || contract.dynamicBoundary)
+      return false;
+    final stripped = NullishContract.stripHaxeNull(type);
+    return !TsNarrowingPlan.hasExplicitTypeProjection(stripped)
+      && !TsNarrowingPlan.isArbitraryUnionType(stripped)
+      && !TsNarrowingPlan.isUnboundMono(stripped);
+  }
+
+  function isGuaranteedNonNullConditionalBranch(expression: TypedExpr,
+      branchState: TsNarrowingState,
+      branchConditionalFields: TsNarrowingState): Bool {
+    final unwrapped = unwrapNonCast(expression);
+    final contract = NullishContract.forType(unwrapped.t);
+    if (contract.preservesUndefined
+      || contract.dynamicBoundary
+      || TsNarrowingPlan.hasExplicitTypeProjection(unwrapped.t)
+      || TsNarrowingPlan.isArbitraryUnionType(NullishContract.stripHaxeNull(unwrapped.t))
+      || TsNarrowingPlan.isUnboundMono(unwrapped.t))
+      return false;
+
+    if (isKnownInStateNonCast(unwrapped, branchState))
+      return true;
+
+    final plainField = plainNullableFieldIdentity(unwrapped);
+    if (plainField != null
+      && branchConditionalFields.factFor(plainField) != null)
+      return true;
+
+    return switch unwrapped.expr {
+      case TIf(innerCondition, innerThen, innerElse):
+        if (innerElse == null) false; else
+          if (guaranteedNonNullConditionals.exists(unwrapped)) true; else
+            if (isPureCondition(innerCondition)) {
+          final innerFacts = conditionFacts(innerCondition);
+          final innerPlainFacts = conditionalPlainFieldFacts(innerCondition);
+          isGuaranteedNonNullConditionalBranch(innerThen,
+            branchState.addFacts(innerFacts.whenTrue),
+            branchConditionalFields.addFacts(innerPlainFacts.whenTrue))
+          && isGuaranteedNonNullConditionalBranch(innerElse,
+            branchState.addFacts(innerFacts.whenFalse),
+            branchConditionalFields.addFacts(innerPlainFacts.whenFalse));
+        } else {
+          false;
+        }
+      case TConst(TNull):
+        false;
+      case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_) | TThis | TSuper):
+        true;
+      case TLocal(variable): !contract.haxeAllowsNull && !TsNarrowingPlan.hasTsTypeOverride(variable.meta);
+      case TField(_, field):
+        if (contract.haxeAllowsNull) false; else switch field {
+          case FAnon(reference) | FInstance(_, _, reference) |
+            FStatic(_, reference):
+            final classField = reference.get();
+            final fieldContract = NullishContract.forField(classField);
+            !fieldContract.mayBeOmitted
+            && !fieldContract.haxeAllowsNull
+            && !fieldContract.preservesUndefined
+            && !fieldContract.dynamicBoundary
+            && !classField.meta.has(':ts.optional')
+            && !TsNarrowingPlan.hasTsTypeOverride(classField.meta)
+            && classField.kind.match(FVar(AccNormal, _));
+          case FEnum(_, _):
+            true;
+          case FDynamic(_) | FClosure(_, _):
+            false;
+        };
+      case TCall(callee, _):
+        !contract.haxeAllowsNull
+        && !isRawSyntaxCall(unwrapped)
+        && !TypeUtil.isNativeArrayRemovalCall(unwrapped)
+        && !calleeHasTsTypeOverride(callee)
+        && !unwrapNonCast(callee).expr.match(TFunction(_) | TCast(_, _));
+      case TBinop(OpAssign | OpAssignOp(_), _, _):
+        false;
+      #if (haxe_ver >= 4.3)
+      case TBinop(OpNullCoal, _, right):
+        isGuaranteedNonNullConditionalBranch(right, branchState,
+          branchConditionalFields);
+      #end
+      case TBinop(OpEq | OpNotEq, _, _): !contract.haxeAllowsNull && isPureCondition(unwrapped);
+      case TBinop(_, left, right): !contract.haxeAllowsNull && isGuaranteedNonNullConditionalBranch(left,
+          branchState,
+          branchConditionalFields) && isGuaranteedNonNullConditionalBranch(right,
+          branchState, branchConditionalFields);
+      case TUnop(OpIncrement | OpDecrement | OpSpread, _, _):
+        false;
+      case TUnop(OpNot | OpNeg | OpNegBits, _, inner): !contract.haxeAllowsNull && isGuaranteedNonNullConditionalBranch(inner,
+          branchState, branchConditionalFields);
+      case TObjectDecl(_) | TArrayDecl(_) | TNew(_, _, _) | TFunction(_):
+        !contract.haxeAllowsNull;
+      case TBlock([single]):
+        isGuaranteedNonNullConditionalBranch(single, branchState,
+          branchConditionalFields);
+      case TParenthesis(_) | TMeta(_, _):
+        false;
+      case TCast(_, _) | TBlock(_) | TSwitch(_, _, _) | TTry(_, _) |
+        TArray(_, _) | TTypeExpr(_) | TFor(_, _, _) | TWhile(_, _, _) |
+        TVar(_, _) | TReturn(_) | TBreak | TContinue | TThrow(_) |
+        TEnumParameter(_, _, _) | TEnumIndex(_) | TIdent(_):
+        false;
+    };
+  }
+
+  /**
+   * True only when evaluating `expression` cannot mutate bindings, run user
+   * getters/calls, or cross a cast/raw-syntax boundary.
+   */
+  static function isPureCondition(expression: TypedExpr): Bool {
+    final unwrapped = unwrapNonCast(expression);
+    return switch unwrapped.expr {
+      case TConst(_):
+        true;
+      case TLocal(variable):
+        !TsNarrowingPlan.hasTsTypeOverride(variable.meta);
+      case TTypeExpr(_):
+        true;
+      case TField(receiver, field):
+        switch field {
+          case FAnon(reference) | FInstance(_, _, reference) |
+            FStatic(_, reference): final classField = reference.get(); !TsNarrowingPlan.hasTsTypeOverride(classField.meta) && classField.kind.match(FVar(AccNormal,
+              _)) && isPureCondition(receiver);
+          case FEnum(_, _):
+            true;
+          case FDynamic(_) | FClosure(_, _):
+            false;
+        };
+      case TBinop(OpAssign | OpAssignOp(_), _, _):
+        false;
+      case TBinop(_, left, right): isPureCondition(left) && isPureCondition(right);
+      case TUnop(OpNot | OpNeg | OpNegBits, _, inner):
+        isPureCondition(inner);
+      case TCall(callee, [keyExpression]):
+        switch unwrapNonCast(callee).expr {
+          case TField(mapExpression, field)
+            if (fieldAccessName(field) == "exists"):
+            stableNonNullableMapNonCast(mapExpression) != null
+            && stableValueNonCast(keyExpression) != null
+            && isPureCondition(mapExpression)
+            && isPureCondition(keyExpression);
+          default:
+            false;
+        };
+      case TParenthesis(_) | TMeta(_, _):
+        false;
+      case TCall(_, _) | TUnop(_, _, _) | TCast(_, _) | TArray(_, _) |
+        TObjectDecl(_) | TArrayDecl(_) | TNew(_, _, _) | TFunction(_) |
+        TBlock(_) | TFor(_, _, _) | TIf(_, _, _) | TWhile(_, _, _) |
+        TSwitch(_, _, _) | TTry(_, _) | TVar(_, _) | TReturn(_) | TBreak |
+        TContinue | TThrow(_) | TEnumParameter(_, _, _) | TEnumIndex(_) |
+        TIdent(_):
+        false;
+    };
+  }
+
+  /**
+   * Extracts branch-local null-guard facts for plain non-optional nullable data
+   * fields on non-null receiver chains (`props.syncNote == null ? ... : ...`).
+   *
+   * Kept local to pure ternary evaluation instead of entering function-wide
+   * `narrowedReadIdentity`, because TypeScript narrows property reads within
+   * one conditional expression but does not keep property proofs across
+   * statements or calls.
+   */
+  static function conditionalPlainFieldFacts(expression: TypedExpr): TsNarrowCondition {
+    final source: SourcePosition = expression.pos;
+    return switch unwrapNonCast(expression).expr {
+      case TBinop(op = OpEq | OpNotEq, left, right):
+        final leftIdentity = plainNullableFieldIdentity(left);
+        if (leftIdentity != null && isNullConstantNonCast(right)) {
+          nullComparisonFacts(op, leftIdentity, source);
+        } else {
+          final rightIdentity = plainNullableFieldIdentity(right);
+          rightIdentity != null
+          && isNullConstantNonCast(left) ? nullComparisonFacts(op,
+            rightIdentity, source) : emptyCondition();
+        }
+      case TBinop(OpBoolAnd, left, right):
+        final leftFacts = conditionalPlainFieldFacts(left);
+        final rightFacts = conditionalPlainFieldFacts(right);
+        {
+          whenTrue: uniqueFacts(leftFacts.whenTrue.concat(rightFacts.whenTrue)),
+          whenFalse: []
+        };
+      case TBinop(OpBoolOr, left, right):
+        final leftFacts = conditionalPlainFieldFacts(left);
+        final rightFacts = conditionalPlainFieldFacts(right);
+        {
+          whenTrue: [],
+          whenFalse: uniqueFacts(leftFacts.whenFalse.concat(rightFacts.whenFalse))
+        };
+      case TUnop(OpNot, _, inner):
+        final innerFacts = conditionalPlainFieldFacts(inner);
+        {
+          whenTrue: innerFacts.whenFalse,
+          whenFalse: innerFacts.whenTrue
+        };
+      default:
+        emptyCondition();
+    };
+  }
+
+  static function plainNullableFieldIdentity(expression: TypedExpr): Null<TsNarrowValueIdentity> {
+    final unwrapped = unwrapNonCast(expression);
+    if (!TsNarrowingPlan.canNarrowNullishType(unwrapped.t))
+      return null;
+    return switch unwrapped.expr {
+      case TField(receiver, field):
+        switch field {
+          case FAnon(reference) | FInstance(_, _, reference):
+            final classField = reference.get();
+            final fieldContract = NullishContract.forField(classField);
+            if (fieldContract.mayBeOmitted
+              || fieldContract.preservesUndefined
+              || fieldContract.dynamicBoundary
+              || classField.meta.has(':ts.optional')
+              || TsNarrowingPlan.hasTsTypeOverride(classField.meta)
+              || !classField.kind.match(FVar(AccNormal, _))) {
+              null;
+            } else {
+              final parent = stableNonNullFieldReceiver(receiver);
+              parent == null ? null : FieldValue(parent,
+                TypeUtil.fieldName(field));
+            }
+          default:
+            null;
+        };
+      default:
+        null;
+    };
+  }
+
+  static function stableNonNullFieldReceiver(expression: TypedExpr): Null<TsNarrowValueIdentity> {
+    final unwrapped = unwrapNonCast(expression);
+    final contract = NullishContract.forType(unwrapped.t);
+    if (contract.haxeAllowsNull
+      || contract.preservesUndefined
+      || contract.dynamicBoundary
+      || TsNarrowingPlan.hasExplicitTypeProjection(unwrapped.t))
+      return null;
+    return switch unwrapped.expr {
+      case TLocal(variable):
+        TsNarrowingPlan.hasTsTypeOverride(variable.meta) ? null : LocalValue(variable.id);
+      case TConst(TThis):
+        ThisValue;
+      case TField(receiver, field):
+        switch field {
+          case FAnon(reference) | FInstance(_, _, reference):
+            final classField = reference.get();
+            final fieldContract = NullishContract.forField(classField);
+            if (fieldContract.mayBeOmitted
+              || fieldContract.preservesUndefined
+              || fieldContract.dynamicBoundary
+              || classField.meta.has(':ts.optional')
+              || TsNarrowingPlan.hasTsTypeOverride(classField.meta)
+              || !classField.kind.match(FVar(AccNormal, _))) {
+              null;
+            } else {
+              final parent = stableNonNullFieldReceiver(receiver);
+              parent == null ? null : FieldValue(parent,
+                TypeUtil.fieldName(field));
+            }
+          default:
+            null;
+        };
+      default:
+        null;
+    };
+  }
+
+  static function isKnownInStateNonCast(expression: TypedExpr,
+      state: TsNarrowingState): Bool {
+    final identity = narrowedReadIdentityNonCast(expression, state);
+    return identity != null && state.factFor(identity) != null;
+  }
+
+  static function narrowedReadIdentityNonCast(expression: TypedExpr,
+      state: TsNarrowingState): Null<TsNarrowValueIdentity> {
+    final unwrapped = unwrapNonCast(expression);
+    return switch unwrapped.expr {
+      case TLocal(variable)
+        if (NullishContract.forType(unwrapped.t).haxeAllowsNull
+          && !TsNarrowingPlan.hasTsTypeOverride(variable.meta)):
+        LocalValue(variable.id);
+      case TCall(callee, [keyExpression]):
+        switch unwrapNonCast(callee).expr {
+          case TField(mapExpression, field)
+            if (fieldAccessName(field) == "get"): final map = stableNonNullableMapNonCast(mapExpression); final key = stableValueNonCast(keyExpression); map != null && key != null ? MapReadValue(map,
+              key) : null;
+          default:
+            null;
+        };
+      case TField(receiver, field) if (isOptionalField(field)):
+        switch field {
+          case FAnon(reference) | FInstance(_, _, reference):
+            final classField = reference.get();
+            if (TsNarrowingPlan.hasTsTypeOverride(classField.meta)
+              || !classField.kind.match(FVar(AccNormal, _))) {
+              null;
+            } else {
+              final parent = stableNarrowedOrNonNullReceiver(receiver, state);
+              parent == null ? null : FieldValue(parent,
+                TypeUtil.fieldName(field));
+            }
+          default:
+            null;
+        };
+      default:
+        null;
+    };
+  }
+
+  static function stableNarrowedOrNonNullReceiver(expression: TypedExpr,
+      state: TsNarrowingState): Null<TsNarrowValueIdentity> {
+    final direct = stableNonNullFieldReceiver(expression);
+    if (direct != null)
+      return direct;
+    final unwrapped = unwrapNonCast(expression);
+    return switch unwrapped.expr {
+      case TLocal(variable)
+        if (!TsNarrowingPlan.hasTsTypeOverride(variable.meta)
+          && !NullishContract.forType(unwrapped.t).preservesUndefined
+          && !NullishContract.forType(unwrapped.t).dynamicBoundary):
+        final identity = LocalValue(variable.id);
+        state.factFor(identity) != null ? identity : null;
+      default:
+        null;
+    };
+  }
+
+  static function stableValueNonCast(expression: TypedExpr): Null<TsNarrowValueIdentity> {
+    return switch unwrapNonCast(expression).expr {
+      case TLocal(variable): LocalValue(variable.id);
+      case TConst(TThis): ThisValue;
+      case TConst(TString(value)): StringValue(value);
+      case TConst(TInt(value)): IntValue(value);
+      case TConst(TFloat(value)): FloatValue(value);
+      case TConst(TBool(value)): BoolValue(value);
+      case TField(receiver, field):
+        final parent = stableValueNonCast(receiver);
+        parent == null ? null : FieldValue(parent, TypeUtil.fieldName(field));
+      default: null;
+    };
+  }
+
+  static function stableNonNullableMapNonCast(expression: TypedExpr): Null<TsNarrowValueIdentity> {
+    final valueType = TsNarrowingPlan.mapValueType(expression.t);
+    return valueType != null
+      && !NullishContract.forType(valueType)
+        .haxeAllowsNull ? stableValueNonCast(expression) : null;
+  }
+
+  static function isRawSyntaxCall(expression: TypedExpr): Bool {
+    return switch unwrapNonCast(expression).expr {
+      case TCall(callee, _):
+        switch unwrapNonCast(callee).expr {
+          case TField(_, FStatic(_.get() => cl, _)): cl.module == "js.Syntax" || (cl.pack.length == 1
+              && cl.pack[0] == "js" && cl.name == "Syntax");
+          default:
+            false;
+        };
+      default:
+        false;
+    };
+  }
+
+  static function calleeHasTsTypeOverride(callee: TypedExpr): Bool {
+    return switch unwrapNonCast(callee).expr {
+      case TField(_,
+        FInstance(_, _,
+          reference) | FStatic(_,
+          reference) | FAnon(reference) | FClosure(_, reference)): final meta = reference.get()
+          .meta; meta.has(':ts.returnType') || TsNarrowingPlan.hasTsTypeOverride(meta);
+      case TLocal(variable):
+        TsNarrowingPlan.hasTsTypeOverride(variable.meta);
+      default:
+        false;
+    };
+  }
+
+  static function isNullConstantNonCast(expression: TypedExpr): Bool {
+    return switch unwrapNonCast(expression).expr {
+      case TConst(TNull): true;
+      default: false;
+    };
+  }
+
+  public static function unwrapNonCast(expression: TypedExpr): TypedExpr {
+    var current = expression;
+    while (current != null) {
+      switch current.expr {
+        case TMeta(_, inner) | TParenthesis(inner):
+          current = inner;
+        default:
+          return current;
+      }
+    }
+    return expression;
   }
 
   static function isNullConstant(expression: TypedExpr): Bool {
