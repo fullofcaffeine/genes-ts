@@ -669,11 +669,40 @@ ok(callableReplacement.includes(
 ok(callableReplacement.includes(
   "StateRuntime_Fields_.replaceCallable<LabelFormatter | null>(setFormatter, next)"
 ), "nullable function-valued state replacement names the nullable type");
+ok(callableReplacement.includes(
+  "StateRuntime_Fields_.replaceCallable<LabelFormatter>(formatter[1], replacement)"
+) && callableReplacement.includes(
+  "StateRuntime_Fields_.replaceCallable<LabelFormatter>(state[1], next)"
+), "function-valued whole-State fallback replacement names the stored function type");
+ok(callableReplacement.includes(
+  "StateRuntime_Fields_.replaceCallable<LabelFormatter | null>(formatter[1], replacement)"
+) && callableReplacement.includes(
+  "StateRuntime_Fields_.replaceCallable<LabelFormatter | null>(formatter[1], null)"
+) && callableReplacement.includes(
+  "StateRuntime_Fields_.replaceCallable<LabelFormatter | null>(state[1], next)"
+) && callableReplacement.includes(
+  "StateRuntime_Fields_.replaceCallable<LabelFormatter | null>(state[1], null)"
+), "nullable function-valued whole-State fallback replacement names the nullable type");
+const callableFallbackHelper = source(
+  "out/ts/src-gen/react_hooks/CallableStateFallbackHelper.ts"
+);
+ok(callableFallbackHelper.includes(
+  'import type {OptionalFormatterHolder, LabelFormatter} from "./CallableStateReplacement.js"'
+), "standalone whole-State fallback helper imports LabelFormatter for replaceCallable");
+ok(callableFallbackHelper.includes(
+  "StateRuntime_Fields_.replaceCallable<LabelFormatter | null>(this1[1], next)"
+) && callableFallbackHelper.includes(
+  "StateRuntime_Fields_.replaceCallable<Value | null>(state[1], next)"
+), "standalone whole-State fallback helper names explicit State types on state[1]");
 const classicCallableReplacement = source(
   "out/classic/react_hooks/CallableStateReplacement.js"
 );
 ok(classicCallableReplacement.includes(
   "StateRuntime_Fields_.replaceCallable(setFormatter, next)"
+) && classicCallableReplacement.includes(
+  "StateRuntime_Fields_.replaceCallable(formatter[1], replacement)"
+) && classicCallableReplacement.includes(
+  "StateRuntime_Fields_.replaceCallable(state[1], next)"
 ) && !classicCallableReplacement.includes("replaceCallable<"),
 "classic JavaScript keeps the same call without type syntax");
 strictEqual(

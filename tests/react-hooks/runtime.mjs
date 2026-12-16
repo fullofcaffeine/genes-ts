@@ -5,7 +5,10 @@ import {renderToStaticMarkup} from "react-dom/server";
 import {Counter} from "./out/classic/react_hooks/Main.js";
 import {BlockEdit} from "./out/classic/react_hooks/GutenbergBlock.js";
 import * as privateComponents from "./out/classic/react_hooks/PrivateComponent.js";
-import {FormattedLabel} from "./out/classic/react_hooks/CallableStateReplacement.js";
+import {
+  FallbackFormattedLabel,
+  FormattedLabel
+} from "./out/classic/react_hooks/CallableStateReplacement.js";
 import {
   SignupPage,
   useBrowserVisitorCount,
@@ -60,6 +63,23 @@ strictEqual(
 );
 deepStrictEqual(replacementCalls, ["ready"],
   "the stored function runs only as the formatter, never as an updater");
+
+const fallbackReplacementCalls = [];
+const angleBracket = (text) => {
+  fallbackReplacementCalls.push(text);
+  return `<${text}>`;
+};
+strictEqual(
+  renderToStaticMarkup(React.createElement(FallbackFormattedLabel, {
+    label: "fallback",
+    initial: (text) => text,
+    replacement: angleBracket
+  })),
+  "<output>&lt;fallback&gt;</output>",
+  "whole-State fallback stores a replacement function into nullable State"
+);
+deepStrictEqual(fallbackReplacementCalls, ["fallback"],
+  "whole-State fallback runs the stored function only as formatter, never as updater");
 
 // useId, useSyncExternalStore, useActionState, and Suspense (Signup.hx).
 const signup = renderToStaticMarkup(
