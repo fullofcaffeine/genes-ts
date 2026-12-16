@@ -1,0 +1,154 @@
+class ClosureNullableParamsProbe {
+  static function main(): Void {
+    final results = runAll();
+    for (entry in results) {
+      if (!entry.ok)
+        throw 'Failed assertion: ${entry.name} (expected ${entry.expected}, actual ${entry.actual})';
+    }
+  }
+
+  public static function unguardedLeading(): (?Int, String) -> Int {
+    return (?a: Int, b: String) -> a + b.length;
+  }
+
+  public static function unguardedLeadingFn(): (?Int, String) -> Int {
+    return function(?a: Int, b: String) return a + b.length;
+  }
+
+  public static function unguardedTrailing(): (Int, ?Int) -> Int {
+    return (a: Int, ?b: Int) -> a + b;
+  }
+
+  public static function unguardedTrailingFn(): (Int, ?Int) -> Int {
+    return function(a: Int, ?b: Int) return a + b;
+  }
+
+  public static function defaultedLeading(): (?Int, String) -> Int {
+    return (?a: Int = 1, b: String) -> a + b.length;
+  }
+
+  public static function defaultedIdentity(): (?Int) -> Int {
+    return (?a: Int = 1) -> a;
+  }
+
+  public static function guardedReassign(): (?Int, String) -> Int {
+    return (?a: Int, b: String) -> {
+      if (a == null)
+        a = 1;
+      return a + b.length;
+    };
+  }
+
+  public static function guardedEarlyReturn(): (?Int, String) -> Int {
+    return (?a: Int, b: String) -> {
+      if (a == null)
+        return b.length;
+      return a + b.length;
+    };
+  }
+
+  public static function invalidatedDefault(reset: Bool): (?Int) -> Int {
+    return (?a: Int = 5) -> {
+      if (reset)
+        a = null;
+      return a + 2;
+    };
+  }
+
+  public static function nestedClosureCapture(): (?Int) -> (() -> Int) {
+    return (?a: Int = 3) -> (() -> a + 4);
+  }
+
+  public static function arithmeticAndUnary(?a: Int, ?b: Int, c: Int): Int {
+    final sum = (a + b) - (-a) + (~b) + ((a * 2) | (b & 3));
+    var total = c;
+    total += a;
+    var local = b;
+    local += 2;
+    local *= c + 1;
+    return sum + total + local;
+  }
+
+  public static function stringConcat(?a: Int): String {
+    return "" + a + ":" + (a + "");
+  }
+
+  public static function narrowedRelational(?a: Int): Bool {
+    if (a == null)
+      return false;
+    return a > 0;
+  }
+
+  public static function runAll(): Array<{
+    name: String,
+    expected: String,
+    actual: String,
+    ok: Bool
+  }> {
+    final checks = new Array<{
+      name: String,
+      expected: String,
+      actual: String,
+      ok: Bool
+    }>();
+    inline function check(name: String, actual: String,
+        expected: String): Void {
+      checks.push({
+        name: name,
+        expected: expected,
+        actual: actual,
+        ok: actual == expected
+      });
+    }
+
+    final leadArrow = unguardedLeading();
+    final leadFn = unguardedLeadingFn();
+    final trailArrow = unguardedTrailing();
+    final trailFn = unguardedTrailingFn();
+    check("leading-arrow-value", Std.string(leadArrow(4, "hi")), "6");
+    check("leading-arrow-null", Std.string(leadArrow(null, "hi")), "2");
+    check("leading-fn-null", Std.string(leadFn(null, "abc")), "3");
+    check("trailing-arrow-value", Std.string(trailArrow(4, 5)), "9");
+    check("trailing-arrow-null", Std.string(trailArrow(4, null)), "4");
+    check("trailing-fn-null", Std.string(trailFn(7, null)), "7");
+
+    final defLead = defaultedLeading();
+    final defId = defaultedIdentity();
+    check("defaulted-leading-null", Std.string(defLead(null, "--")), "3");
+    check("defaulted-leading-value", Std.string(defLead(5, "--")), "7");
+    check("defaulted-identity-omitted", Std.string(defId()), "1");
+    check("defaulted-identity-value", Std.string(defId(9)), "9");
+
+    final reassign = guardedReassign();
+    final early = guardedEarlyReturn();
+    check("guarded-reassign-null", Std.string(reassign(null, "--")), "3");
+    check("guarded-reassign-value", Std.string(reassign(4, "--")), "6");
+    check("guarded-early-null", Std.string(early(null, "--")), "2");
+    check("guarded-early-value", Std.string(early(4, "--")), "6");
+
+    final invReset = invalidatedDefault(true);
+    final invKeep = invalidatedDefault(false);
+    check("invalidated-default-reset", Std.string(invReset()), "2");
+    check("invalidated-default-keep", Std.string(invKeep()), "7");
+
+    final nested = nestedClosureCapture();
+    check("nested-capture-default", Std.string(nested()()), "7");
+    check("nested-capture-value", Std.string(nested(10)()), "14");
+
+    check("arithmetic-unary-nulls",
+      Std.string(arithmeticAndUnary(null, null, 2)), "7");
+    check("arithmetic-unary-values", Std.string(arithmeticAndUnary(3, 1, 2)),
+      "26");
+    check("string-concat-null", stringConcat(null), "null:null");
+    check("string-concat-value", stringConcat(8), "8:8");
+    check("narrowed-relational-null", Std.string(narrowedRelational(null)),
+      "false");
+    check("narrowed-relational-pos", Std.string(narrowedRelational(3)), "true");
+    check("direct-module-value-null",
+      Std.string(DirectNullableAdder.moduleAddNullable(null, 5)), "5");
+    check("direct-module-value-num",
+      Std.string(DirectNullableAdder.moduleAddNullable(3, 5)), "8");
+
+    return checks;
+  }
+}

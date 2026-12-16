@@ -1242,10 +1242,18 @@ private final class LexicalBindingUsePlanBuilder {
       default:
         false;
     };
+    final narrowing = module.tsNarrowingPlan;
     final needsNullableNumberCast = switch expression.expr {
-      case TBinop(OpGt | OpGte | OpLt | OpLte, left, right): (NullishContract.forType(left.t)
-          .haxeAllowsNull && TypeUtil.isHaxeNumberLike(left.t)) || (NullishContract.forType(right.t)
-          .haxeAllowsNull && TypeUtil.isHaxeNumberLike(right.t));
+      case TBinop(OpAssignOp(innerOp), left, right)
+        if (TypeUtil.isNumericCoercingBinop(innerOp, expression.t)): (TypeUtil.isSimpleNullableNumericLocal(left)
+          && !narrowing.isKnownNonNull(left)) || (TypeUtil.isNullableHaxeNumber(right.t)
+          && !narrowing.isKnownNonNull(right));
+      case TBinop(op, left, right)
+        if (TypeUtil.isNumericCoercingBinop(op, expression.t)): (TypeUtil.isNullableHaxeNumber(left.t)
+          && !narrowing.isKnownNonNull(left)) || (TypeUtil.isNullableHaxeNumber(right.t)
+          && !narrowing.isKnownNonNull(right));
+      case TUnop(op, postFix, operand)
+        if (TypeUtil.isNumericCoercingUnop(op, postFix)): TypeUtil.isNullableHaxeNumber(operand.t) && !narrowing.isKnownNonNull(operand);
       default:
         false;
     };

@@ -93,7 +93,7 @@
       "family": "language",
       "expectedProfiles": {
         "classic-esm": {"status": "pass", "assertions": 10},
-        "typescript": {"status": "known-failure", "phase": "target-check", "diagnostic": "error TS18047: 'a' is possibly 'null'.", "owner": "genes-brxy.11"}
+        "typescript": {"status": "pass", "assertions": 10}
       }
     },
     {

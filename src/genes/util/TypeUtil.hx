@@ -623,6 +623,66 @@ class TypeUtil {
   }
 
   /**
+   * Whether a Haxe type is nullable and sits in the `Int`/`Float` domain.
+   *
+   * Strict TypeScript rejects `number | null` in arithmetic, bitwise, and
+   * relational operators where Haxe/JavaScript coerces `null` numerically.
+   */
+  public static function isNullableHaxeNumber(t: Type): Bool {
+    return genes.NullishContract.forType(t).haxeAllowsNull
+      && isHaxeNumberLike(t);
+  }
+
+  /**
+   * Whether a binary operator treats nullable `Int`/`Float` operands as
+   * numeric under JavaScript semantics while strict TypeScript rejects `null`.
+   *
+   * `OpAdd` is included only when the binary expression's own Haxe result is
+   * numeric (`Int`/`Float`), leaving string concatenation (`"" + nullableInt`)
+   * untouched.
+   */
+  public static function isNumericCoercingBinop(op: haxe.macro.Expr.Binop,
+      resultType: Type): Bool {
+    return switch op {
+      case OpGt | OpGte | OpLt | OpLte | OpSub | OpMult | OpDiv | OpMod |
+        OpShl | OpShr | OpUShr | OpAnd | OpOr | OpXor:
+        true;
+      case OpAdd:
+        isHaxeNumberLike(resultType);
+      default:
+        false;
+    };
+  }
+
+  /**
+   * Whether a unary operator requires a non-null `number` operand in strict
+   * TypeScript while Haxe/JavaScript coerces `null` numerically.
+   */
+  public static function isNumericCoercingUnop(op: haxe.macro.Expr.Unop,
+      postFix: Bool): Bool {
+    return !postFix && switch op {
+      case OpNeg | OpNegBits:
+        true;
+      default:
+        false;
+    };
+  }
+
+  /**
+   * Whether an assignment target is a plain nullable numeric local that can be
+   * expanded from `x op= y` to `x = Register.unsafeCast<number>(x) op y`
+   * without duplicating side effects.
+   */
+  public static function isSimpleNullableNumericLocal(expression: TypedExpr): Bool {
+    return switch expression.expr {
+      case TLocal(_):
+        isNullableHaxeNumber(expression.t);
+      default:
+        false;
+    };
+  }
+
+  /**
    * Resolves the destination-driven generic application of an enum constructor.
    *
    * Why: Haxe may infer enum parameters from the destination rather than from

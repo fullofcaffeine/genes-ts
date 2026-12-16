@@ -24,7 +24,7 @@ The current selection contains these outcome types:
 
 | Family | Official method | Classic ESM | TypeScript |
 | --- | --- | --- | --- |
-| Language | `unit.TestArrowFunctions.testSyntax` | 10 assertions | Known target-check problem, `genes-brxy.11` |
+| Language | `unit.TestArrowFunctions.testSyntax` | 10 assertions | 10 assertions |
 | Standard library | `unit.spec.TestEvaluationOrder.test` | 16 assertions | 16 assertions |
 | Standard library | `unit.spec.TestMap.test` | 191 assertions | 191 assertions |
 | Standard library | `unit.spec.TestStringTools.test` | 109 assertions | 109 assertions |
