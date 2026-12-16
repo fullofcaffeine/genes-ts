@@ -4,6 +4,9 @@ import path from "node:path";
 
 const {
   ChildTarget,
+  ContravariantHandler,
+  MutableHolder,
+  ParentTarget,
   UncheckedCastProbe: probe
 } = await import(pathToFileURL(path.resolve(process.argv[2])).href);
 
@@ -35,4 +38,32 @@ assert.equal(probe.keepAssignableUpcast(child), child);
 assert.equal(probe.keepAssignableNumeric(7), 7);
 assert.equal(probe.keepDynamicSource("dyn"), "dyn");
 assert.equal(probe.castUnrelatedPrimitive("42"), "42");
+assert.equal(probe.castModeFromInt(7), 7);
+assert.deepEqual(probe.castModesLocal(["fast"]), ["fast"]);
+assert.deepEqual(probe.castModesReturn(["safe"]), ["safe"]);
+const dict = { a: "one" };
+assert.equal(probe.castDynamicAccessToTarget(dict), dict);
+assert.equal(probe.castTargetToDynamicInt(child), child);
+assert.equal(probe.castEitherToTarget("either"), "either");
+assert.equal(probe.castTargetToEither(child), child);
+assert.equal(probe.castAnyTypedHost("host"), "host");
+const handler = new ContravariantHandler(() => {});
+assert.equal(probe.castHandlerToParent(handler), handler);
+assert.equal(probe.castHandlerToNullable(handler), handler);
+const sender = {
+  lastCount: 0,
+  send(msg, count) {
+    this.lastCount = count == null ? msg.length : count;
+  }
+};
+assert.equal(probe.castRichSenderCall(sender), 2);
+const holder = new MutableHolder(new ParentTarget("before"));
+const replacement = new ParentTarget("after");
+assert.equal(probe.castWritableFieldAssign(holder, replacement), replacement);
+const fn = () => {};
+assert.equal(probe.castRequiredToOptionalFn(fn), fn);
+assert.deepEqual(probe.castStatementLoop([1, 0, 2, -1, 3]), [1, 2]);
 assert.equal(probe.invokeDirect("direct"), "direct");
+assert.equal(probe.readDirectValue(), "hello");
+assert.equal(probe.readDirectOnlyValue(), "direct-only");
+assert.deepEqual(probe.readDirectOnlyList(), ["direct-item"]);

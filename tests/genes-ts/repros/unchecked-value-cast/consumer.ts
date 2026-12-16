@@ -1,10 +1,20 @@
 import {
+  BaseSender,
   ChildTarget,
+  ContravariantHandler,
+  MutableHolder,
   ParentTarget,
   UncheckedCastProbe,
   UncheckedCastTarget
 } from "./out/typescript/UncheckedCastProbe.js";
-import { directCastToCrossTarget } from "./out/typescript/UncheckedCastDirect.js";
+import {
+  directCastToCrossTarget,
+  directCastVal
+} from "./out/typescript/UncheckedCastDirect.js";
+import {
+  directOnlyCastList,
+  directOnlyCastVal
+} from "./out/typescript/UncheckedCastDirectValue.js";
 import type { CrossTarget } from "./out/typescript/UncheckedCastCrossModule.js";
 
 const localTarget: UncheckedCastTarget = UncheckedCastProbe.castLocal("hello");
@@ -29,7 +39,30 @@ const upcast: ParentTarget = UncheckedCastProbe.keepAssignableUpcast(child);
 const numeric: number = UncheckedCastProbe.keepAssignableNumeric(7);
 const fromDyn: UncheckedCastTarget = UncheckedCastProbe.keepDynamicSource("dyn");
 const primitive: number = UncheckedCastProbe.castUnrelatedPrimitive("42");
+const modeValue: "fast" | "safe" = UncheckedCastProbe.castModeFromInt(7);
+const modesLocal: ("fast" | "safe")[] = UncheckedCastProbe.castModesLocal(["fast"]);
+const modesReturn: ("fast" | "safe")[] = UncheckedCastProbe.castModesReturn(["safe"]);
+const fromDict: UncheckedCastTarget = UncheckedCastProbe.castDynamicAccessToTarget({ a: "1" });
+const toDict: { [key: string]: number } = UncheckedCastProbe.castTargetToDynamicInt(localTarget);
+const fromEither: UncheckedCastTarget = UncheckedCastProbe.castEitherToTarget("x");
+const toEither: string | number = UncheckedCastProbe.castTargetToEither(localTarget);
+const parentHandler: ContravariantHandler<ParentTarget> = UncheckedCastProbe.castHandlerToParent(
+  new ContravariantHandler<ChildTarget>(() => {})
+);
+const nullableHandler: ContravariantHandler<string | null> =
+  UncheckedCastProbe.castHandlerToNullable(new ContravariantHandler<string>(() => {}));
+const richCount: number = UncheckedCastProbe.castRichSenderCall(new BaseSender());
+const holderAfter: ParentTarget = UncheckedCastProbe.castWritableFieldAssign(
+  new MutableHolder(child),
+  child
+);
+const optionalFn: (arg0: ChildTarget, arg1?: number) => void =
+  UncheckedCastProbe.castRequiredToOptionalFn((_p: ParentTarget, _n: number) => {});
+const looped: number[] = UncheckedCastProbe.castStatementLoop([1, 2]);
 const direct: CrossTarget = directCastToCrossTarget("direct");
+const directVal: CrossTarget = directCastVal;
+const directOnlyVal: CrossTarget = directOnlyCastVal;
+const directOnlyList: CrossTarget[] = directOnlyCastList;
 
 void [
   localTarget,
@@ -47,5 +80,21 @@ void [
   numeric,
   fromDyn,
   primitive,
-  direct
+  modeValue,
+  modesLocal,
+  modesReturn,
+  fromDict,
+  toDict,
+  fromEither,
+  toEither,
+  parentHandler,
+  nullableHandler,
+  richCount,
+  holderAfter,
+  optionalFn,
+  looped,
+  direct,
+  directVal,
+  directOnlyVal,
+  directOnlyList
 ];

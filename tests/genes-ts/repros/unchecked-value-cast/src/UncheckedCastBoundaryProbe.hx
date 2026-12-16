@@ -37,8 +37,38 @@ class UncheckedCastBoundaryProbe {
         Context.currentPos());
 
     final dynamicExpr = Context.typeExpr(macro(null : Dynamic));
-    if (!TsBoundaryPlan.isUncheckedCastCompatible(targetClass, dynamicExpr))
-      Context.error("Dynamic must remain assignable without an unchecked cast",
+    final expectDynamicCompatible = !(Context.defined("genes.ts")
+      && Context.defined("genes.ts.dynamic_unknown"));
+    if (TsBoundaryPlan.isUncheckedCastCompatible(targetClass,
+      dynamicExpr) != expectDynamicCompatible)
+      Context.error("Dynamic compatibility must match genes.ts.dynamic_unknown mode",
+        Context.currentPos());
+
+    final dynamicAccessExpr = Context.typeExpr(macro(null : haxe.DynamicAccess<String>));
+    if (TsBoundaryPlan.isUncheckedCastCompatible(targetClass,
+      dynamicAccessExpr))
+      Context.error("DynamicAccess<String> must not be compatible with unrelated class target",
+        Context.currentPos());
+
+    final eitherExpr = Context.typeExpr(macro(null : haxe.extern.EitherType<String,
+      Int>));
+    if (TsBoundaryPlan.isUncheckedCastCompatible(targetClass, eitherExpr))
+      Context.error("EitherType<String, Int> must not be compatible with unrelated class target",
+        Context.currentPos());
+
+    final parentHandlerType = Context.typeof(macro(null : UncheckedCastProbe.ContravariantHandler<UncheckedCastProbe.ParentTarget>));
+    final childHandlerExpr = Context.typeExpr(macro(null : UncheckedCastProbe.ContravariantHandler<UncheckedCastProbe.ChildTarget>));
+    if (TsBoundaryPlan.isUncheckedCastCompatible(parentHandlerType,
+      childHandlerExpr))
+      Context.error("ContravariantHandler<ChildTarget> must not be treated as covariantly assignable to ContravariantHandler<ParentTarget>",
+        Context.currentPos());
+
+    final optionalFnType = Context.typeof(macro(null : (String, ?Int) -> Void));
+    final requiredFnExpr = Context.typeExpr(macro(null : (String,
+      Int) -> Void));
+    if (TsBoundaryPlan.isUncheckedCastCompatible(optionalFnType,
+      requiredFnExpr))
+      Context.error("(String, Int) -> Void must not be assignable to (String, ?Int) -> Void",
         Context.currentPos());
 
     return macro null;
