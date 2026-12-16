@@ -669,17 +669,27 @@ class TypeUtil {
   }
 
   /**
-   * Whether an assignment target is a plain nullable numeric local that can be
-   * expanded from `x op= y` to `x = Register.unsafeCast<number>(x) op y`
-   * without duplicating side effects.
+   * Unwraps transparent parentheses/metadata around an assignment target to
+   * return the underlying plain nullable numeric local, or `null`.
+   */
+  public static function unwrapSimpleNullableNumericLocal(expression: TypedExpr): Null<TypedExpr> {
+    return switch expression.expr {
+      case TParenthesis(inner) | TMeta(_, inner):
+        unwrapSimpleNullableNumericLocal(inner);
+      case TLocal(_) if (isNullableHaxeNumber(expression.t)):
+        expression;
+      default:
+        null;
+    };
+  }
+
+  /**
+   * Whether an assignment target is a plain nullable numeric local (possibly
+   * wrapped in transparent parentheses or metadata) that can be expanded from
+   * `x op= y` or `++x`/`x++` without duplicating side effects.
    */
   public static function isSimpleNullableNumericLocal(expression: TypedExpr): Bool {
-    return switch expression.expr {
-      case TLocal(_):
-        isNullableHaxeNumber(expression.t);
-      default:
-        false;
-    };
+    return unwrapSimpleNullableNumericLocal(expression) != null;
   }
 
   /**

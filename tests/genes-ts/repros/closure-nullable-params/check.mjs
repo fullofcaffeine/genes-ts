@@ -56,6 +56,7 @@ for (const name of [
   "defaultedIdentity",
   "guardedReassign",
   "guardedEarlyReturn",
+  "defaultedParamAssignOp",
   "stringConcat",
   "narrowedRelational"
 ]) {
@@ -69,6 +70,62 @@ for (const name of [
     `${name} must not emit redundant Register.unsafeCast:\n${block}`
   );
 }
+
+// Reassigned let initialized from a narrowed parameter must retain `| null`.
+const reassignedLocal = methodBlock(
+  probeSource,
+  /\bstatic reassignedLocalFromDefaultedParam\([\s\S]*?\n\t\}/,
+  "reassignedLocalFromDefaultedParam"
+);
+assert.ok(
+  reassignedLocal.includes("let current: number | null = a;"),
+  `reassignedLocalFromDefaultedParam must retain nullable let annotation:\n${reassignedLocal}`
+);
+
+// Compound RHS and wrapped callee with @:ts.returnType("number | null") must fail closed.
+for (const name of [
+  "compoundRhsWithNullableOverride",
+  "blockRhsWithNullableOverride",
+  "wrappedCalleeOverride"
+]) {
+  const block = methodBlock(
+    probeSource,
+    new RegExp(`\\bstatic ${name}\\([\\s\\S]*?\\n\\t\\}`),
+    name
+  );
+  assert.ok(
+    block.includes("Register.unsafeCast<number>(a) + 2"),
+    `${name} must fail closed and retain Register.unsafeCast<number>(a):\n${block}`
+  );
+}
+
+// Wrapped (x) += 2 unwraps cleanly and raw-syntax RHS keeps grouping parens.
+const wrappedRaw = methodBlock(
+  probeSource,
+  /\bstatic wrappedAndRawAssignOp\([\s\S]*?\n\t\}/,
+  "wrappedAndRawAssignOp"
+);
+assert.ok(
+  wrappedRaw.includes("x = Register.unsafeCast<number>(x) + 2;"),
+  `wrappedAndRawAssignOp must rewrite wrapped (x) += 2:\n${wrappedRaw}`
+);
+assert.ok(
+  wrappedRaw.includes("y = Register.unsafeCast<number>(y) * (1 + 2);"),
+  `wrappedAndRawAssignOp must group raw-syntax RHS in parens:\n${wrappedRaw}`
+);
+
+// Statement-position a++ narrows subsequent reads so a > 0 and return a stay cast-free.
+const incStmt = methodBlock(
+  probeSource,
+  /\bstatic nullableIncrementStatement\([\s\S]*?\n\t\}/,
+  "nullableIncrementStatement"
+);
+assert.ok(
+  incStmt.includes("a = Register.unsafeCast<number>(a) + 1;")
+    && incStmt.includes("if (a > 0)")
+    && incStmt.includes("return a;"),
+  `nullableIncrementStatement must emit statement increment and keep post-increment reads cast-free:\n${incStmt}`
+);
 
 // Reassigning a defaulted parameter to null must restore the numeric cast.
 const invalidated = methodBlock(

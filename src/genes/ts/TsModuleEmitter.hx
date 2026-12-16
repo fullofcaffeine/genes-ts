@@ -2838,11 +2838,15 @@ class TsModuleEmitter extends JsModuleEmitter {
     final directSourceType = SignatureCache.getDirectEnumLocalSourceType(v);
     final capturedLocalSourceType = SignatureCache.getLocalSourceType(v) ?? directSourceType;
     final declaredType = capturedLocalSourceType ?? v.t;
+    final isImmutableLocal = plan != null && !plan.isReassigned(v);
     final narrowedOptionalInit = eo != null
+      && isImmutableLocal
       && requireTempPlan().tempForLocal(v) != null
       && typeAllowsNull(declaredType)
       && isNarrowedOptionalField(eo);
-    final narrowedNonNullInit = eo != null && typeAllowsNull(declaredType)
+    final narrowedNonNullInit = eo != null
+      && isImmutableLocal
+      && typeAllowsNull(declaredType)
       && isNarrowedNonNull(eo);
     // TypeArguments.call(...) has already fixed the exact generic result in
     // the emitted call. An unmodified local can safely infer that narrower
@@ -3293,11 +3297,66 @@ class TsModuleEmitter extends JsModuleEmitter {
    * requires parentheses around `rhs` to preserve compound-assignment grouping.
    */
   static function needsAssignOpRhsParens(rhs: TypedExpr): Bool {
+    if (TypeUtil.rawSyntaxReceiverNeedsParens(rhs))
+      return true;
     return switch rhs.expr {
       case TMeta(_, inner) | TCast(inner, null): needsAssignOpRhsParens(inner);
       case TBinop(_, _, _) | TIf(_, _, _) | TFunction(_): true;
+      case TCall({expr: TIdent('__js__')}, _): true;
+      case TCall({
+        expr: TField(_,
+          FStatic(_.get() => {module: 'js.Syntax'}, _.get() => {name: 'code'}))
+      }, _): true;
       default: false;
     };
+  }
+
+  /**
+   * Emits an un-narrowed nullable numeric local `++`/`--` without triggering
+   * TS18047 while preserving JavaScript numeric coercion semantics (`+null === 0`).
+   */
+  function emitNullableNumericIncrement(expr: TypedExpr, op: Unop,
+      postFix: Bool, localTarget: TypedExpr, asValue: Bool): Void {
+    final step = op == OpIncrement ? '+' : '-';
+    final registerRef = runtimeTypeAccessor(TypeUtil.registerType);
+    if (asValue && postFix) {
+      final targetName = switch localTarget.expr {
+        case TLocal(v): localName(v);
+        default: "";
+      };
+      final registerRoot = registerRef.split('.')[0];
+      var prevName = '_v';
+      while (prevName == targetName || prevName == registerRoot)
+        prevName += '_';
+      write('(() => { const ');
+      write(prevName);
+      write(' = +');
+      write(registerRef);
+      write('.unsafeCast<number>(');
+      emitValue(localTarget);
+      write('); ');
+      emitAssignmentTargetForOperation(expr, localTarget);
+      write(' = ');
+      write(prevName);
+      write(' ');
+      write(step);
+      write(' 1; return ');
+      write(prevName);
+      write('; })()');
+      return;
+    }
+    if (asValue)
+      write('(');
+    emitAssignmentTargetForOperation(expr, localTarget);
+    write(' = ');
+    write(registerRef);
+    write('.unsafeCast<number>(');
+    emitValue(localTarget);
+    write(') ');
+    write(step);
+    write(' 1');
+    if (asValue)
+      write(')');
   }
 
   static function isVoidLike(t: Type): Bool {
@@ -3689,6 +3748,14 @@ class TsModuleEmitter extends JsModuleEmitter {
         // honestly nullable at the public boundary.
         emitCall(callee, params, true);
         write('!');
+      case TUnop(op = OpIncrement | OpDecrement, postFix, target)
+        if (indexedAccessPlan.targetDecision(e) == null):
+        final simpleLocal = TypeUtil.unwrapSimpleNullableNumericLocal(target);
+        if (simpleLocal != null && !isNarrowedNonNull(target)) {
+          emitNullableNumericIncrement(e, op, postFix, simpleLocal, true);
+        } else {
+          super.emitExpr(e);
+        }
       case TIf(cond, thenExpr, elseExpr):
         final expected = currentExpectedValueType;
         emitRawSyntaxGroupedValue(cond);
@@ -3907,13 +3974,13 @@ class TsModuleEmitter extends JsModuleEmitter {
         write(')');
       case TBinop(op = OpAssignOp(innerOp), lhs, rhs)
         if (TypeUtil.isNumericCoercingBinop(innerOp, e.t)):
-        final castLeft = TypeUtil.isSimpleNullableNumericLocal(lhs)
-          && !isNarrowedNonNull(lhs);
+        final simpleLocal = TypeUtil.unwrapSimpleNullableNumericLocal(lhs);
+        final castLeft = simpleLocal != null && !isNarrowedNonNull(lhs);
         final castRight = needsNullableNumericOperandCast(rhs);
         if (castLeft) {
-          emitAssignmentTargetForOperation(e, lhs);
+          emitAssignmentTargetForOperation(e, simpleLocal);
           write(' = ');
-          emitNullableNumericOperand(lhs, true);
+          emitNullableNumericOperand(simpleLocal, true);
           writeSpace();
           writeBinop(innerOp);
           writeSpace();
@@ -3957,7 +4024,12 @@ class TsModuleEmitter extends JsModuleEmitter {
       case TUnop(op = OpIncrement | OpDecrement, postFix, target):
         final decision = indexedAccessPlan.targetDecision(e);
         if (decision == null) {
-          super.emitExpr(e);
+          final simpleLocal = TypeUtil.unwrapSimpleNullableNumericLocal(target);
+          if (simpleLocal != null && !isNarrowedNonNull(target)) {
+            emitNullableNumericIncrement(e, op, postFix, simpleLocal, false);
+          } else {
+            super.emitExpr(e);
+          }
         } else if (postFix) {
           emitPlannedIndexedTarget(decision);
           writeUnop(op);

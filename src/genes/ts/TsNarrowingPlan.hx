@@ -640,14 +640,14 @@ private final class TsNarrowingPlanBuilder {
               #if genes.ts.narrowing_inventory
               inventorySourceExpression(field.expr);
               #end
-              analyzeMemberRoot(field.expr);
+              analyzeMemberRoot(field.expr, field.overloads.length == 0);
             }
           }
           if (classType.init != null) {
             #if genes.ts.narrowing_inventory
             inventorySourceExpression(classType.init);
             #end
-            analyzeMemberRoot(classType.init);
+            analyzeMemberRoot(classType.init, true);
           }
         case MMain(expression):
           #if genes.ts.narrowing_inventory
@@ -680,10 +680,12 @@ private final class TsNarrowingPlanBuilder {
   }
   #end
 
-  function analyzeMemberRoot(expression: TypedExpr): Void {
+  function analyzeMemberRoot(expression: TypedExpr,
+      seedDefaultParameters = true): Void {
     switch expression.expr {
       case TFunction(func):
-        analyzeFunctionScope(func.expr, func.args);
+        analyzeFunctionScope(func.expr,
+          seedDefaultParameters ? func.args : null);
       default:
         analyzeFunctionScope(expression);
     }
@@ -951,15 +953,32 @@ private final class TsNarrowingPlanBuilder {
       return new TsNarrowFlow(normal, effects);
     normal = normal.apply(effect);
     effects.push(effect);
-    if (op == OpAssign) {
-      switch unwrap(left).expr {
-        case TLocal(variable)
-          if (isNarrowableLocalVariable(variable)
-            && isGuaranteedNonNullValue(right, afterLeft)):
-          normal = normal.addFact(new TsNarrowFact(LocalValue(variable.id),
-            NarrowedAssignment, expression.pos));
-        default:
-      }
+    switch op {
+      case OpAssign:
+        switch unwrap(left).expr {
+          case TLocal(variable)
+            if (isNarrowableLocalVariable(variable)
+              && isGuaranteedNonNullValue(right, afterLeft)):
+            normal = normal.addFact(new TsNarrowFact(LocalValue(variable.id),
+              NarrowedAssignment, expression.pos));
+          default:
+        }
+      case OpAssignOp(innerOp)
+        if (TypeUtil.isNumericCoercingBinop(innerOp, expression.t)):
+        final simpleLocal = TypeUtil.unwrapSimpleNullableNumericLocal(left);
+        if (simpleLocal != null) {
+          switch simpleLocal.expr {
+            case TLocal(variable)
+              if (isNarrowableLocalVariable(variable)
+                && TypeUtil.isHaxeNumberLike(variable.t)
+                && (TypeUtil.isNullableHaxeNumber(right.t)
+                  || isGuaranteedNonNullValue(right, afterLeft))):
+              normal = normal.addFact(new TsNarrowFact(LocalValue(variable.id),
+                NarrowedAssignment, expression.pos));
+            default:
+          }
+        }
+      default:
     }
     return new TsNarrowFlow(normal, effects);
   }
@@ -973,6 +992,17 @@ private final class TsNarrowingPlanBuilder {
     if (effect != null) {
       normal = normal.apply(effect);
       effects.push(effect);
+    }
+    final simpleLocal = TypeUtil.unwrapSimpleNullableNumericLocal(target);
+    if (simpleLocal != null) {
+      switch simpleLocal.expr {
+        case TLocal(variable)
+          if (isNarrowableLocalVariable(variable)
+            && TypeUtil.isHaxeNumberLike(variable.t)):
+          normal = normal.addFact(new TsNarrowFact(LocalValue(variable.id),
+            NarrowedAssignment, expression.pos));
+        default:
+      }
     }
     return new TsNarrowFlow(normal, effects);
   }
@@ -1374,9 +1404,13 @@ private final class TsNarrowingPlanBuilder {
   /** Whether a Haxe local variable is a plain nullable binding without overrides. */
   static function isNarrowableLocalVariable(variable: TVar): Bool {
     final contract = NullishContract.forType(variable.t);
-    return contract.haxeAllowsNull && !contract.preservesUndefined
-      && !contract.dynamicBoundary && !variable.meta.has(':ts.type')
-      && !variable.meta.has(':genes.type');
+    return contract.haxeAllowsNull
+      && !contract.preservesUndefined
+      && !contract.dynamicBoundary
+      && !variable.meta.has(':ts.type')
+      && !variable.meta.has(':genes.type')
+      && !hasExplicitTypeProjection(variable.t)
+      && !hasExplicitTypeProjection(NullishContract.stripHaxeNull(variable.t));
   }
 
   /**
@@ -1387,45 +1421,92 @@ private final class TsNarrowingPlanBuilder {
   static function isGuaranteedNonNullValue(expression: TypedExpr,
       state: TsNarrowingState): Bool {
     final unwrapped = unwrap(expression);
-    if (isNullConstant(unwrapped) || isRawSyntaxExpression(unwrapped))
+    if (isNullConstant(unwrapped) || isRawSyntaxExpression(unwrapped)
+      || TypeUtil.isNativeArrayRemovalCall(unwrapped))
+      return false;
+    if (hasExplicitTypeProjection(unwrapped.t))
       return false;
     if (isKnownInState(unwrapped, state))
       return true;
-    switch unwrapped.expr {
+    return switch unwrapped.expr {
       case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) |
         TObjectDecl(_) | TArrayDecl(_) | TNew(_, _, _) | TFunction(_):
-        return true;
-      case TArray(_, _):
-        return false;
-      case TLocal(variable):
-        if (variable.meta.has(':ts.type') || variable.meta.has(':genes.type'))
-          return false;
-        final declared = NullishContract.forType(variable.t);
-        if (declared.haxeAllowsNull || declared.preservesUndefined
-          || declared.dynamicBoundary)
-          return false;
+        true;
+      case TIf(condition, thenExpr, elseExpr):
+        if (elseExpr == null) {
+          false;
+        } else {
+          final branchState = state.applyAll(collectEffects(condition));
+          isGuaranteedNonNullValue(thenExpr,
+            branchState) && isGuaranteedNonNullValue(elseExpr, branchState)
+          ;
+        }
+      case TBlock(elements):
+        if (elements.length == 0) {
+          false;
+        } else {
+          var blockState = state;
+          for (index in 0...elements.length - 1)
+            blockState = blockState.applyAll(collectEffects(elements[index]));
+          isGuaranteedNonNullValue(elements[elements.length - 1], blockState);
+        }
+      case TLocal(variable): if (variable.meta.has(':ts.type')
+          || variable.meta.has(':genes.type')
+          || hasExplicitTypeProjection(variable.t)) return false; final declared = NullishContract.forType(variable.t); !declared.haxeAllowsNull && !declared.preservesUndefined && !declared.dynamicBoundary && hasNonNullTsType(unwrapped.t);
       case TField(_, FDynamic(_)):
-        return false;
-      case TField(_, field):
-        if (isOptionalField(field) || fieldHasExplicitTsType(field))
-          return false;
-      case TCall({expr: TField(_, field)}, _):
-        if (fieldHasExplicitTsReturnOrType(field))
-          return false;
-      case TCall({expr: TLocal(calleeLocal)}, _):
-        if (calleeLocal.meta.has(':ts.type')
-          || calleeLocal.meta.has(':genes.type'))
-          return false;
+        false;
+      case TField(_, field): !isOptionalField(field) && !fieldHasExplicitTsType(field) && hasNonNullTsType(unwrapped.t);
+      case TCall(callee, _): final unwrappedCallee = unwrap(callee); final calleeSafe = switch unwrappedCallee.expr {
+          case TField(_, FDynamic(_)):
+            false;
+          case TField(_, field):
+            !fieldHasExplicitTsReturnOrType(field);
+          case TLocal(calleeLocal): !calleeLocal.meta.has(':ts.type') && !calleeLocal.meta.has(':genes.type') && !hasExplicitTypeProjection(calleeLocal.t);
+          default:
+            !hasExplicitTypeProjection(unwrappedCallee.t);
+        }; calleeSafe && hasNonNullTsType(unwrapped.t);
+      case TBinop(OpAdd | OpSub | OpMult | OpDiv | OpMod | OpShl | OpShr | OpUShr | OpAnd | OpOr | OpXor | OpEq | OpNotEq | OpGt | OpGte | OpLt | OpLte | OpBoolAnd | OpBoolOr,
+        _, _):
+        hasNonNullTsType(unwrapped.t);
+      case TUnop(OpNeg | OpNegBits | OpNot | OpIncrement | OpDecrement, _, _):
+        hasNonNullTsType(unwrapped.t);
       default:
-    }
-    final contract = NullishContract.forType(unwrapped.t);
+        false;
+    };
+  }
+
+  static function hasNonNullTsType(type: Type): Bool {
+    if (hasExplicitTypeProjection(type))
+      return false;
+    final contract = NullishContract.forType(type);
     if (contract.haxeAllowsNull || contract.preservesUndefined
       || contract.dynamicBoundary)
       return false;
-    return switch Context.follow(unwrapped.t) {
+    return switch Context.follow(type) {
       case TMono(ref) if (ref.get() == null): false;
       case TDynamic(_): false;
       default: true;
+    };
+  }
+
+  static function hasExplicitTypeProjection(type: Type, depth = 0): Bool {
+    if (depth > 32)
+      return true;
+    if (TypeUtil.explicitTypeProjection(type) != null)
+      return true;
+    return switch type {
+      case TType(ref, _):
+        final def = ref.get();
+        if (TypeUtil.stringMetadata(def.meta, ':ts.type') != null
+          || TypeUtil.stringMetadata(def.meta, ':genes.type') != null)
+          return true;
+        hasExplicitTypeProjection(Context.follow(type), depth + 1);
+      case TLazy(resolve):
+        hasExplicitTypeProjection(resolve(), depth + 1);
+      case TMono(ref) if (ref.get() != null):
+        hasExplicitTypeProjection(ref.get(), depth + 1);
+      default:
+        false;
     };
   }
 
