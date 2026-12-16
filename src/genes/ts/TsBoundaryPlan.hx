@@ -777,7 +777,13 @@ private class TsBoundaryPlanBuilder {
             }
             final fieldSourceType = SignatureCache.getFieldSourceType(classType,
               field.isStatic, field.name);
-            visit(field.expr, field.type, null, null, fieldSourceType);
+            final fieldExpected = NullishContract.forProperty(field.type,
+              field.meta)
+              .emittedType;
+            final fieldSourceExpected = fieldSourceType == null ? null : NullishContract.forProperty(fieldSourceType,
+              field.meta)
+              .emittedType;
+            visit(field.expr, fieldExpected, null, null, fieldSourceExpected);
           }
           currentFieldName = null;
           if (classType.init != null)
@@ -827,7 +833,7 @@ private class TsBoundaryPlanBuilder {
         if (value != null) {
           if (!planPrototypeBackedReturn(expression, value, currentReturn))
             planValueBridge(expression, ReturnValue, value, currentReturn,
-              returnBridges);
+              returnBridges, null, sourceReturn);
           visit(value, currentReturn, currentReturn, sourceReturn,
             sourceReturn, returnBridges.exists(expression));
         }
@@ -844,7 +850,7 @@ private class TsBoundaryPlanBuilder {
             variable.t, initializerBridges, initializer);
           final initializerHandled = initializerBridges.exists(initializer)
             || runtimeGuardBridges.exists(initializer);
-          final localSourceType = SignatureCache.getLocalSourceType(variable);
+          final localSourceType = capturedLocalSourceType(variable);
           visit(initializer, variable.t, currentReturn, sourceReturn,
             localSourceType, initializerHandled);
         }
@@ -855,8 +861,8 @@ private class TsBoundaryPlanBuilder {
         visit(left, null, currentReturn, sourceReturn, null, false, true);
         final assignmentHandled = assignmentBridges.exists(expression)
           || hostCallbackBridges.exists(expression);
-        visit(right, left.t, currentReturn, sourceReturn,
-          capturedExpressionSourceType(left), assignmentHandled);
+        visit(right, emittedWriteTargetType(left), currentReturn,
+          sourceReturn, capturedExpressionSourceType(left), assignmentHandled);
       case TBinop(OpAssignOp(_), left, right):
         visit(left, null, currentReturn, sourceReturn, null, false, true);
         visit(right, left.t, currentReturn, sourceReturn);
@@ -876,13 +882,16 @@ private class TsBoundaryPlanBuilder {
           final argumentHandled = (enumDecision != null
             && enumDecision.bridgeAt(index) != null)
             || (callDecision != null && callDecision.bridgeAt(index) != null);
+          final argExpected = formalArgumentExpectedType(formal, index);
           final rawArgSource = calleeSig != null
             && index < calleeSig.args.length ? calleeSig.args[index].sourceType : null;
-          final argSourceExpected = rawArgSource == null ? null : applyCalleeOwnerTypeParams(callee,
+          final ownerAppliedSource = rawArgSource == null ? null : applyCalleeOwnerTypeParams(callee,
             rawArgSource);
-          visit(arguments[index], formalArgumentExpectedType(formal, index),
-            currentReturn, sourceReturn,
-            unwrapRestElementType(argSourceExpected), argumentHandled);
+          final argSourceExpected = normalizeFormalArgSourceType(formal,
+            index,
+            instantiateCapturedArgSourceType(ownerAppliedSource, argExpected));
+          visit(arguments[index], argExpected, currentReturn, sourceReturn,
+            argSourceExpected, argumentHandled);
         }
       case TNew(owner, parameters, arguments):
         final formal = constructorArguments(owner.get(), parameters);
@@ -892,14 +901,17 @@ private class TsBoundaryPlanBuilder {
         for (index in 0...arguments.length) {
           final argumentHandled = constructorDecision != null
             && constructorDecision.bridgeAt(index) != null;
+          final argExpected = formalArgumentExpectedType(formal, index);
           final rawArgSource = ctorSig != null
             && index < ctorSig.args.length ? ctorSig.args[index].sourceType : null;
-          final argSourceExpected = rawArgSource == null ? null : TypeTools.applyTypeParameters(rawArgSource,
+          final ownerAppliedSource = rawArgSource == null ? null : TypeTools.applyTypeParameters(rawArgSource,
             owner.get()
             .params, parameters);
-          visit(arguments[index], formalArgumentExpectedType(formal, index),
-            currentReturn, sourceReturn,
-            unwrapRestElementType(argSourceExpected), argumentHandled);
+          final argSourceExpected = normalizeFormalArgSourceType(formal,
+            index,
+            instantiateCapturedArgSourceType(ownerAppliedSource, argExpected));
+          visit(arguments[index], argExpected, currentReturn, sourceReturn,
+            argSourceExpected, argumentHandled);
         }
       case TIf(condition, thenValue, elseValue):
         visit(condition, null, currentReturn, sourceReturn);
@@ -953,8 +965,7 @@ private class TsBoundaryPlanBuilder {
       case TObjectDecl(fields):
         final objectType = expected != null ? expected : expression.t;
         for (field in fields)
-          visit(field.expr,
-            TypeUtil.anonymousFieldType(objectType, field.name),
+          visit(field.expr, emittedAnonymousFieldType(objectType, field.name),
             currentReturn, sourceReturn,
             anonymousFieldSourceType(objectType, sourceExpected, field.name));
       case TField(receiver, field):
@@ -1671,13 +1682,16 @@ private class TsBoundaryPlanBuilder {
 
   function planValueBridge(parent: TypedExpr, site: TsBoundarySite,
       source: TypedExpr, target: Null<Type>,
-      index: ObjectMap<TypedExpr, TsValueBridge>, ?key: TypedExpr): Void {
+      index: ObjectMap<TypedExpr, TsValueBridge>, ?key: TypedExpr,
+      ?sourceTarget: Type): Void {
     if (target == null
       || compareBoundaryTypes(target, source.t) != NullabilityOnly
       || isTypeScriptAcceptedTopLevelWidening(target, source.t)
       || isKnownNonNull(source))
       return;
-    final bridge = new TsValueBridge(parent, site, source, target);
+    final useCaptured = sourceTarget != null && !isAnyTarget(sourceTarget);
+    final bridge = new TsValueBridge(parent, site, source,
+      useCaptured ? sourceTarget : target, useCaptured);
     index.set(key == null ? parent : key, bridge);
     valueBridges.push(bridge);
   }
@@ -1713,8 +1727,7 @@ private class TsBoundaryPlanBuilder {
         || isAnyTarget(expected)
         || isVoidType(expected)
         || isUnknownType(expected)
-        || !isTypeScriptAssignable(expression.t, source)
-        || isTypeScriptAssignable(expected, source))) {
+        || isTypeScriptTypeAssignable(expected, expression.t, false, 0))) {
       capturedSourceTarget = containsCapturedClosedEnumAbstract(expression.t);
       expression.t;
     } else if (expected != null && !isAnyTarget(expected)) {
@@ -1769,25 +1782,71 @@ private class TsBoundaryPlanBuilder {
     };
   }
 
+  static function capturedLocalSourceType(variable: TVar): Null<Type> {
+    return
+      SignatureCache.getLocalSourceType(variable) ?? SignatureCache.getDirectEnumLocalSourceType(variable);
+  }
+
+  static function emittedWriteTargetType(left: TypedExpr): Type {
+    return switch unwrapSyntax(left).expr {
+      case TField(_,
+        FAnon(fieldRef) | FInstance(_, _, fieldRef) | FStatic(_, fieldRef)):
+        final contract = NullishContract.forField(fieldRef.get());
+        (contract.normalizeNullWriteToUndefined || contract.explicitUndefined) ? NullishContract.stripHaxeNull(left.t) : left.t;
+      default:
+        left.t;
+    };
+  }
+
+  static function emittedAnonymousFieldType(objectType: Type,
+      fieldName: String): Null<Type> {
+    final resolved = resolve(objectType);
+    if (resolved != null) {
+      switch resolved {
+        case TAnonymous(anonRef):
+          for (field in anonRef.get().fields)
+            if (field.name == fieldName)
+              return NullishContract.forField(field).emittedType;
+        default:
+      }
+    }
+    return TypeUtil.anonymousFieldType(objectType, fieldName);
+  }
+
   static function capturedExpressionSourceType(expression: TypedExpr): Null<Type> {
     return switch unwrapSyntax(expression).expr {
       case TLocal(variable):
-        SignatureCache.getLocalSourceType(variable);
+        capturedLocalSourceType(variable);
       case TField(_, FStatic(ownerRef, fieldRef)):
-        SignatureCache.getFieldSourceType(ownerRef.get(), true,
-          fieldRef.get().name);
+        final field = fieldRef.get();
+        final captured = SignatureCache.getFieldSourceType(ownerRef.get(),
+          true, field.name);
+        normalizeCapturedFieldSourceType(captured, field);
       case TField(_, FInstance(ownerRef, ownerParams, fieldRef)):
         final owner = ownerRef.get();
+        final field = fieldRef.get();
         final captured = SignatureCache.getFieldSourceType(owner, false,
-          fieldRef.get().name);
-        captured == null ? null : TypeTools.applyTypeParameters(captured,
+          field.name);
+        final applied = captured == null ? null : TypeTools.applyTypeParameters(captured,
           owner.params, ownerParams);
+        normalizeCapturedFieldSourceType(applied, field);
       case TField(receiver, FAnon(fieldRef)):
-        SignatureCache.getAnonFieldSourceType(fieldRef.get().pos,
+        final field = fieldRef.get();
+        final captured = SignatureCache.getAnonFieldSourceType(field.pos,
           extractTypedefOwner(receiver.t));
+        normalizeCapturedFieldSourceType(captured, field);
       default:
         null;
     };
+  }
+
+  static function normalizeCapturedFieldSourceType(captured: Null<Type>,
+      field: ClassField): Null<Type> {
+    if (captured == null)
+      return null;
+    final contract = NullishContract.forField(field);
+    return (contract.normalizeNullWriteToUndefined
+      || contract.explicitUndefined) ? NullishContract.stripHaxeNull(captured) : captured;
   }
 
   static function cachedSignatureForCallee(callee: TypedExpr): Null<SignatureCache.CachedSig> {
@@ -1819,9 +1878,275 @@ private class TsBoundaryPlanBuilder {
   }>>, index: Int): Null<Type> {
     if (formal == null || formal.length == 0)
       return null;
-    if (index < formal.length)
-      return unwrapRestElementType(formal[index].t);
+    if (index < formal.length) {
+      final arg = formal[index];
+      final restElem = restElementType(arg.t);
+      if (restElem != null)
+        return restElem;
+      final noOptUntil = TypeUtil.lastRequiredParameterIndex(formal);
+      final effectiveOpt = arg.opt && index > noOptUntil;
+      return NullishContract.forParameter(arg.t, effectiveOpt).emittedType;
+    }
     return restElementType(formal[formal.length - 1].t);
+  }
+
+  static function normalizeFormalArgSourceType(formal: Null<Array<{
+    name: String,
+    opt: Bool,
+    t: Type
+  }>>, index: Int,
+      sourceType: Null<Type>): Null<Type> {
+    if (sourceType == null)
+      return null;
+    final unwrapped = unwrapRestElementType(sourceType);
+    if (unwrapped == null || formal == null || index >= formal.length)
+      return unwrapped;
+    final arg = formal[index];
+    if (restElementType(arg.t) != null)
+      return unwrapped;
+    final noOptUntil = TypeUtil.lastRequiredParameterIndex(formal);
+    final effectiveOpt = arg.opt && index > noOptUntil;
+    return NullishContract.forParameter(unwrapped, effectiveOpt).emittedType;
+  }
+
+  /**
+   * Structurally substitutes declaration-level method `KTypeParameter`s in a
+   * `SignatureCache` captured argument type from the call site's instantiated
+   * formal parameter type. Fails closed (`null`) if any foreign type parameter
+   * remains uninstantiated so callers never emit undeclared generic names.
+   */
+  static function instantiateCapturedArgSourceType(captured: Null<Type>,
+      instantiatedExpected: Null<Type>): Null<Type> {
+    if (captured == null)
+      return null;
+    final unwrappedCaptured = unwrapRestElementType(captured);
+    if (unwrappedCaptured == null)
+      return null;
+    final allowedIds = new Map<String, Bool>();
+    if (instantiatedExpected != null)
+      collectTypeParameterIdentities(instantiatedExpected, allowedIds, 0);
+    if (!hasForeignTypeParameter(unwrappedCaptured, allowedIds, 0))
+      return unwrappedCaptured;
+    if (instantiatedExpected == null)
+      return null;
+    final bindings = new Map<String, Type>();
+    if (!collectTypeParameterBindings(unwrappedCaptured, instantiatedExpected,
+      bindings, 0))
+      return null;
+    final substituted = substituteTypeParametersByIdentity(unwrappedCaptured,
+      bindings, 0);
+    return hasForeignTypeParameter(substituted, allowedIds,
+      0) ? null : substituted;
+  }
+
+  static function collectTypeParameterIdentities(type: Type,
+      out: Map<String, Bool>, depth: Int): Void {
+    if (depth > MAX_TYPE_DEPTH)
+      return;
+    switch type {
+      case TInst(ref, []) if (ref.get().kind.match(KTypeParameter(_))):
+        final id = typeParameterIdentity(type);
+        if (id != null)
+          out.set(id, true);
+      case TInst(_, params) | TEnum(_, params) | TType(_, params) |
+        TAbstract(_, params):
+        for (param in params)
+          collectTypeParameterIdentities(param, out, depth + 1);
+      case TFun(args, ret):
+        for (arg in args)
+          collectTypeParameterIdentities(arg.t, out, depth + 1);
+        collectTypeParameterIdentities(ret, out, depth + 1);
+      case TAnonymous(anonRef):
+        for (field in anonRef.get().fields)
+          collectTypeParameterIdentities(field.type, out, depth + 1);
+      case TDynamic(elem) if (elem != null):
+        collectTypeParameterIdentities(elem, out, depth + 1);
+      case TMono(ref) if (ref.get() != null):
+        collectTypeParameterIdentities(ref.get(), out, depth + 1);
+      case TLazy(resolveFn):
+        collectTypeParameterIdentities(resolveFn(), out, depth + 1);
+      default:
+    }
+  }
+
+  static function hasForeignTypeParameter(type: Type,
+      allowedIds: Map<String, Bool>, depth: Int): Bool {
+    if (depth > MAX_TYPE_DEPTH)
+      return true;
+    return switch type {
+      case TInst(ref, []) if (ref.get()
+        .kind.match(KTypeParameter(_))): final id = typeParameterIdentity(type); id == null || !allowedIds.exists(id);
+      case TInst(_, params) | TEnum(_, params) | TType(_, params) |
+        TAbstract(_, params):
+        var found = false;
+        for (param in params)
+          if (hasForeignTypeParameter(param, allowedIds, depth + 1)) {
+            found = true;
+            break;
+          }
+        found;
+      case TFun(args, ret):
+        var found = hasForeignTypeParameter(ret, allowedIds, depth + 1);
+        if (!found) {
+          for (arg in args)
+            if (hasForeignTypeParameter(arg.t, allowedIds, depth + 1)) {
+              found = true;
+              break;
+            }
+        }
+        found;
+      case TAnonymous(anonRef):
+        var found = false;
+        for (field in anonRef.get().fields)
+          if (hasForeignTypeParameter(field.type, allowedIds, depth + 1)) {
+            found = true;
+            break;
+          }
+        found;
+      case TDynamic(elem) if (elem != null):
+        hasForeignTypeParameter(elem, allowedIds, depth + 1);
+      case TMono(ref) if (ref.get() != null):
+        hasForeignTypeParameter(ref.get(), allowedIds, depth + 1);
+      case TLazy(resolveFn):
+        hasForeignTypeParameter(resolveFn(), allowedIds, depth + 1);
+      default:
+        false;
+    };
+  }
+
+  static function collectTypeParameterBindings(pattern: Type, concrete: Type,
+      bindings: Map<String, Type>, depth: Int): Bool {
+    if (depth > MAX_TYPE_DEPTH)
+      return false;
+    switch pattern {
+      case TLazy(resolveFn):
+        return collectTypeParameterBindings(resolveFn(), concrete, bindings,
+          depth + 1);
+      case TMono(ref) if (ref.get() != null):
+        return collectTypeParameterBindings(ref.get(), concrete, bindings,
+          depth + 1);
+      default:
+    }
+    switch concrete {
+      case TLazy(resolveFn):
+        return collectTypeParameterBindings(pattern, resolveFn(), bindings,
+          depth + 1);
+      case TMono(ref) if (ref.get() != null):
+        return collectTypeParameterBindings(pattern, ref.get(), bindings,
+          depth + 1);
+      default:
+    }
+    switch pattern {
+      case TInst(ref, []) if (ref.get().kind.match(KTypeParameter(_))):
+        final id = typeParameterIdentity(pattern);
+        if (id == null)
+          return false;
+        if (bindings.exists(id)) {
+          final prev = bindings.get(id);
+          return compareExactTypes(prev, concrete)
+            || (isTypeScriptTypeAssignable(prev, concrete, false, 0)
+              && isTypeScriptTypeAssignable(concrete, prev, false, 0));
+        }
+        bindings.set(id, concrete);
+        return true;
+      default:
+    }
+    final patternNull = nullableInner(pattern);
+    final concreteNull = nullableInner(concrete);
+    if (patternNull != null || concreteNull != null) {
+      return
+        collectTypeParameterBindings(patternNull != null ? patternNull : pattern,
+        concreteNull != null ? concreteNull : concrete, bindings, depth
+        + 1);
+    }
+    return switch [pattern, concrete] {
+      case [TInst(pRef, pParams), TInst(cRef, cParams)]
+        if (sameClassIdentity(pRef, cRef) && pParams.length == cParams.length):
+        matchBindingArrays(pParams, cParams, bindings, depth + 1);
+      case [TEnum(pRef, pParams), TEnum(cRef, cParams)]
+        if (sameBaseIdentity(pRef.get(), cRef.get())
+          && pParams.length == cParams.length):
+        matchBindingArrays(pParams, cParams, bindings, depth + 1);
+      case [TType(pRef, pParams), TType(cRef, cParams)]
+        if (sameBaseIdentity(pRef.get(), cRef.get())
+          && pParams.length == cParams.length):
+        matchBindingArrays(pParams, cParams, bindings, depth + 1);
+      case [TAbstract(pRef, pParams), TAbstract(cRef, cParams)]
+        if (sameBaseIdentity(pRef.get(), cRef.get())
+          && pParams.length == cParams.length):
+        matchBindingArrays(pParams, cParams, bindings, depth + 1);
+      case [TAnonymous(pRef), TAnonymous(cRef)]:
+        final concreteByName = new Map<String, Type>();
+        for (field in cRef.get().fields)
+          concreteByName.set(field.name, field.type);
+        var ok = true;
+        for (field in pRef.get().fields) {
+          final concreteField = concreteByName.get(field.name);
+          if (concreteField != null
+            && !collectTypeParameterBindings(field.type, concreteField,
+              bindings, depth + 1)) {
+            ok = false;
+            break;
+          }
+        }
+        ok;
+      case [TFun(pArgs, pRet), TFun(cArgs, cRet)]
+        if (pArgs.length == cArgs.length):
+        var ok = collectTypeParameterBindings(pRet, cRet, bindings, depth + 1);
+        if (ok) {
+          for (i in 0...pArgs.length) {
+            if (!collectTypeParameterBindings(pArgs[i].t, cArgs[i].t,
+              bindings, depth + 1)) {
+              ok = false;
+              break;
+            }
+          }
+        }
+        ok;
+      case [TDynamic(pElem), TDynamic(cElem)]
+        if (pElem != null && cElem != null):
+        collectTypeParameterBindings(pElem, cElem, bindings, depth + 1);
+      case [TType(pRef, pParams), _]:
+        final def = pRef.get();
+        collectTypeParameterBindings(TypeTools.applyTypeParameters(def.type,
+          def.params, pParams),
+          concrete, bindings, depth
+          + 1);
+      case [_, TType(cRef, cParams)]:
+        final def = cRef.get();
+        collectTypeParameterBindings(pattern,
+          TypeTools.applyTypeParameters(def.type, def.params, cParams),
+          bindings, depth + 1);
+      default:
+        true;
+    };
+  }
+
+  static function matchBindingArrays(patterns: Array<Type>,
+      concretes: Array<Type>, bindings: Map<String, Type>, depth: Int): Bool {
+    for (i in 0...patterns.length)
+      if (!collectTypeParameterBindings(patterns[i], concretes[i], bindings,
+        depth))
+        return false;
+    return true;
+  }
+
+  static function substituteTypeParametersByIdentity(type: Type,
+      bindings: Map<String, Type>, depth: Int): Type {
+    if (depth > MAX_TYPE_DEPTH)
+      return type;
+    return switch type {
+      case TInst(ref, []) if (ref.get()
+        .kind.match(KTypeParameter(_))): final id = typeParameterIdentity(type); id != null && bindings.exists(id) ? bindings.get(id) : type;
+      case TLazy(resolveFn):
+        substituteTypeParametersByIdentity(resolveFn(), bindings, depth + 1);
+      case TMono(ref) if (ref.get() != null):
+        substituteTypeParametersByIdentity(ref.get(), bindings, depth + 1);
+      default:
+        TypeTools.map(type,
+          inner -> substituteTypeParametersByIdentity(inner, bindings,
+            depth + 1));
+    };
   }
 
   static function unwrapRestElementType(type: Null<Type>): Null<Type> {
@@ -1849,7 +2174,7 @@ private class TsBoundaryPlanBuilder {
   static function anonymousFieldSourceType(objectType: Type,
       sourceExpected: Null<Type>, fieldName: String): Null<Type> {
     if (sourceExpected != null) {
-      final direct = TypeUtil.anonymousFieldType(sourceExpected, fieldName);
+      final direct = emittedAnonymousFieldType(sourceExpected, fieldName);
       if (direct != null)
         return direct;
     }
@@ -1861,11 +2186,7 @@ private class TsBoundaryPlanBuilder {
           if (field.name == fieldName) {
             final captured = SignatureCache.getAnonFieldSourceType(field.pos,
               owner);
-            if (captured == null)
-              return null;
-            final contract = NullishContract.forField(field);
-            return (contract.normalizeNullWriteToUndefined
-              || contract.explicitUndefined) ? NullishContract.stripHaxeNull(captured) : captured;
+            return normalizeCapturedFieldSourceType(captured, field);
           }
         null;
       default:

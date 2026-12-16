@@ -2948,7 +2948,9 @@ class TsModuleEmitter extends JsModuleEmitter {
     return switch expr.expr {
       case TCall(callee, _):
         cachedCallableReturnTsType(callee);
-      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
+      case TParenthesis(inner) | TMeta(_, inner):
+        cachedInitializerTsType(inner);
+      case TCast(inner, null) if (!shouldPreserveImplicitCast(expr)):
         cachedInitializerTsType(inner);
       default:
         cachedFieldValueTsType(expr);
@@ -2966,7 +2968,9 @@ class TsModuleEmitter extends JsModuleEmitter {
       case TField(_, FClosure({c: _.get() => cl}, _.get() => field)):
         final sig = SignatureCache.getSig(cl, false, field.name);
         sig == null ? null : sig.retTsType;
-      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
+      case TParenthesis(inner) | TMeta(_, inner):
+        cachedCallableReturnTsType(inner);
+      case TCast(inner, null) if (!shouldPreserveImplicitCast(expr)):
         cachedCallableReturnTsType(inner);
       default:
         null;
@@ -2984,7 +2988,9 @@ class TsModuleEmitter extends JsModuleEmitter {
       case TField(_, FClosure({c: _.get() => cl}, _.get() => field)):
         final sig = SignatureCache.getSig(cl, false, field.name);
         sig == null ? [] : [for (arg in sig.args) arg.tsType];
-      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
+      case TParenthesis(inner) | TMeta(_, inner):
+        cachedCallableArgTsTypes(inner);
+      case TCast(inner, null) if (!shouldPreserveImplicitCast(expr)):
         cachedCallableArgTsTypes(inner);
       default:
         [];
@@ -3004,7 +3010,9 @@ class TsModuleEmitter extends JsModuleEmitter {
     return switch expr.expr {
       case TLocal(variable):
         receiverHasEmittedTypeOverride(expr) ? null : SignatureCache.getLocalSourceType(variable);
-      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
+      case TParenthesis(inner) | TMeta(_, inner):
+        cachedReceiverSourceType(inner);
+      case TCast(inner, null) if (!shouldPreserveImplicitCast(expr)):
         cachedReceiverSourceType(inner);
       default:
         null;
@@ -3016,7 +3024,9 @@ class TsModuleEmitter extends JsModuleEmitter {
     return switch expr.expr {
       case TLocal(variable):
         localTsTypeOverrides.exists(variable.id);
-      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
+      case TParenthesis(inner) | TMeta(_, inner):
+        receiverHasEmittedTypeOverride(inner);
+      case TCast(inner, null) if (!shouldPreserveImplicitCast(expr)):
         receiverHasEmittedTypeOverride(inner);
       default:
         false;
@@ -3113,7 +3123,9 @@ class TsModuleEmitter extends JsModuleEmitter {
             if (expectedTsType == null) cached; else
               if (direct == expectedTsType) direct; else
                 if (cached == expectedTsType) cached; else cached ?? direct;
-      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
+      case TParenthesis(inner) | TMeta(_, inner):
+        cachedFieldValueTsType(inner, expectedTsType);
+      case TCast(inner, null) if (!shouldPreserveImplicitCast(expr)):
         cachedFieldValueTsType(inner, expectedTsType);
       default:
         null;
@@ -3974,7 +3986,10 @@ class TsModuleEmitter extends JsModuleEmitter {
               if (bridge != null) {
                 write(runtimeTypeAccessor(TypeUtil.registerType));
                 write('.unsafeCast<');
-                TypeEmitter.emitType(this, bridge.target);
+                if (bridge.capturedSourceTarget)
+                  TypeEmitter.emitCapturedSourceType(this, bridge.target);
+                else
+                  TypeEmitter.emitType(this, bridge.target);
                 write('>(');
                 // Preserve the source expression's own null/undefined
                 // projection; the planned identity bridge is a later boundary.

@@ -115,6 +115,51 @@ assert.ok(
   `Expected -dce full captured closed enum-abstract array cast:\n${cleanProbeTs}`
 );
 assert.ok(
+  cleanProbeTs.includes(
+    "const fromCall: UncheckedCastTarget = Register.unsafeCast<UncheckedCastTarget>(UncheckedCastProbe.currentMode());"
+  ) &&
+    cleanProbeTs.includes(
+      "const fromField: UncheckedCastTarget = Register.unsafeCast<UncheckedCastTarget>(UncheckedCastProbe.savedMode);"
+    ),
+  `cachedInitializerTsType must not unwrap preserved unchecked casts to enum-abstract sources:\n${cleanProbeTs}`
+);
+assert.ok(
+  cleanProbeTs.includes(
+    'const directInit: "fast" | "safe" = Register.unsafeCast<"fast" | "safe">(rawA);'
+  ) &&
+    cleanProbeTs.includes(
+      'reassigned = Register.unsafeCast<"fast" | "safe">(rawB);'
+    ),
+  `Direct enum-abstract local init and reassignment must preserve captured CastMode target under -dce full:\n${cleanProbeTs}`
+);
+assert.ok(
+  cleanProbeTs.includes(
+    'Register.unsafeCast<{\n\t\t\titem: number,\n\t\t\tmode: "fast" | "safe"\n\t\t}>(raw)'
+  ) ||
+    /Register\.unsafeCast<\{\s*item:\s*number,\s*mode:\s*"fast" \| "safe"\s*\}>\(raw\)/.test(
+      cleanProbeTs
+    ),
+  `Generic method argSourceExpected must substitute method type param T -> number:\n${cleanProbeTs}`
+);
+assert.ok(
+  cleanProbeTs.includes(
+    '"item": Register.unsafeCast<UncheckedCastTarget>(rawOptional)'
+  ) &&
+    cleanProbeTs.includes(
+      "holder.item = Register.unsafeCast<UncheckedCastTarget>(rawOptional);"
+    ),
+  `@:ts.optional fields must not leak synthetic | null into unchecked cast targets:\n${cleanProbeTs}`
+);
+assert.ok(
+  cleanProbeTs.includes(
+    "takeUndefinableTarget(Register.unsafeCast<UncheckedCastTarget | undefined>(rawTarget))"
+  ) &&
+    cleanProbeTs.includes(
+      'takeUndefinableMode(Register.unsafeCast<"fast" | "safe" | undefined>(rawMode))'
+    ),
+  `Optional Undefinable<T> parameters must not leak synthetic | null into unchecked cast targets:\n${cleanProbeTs}`
+);
+assert.ok(
   cleanProbeTs.includes("unsafeCast<UncheckedCastTarget>(dict)"),
   `Expected cast from DynamicAccess<String>:\n${cleanProbeTs}`
 );
