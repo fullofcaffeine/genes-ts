@@ -59,6 +59,87 @@ class ClosureNullableParamsProbe {
     return (?a: Int = 3) -> (() -> a + 4);
   }
 
+  public static function reassignedLocalFromDefaultedParam(reset: Bool): (?Int) ->
+    Null<Int> {
+    return (?a: Int = 1) -> {
+      var current: Null<Int> = a;
+      if (reset)
+        current = null;
+      return current;
+    };
+  }
+
+  @:ts.returnType("number | null")
+  static function hostNullableInt(): Int {
+    return 1;
+  }
+
+  public static function compoundRhsWithNullableOverride(flag: Bool): (?Int) ->
+    Int {
+    return (?a: Int) -> {
+      if (a == null)
+        a = flag ? hostNullableInt() : 1;
+      return a + 2;
+    };
+  }
+
+  public static function blockRhsWithNullableOverride(): (?Int) -> Int {
+    return (?a: Int) -> {
+      if (a == null)
+        a = {
+          final tmp = 0;
+          tmp == 0 ? hostNullableInt() : 1;
+        };
+      return a + 2;
+    };
+  }
+
+  public static function wrappedCalleeOverride(): (?Int) -> Int {
+    return (?a: Int) -> {
+      if (a == null)
+        a = (hostNullableInt)();
+      return a + 2;
+    };
+  }
+
+  public static function defaultedParamAssignOp(): (?Int) -> Int {
+    return (?a: Int = 5) -> {
+      a += 2;
+      return a;
+    };
+  }
+
+  public static function wrappedAndRawAssignOp(?a: Int, ?b: Int): Int {
+    var x: Null<Int> = a;
+    x += 2;
+    var y: Null<Int> = b;
+    y *= (js.Syntax.code("1 + 2") : Int);
+    return x + y;
+  }
+
+  public static function nullableIncrementPrefixValue(): (?Int) -> Int {
+    return (?a: Int) -> ++a * 2;
+  }
+
+  public static function nullableIncrementPostfixValue(): (?Int) -> Int {
+    return (?a: Int) -> a++ + 10;
+  }
+
+  public static function nullableIncrementStatement(): (?Int) -> Int {
+    return (?a: Int) -> {
+      a++;
+      return a > 0 ? a : 0;
+    };
+  }
+
+  public static function nullableDecrementPostfixValue(): (?Int) -> Int {
+    return (?a: Int) -> a-- + 10;
+  }
+
+  public static function nullableIncrementShadowSafe(): (?Int) -> Int {
+    return (?_v: Int) -> _v++ + 5;
+  }
+
   public static function arithmeticAndUnary(?a: Int, ?b: Int, c: Int): Int {
     final sum = (a + b) - (-a) + (~b) + ((a * 2) | (b & 3));
     var total = c;
@@ -134,6 +215,47 @@ class ClosureNullableParamsProbe {
     final nested = nestedClosureCapture();
     check("nested-capture-default", Std.string(nested()()), "7");
     check("nested-capture-value", Std.string(nested(10)()), "14");
+
+    final mutReset = reassignedLocalFromDefaultedParam(true);
+    final mutKeep = reassignedLocalFromDefaultedParam(false);
+    check("reassigned-local-reset", Std.string(mutReset(4)), "null");
+    check("reassigned-local-keep", Std.string(mutKeep()), "1");
+
+    final compTrue = compoundRhsWithNullableOverride(true);
+    final compFalse = compoundRhsWithNullableOverride(false);
+    check("compound-rhs-true", Std.string(compTrue(null)), "3");
+    check("compound-rhs-false", Std.string(compFalse(null)), "3");
+    check("block-rhs-null", Std.string(blockRhsWithNullableOverride()(null)),
+      "3");
+    check("wrapped-callee-null", Std.string(wrappedCalleeOverride()(null)),
+      "3");
+
+    final defAssignOp = defaultedParamAssignOp();
+    check("defaulted-assign-op-default", Std.string(defAssignOp()), "7");
+    check("defaulted-assign-op-value", Std.string(defAssignOp(10)), "12");
+    check("wrapped-raw-assign-op-null",
+      Std.string(wrappedAndRawAssignOp(null, 2)), "8");
+    check("wrapped-raw-assign-op-values",
+      Std.string(wrappedAndRawAssignOp(3, 4)), "17");
+
+    check("inc-prefix-null", Std.string(nullableIncrementPrefixValue()(null)),
+      "2");
+    check("inc-prefix-value", Std.string(nullableIncrementPrefixValue()(4)),
+      "10");
+    check("inc-postfix-null",
+      Std.string(nullableIncrementPostfixValue()(null)), "10");
+    check("inc-postfix-value", Std.string(nullableIncrementPostfixValue()(4)),
+      "14");
+    check("inc-stmt-null", Std.string(nullableIncrementStatement()(null)), "1");
+    check("inc-stmt-value", Std.string(nullableIncrementStatement()(4)), "5");
+    check("dec-postfix-null",
+      Std.string(nullableDecrementPostfixValue()(null)), "10");
+    check("dec-postfix-value", Std.string(nullableDecrementPostfixValue()(4)),
+      "14");
+    check("inc-shadow-safe-null",
+      Std.string(nullableIncrementShadowSafe()(null)), "5");
+    check("inc-shadow-safe-value",
+      Std.string(nullableIncrementShadowSafe()(3)), "8");
 
     check("arithmetic-unary-nulls",
       Std.string(arithmeticAndUnary(null, null, 2)), "7");

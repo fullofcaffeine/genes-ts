@@ -1252,6 +1252,7 @@ private final class LexicalBindingUsePlanBuilder {
         if (TypeUtil.isNumericCoercingBinop(op, expression.t)): (TypeUtil.isNullableHaxeNumber(left.t)
           && !narrowing.isKnownNonNull(left)) || (TypeUtil.isNullableHaxeNumber(right.t)
           && !narrowing.isKnownNonNull(right));
+      case TUnop(OpIncrement | OpDecrement, _, target): TypeUtil.isSimpleNullableNumericLocal(target) && !narrowing.isKnownNonNull(target);
       case TUnop(op, postFix, operand)
         if (TypeUtil.isNumericCoercingUnop(op, postFix)): TypeUtil.isNullableHaxeNumber(operand.t) && !narrowing.isKnownNonNull(operand);
       default:
