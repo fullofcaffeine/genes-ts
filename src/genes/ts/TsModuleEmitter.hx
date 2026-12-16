@@ -3826,8 +3826,11 @@ class TsModuleEmitter extends JsModuleEmitter {
           case [OpAssign, TLocal(v)]: emitGenericLocalValue(v, rhs);
           default: false;
         };
-        if (!emittedGeneric)
-          emitValueWithExpectedType(lhs.t, rhs);
+        if (!emittedGeneric) {
+          final expected = op == OpAssign ? presentOptionalWriteType(nullishFieldContract(lhs),
+            lhs.t, rhs) : lhs.t;
+          emitValueWithExpectedType(expected, rhs);
+        }
       case TUnop(op = OpIncrement | OpDecrement, postFix, target):
         final decision = indexedAccessPlan.targetDecision(e);
         if (decision == null) {
@@ -4345,7 +4348,44 @@ class TsModuleEmitter extends JsModuleEmitter {
       write(')!');
       return;
     }
-    emitValueWithExpectedType(expected, expr);
+    emitValueWithExpectedType(presentOptionalWriteType(nullish, expected,
+      expr), expr);
+  }
+
+  /**
+   * Returns the expected type of a present value written into a field.
+   *
+   * Why: Haxe types an optional field `?kind: Kind` as `Null<Kind>`. With
+   * `@:ts.optional`, TypeScript declares the property as
+   * `kind?: "auto" | "full" | undefined`, so `null` is not a valid value
+   * there. An enum-abstract value written into the field can get a small
+   * assertion to its expected type (see
+   * `needsEnumAbstractExpectedAssertion`). Built from `Null<Kind>`, that
+   * assertion was `(kind as "auto" | "full" | null)`, which strict TypeScript
+   * rejects for this property.
+   *
+   * What/How: when `field` is `@:ts.optional` and `value` cannot produce
+   * `null`, remove Haxe's synthetic `Null` from `expected`. This is the
+   * property's emitted value type (`NullishContract.emittedType`). The
+   * assertion, if one is still needed, becomes `"auto" | "full"`, and a value
+   * that already has that type needs none. Every other write keeps
+   * `expected`. An ordinary Haxe optional field keeps its `T | null`
+   * contract. A value that can be `null` is not changed here: an object
+   * literal already writes it as `(value ?? undefined)`. Only TypeScript
+   * types change; the runtime value is the same.
+   *
+   * Used by object-literal fields (`emitObjectDeclFieldValue`) and by plain
+   * `=` assignments to a field.
+   * See `tests/genes-ts/repros/optional-enum-abstract-writes`.
+   */
+  static function presentOptionalWriteType(field: Null<NullishContract>,
+      expected: Null<Type>, value: TypedExpr): Null<Type> {
+    if (expected == null
+      || field == null
+      || !field.normalizeNullWriteToUndefined
+      || mayEmitNull(value))
+      return expected;
+    return stripNull(expected);
   }
 
   static function typeUsesTypeParameter(type: Type): Bool {
