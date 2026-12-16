@@ -1,0 +1,7 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/react-nullish-fallbacks/src
+-main ReactNullishFallbacks
+-D genes.ts
+-D genes.ts.no_extension
+-D genes.ts.jsx_import_source=react
+-js tests/genes-ts/repros/react-nullish-fallbacks/out/bundler/index.tsx
