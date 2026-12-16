@@ -500,6 +500,16 @@ class DependencyPlanBuilder {
           }
         ]) if (returnedVariable.id == functionBody.args[0].v.id):
           statement;
+        case TBlock([
+          statement = {
+            expr: TReturn({
+              expr: TCast({expr: TLocal(returnedVariable)}, null)
+            })
+          }
+        ])
+          if (!Context.defined('genes.ts')
+            && returnedVariable.id == functionBody.args[0].v.id):
+          statement;
         default:
           return false;
       };
@@ -508,6 +518,36 @@ class DependencyPlanBuilder {
         && module.tsBoundaryPlan.returnBridge(returnExpression) != null)
         return false;
       return true;
+    }
+
+    function exprNeedsTypeScriptRegister(expression: Null<TypedExpr>): Bool {
+      if (expression == null || !Context.defined('genes.ts'))
+        return false;
+      final boundary = module.tsBoundaryPlan;
+      var needed = false;
+      function scan(node: Null<TypedExpr>): Void {
+        if (node == null || needed)
+          return;
+        if (boundary.uncheckedCastBridge(node) != null
+          || boundary.initializerBridge(node) != null
+          || boundary.returnBridge(node) != null
+          || boundary.assignmentBridge(node) != null
+          || boundary.runtimeGuardBridge(node) != null
+          || boundary.hostCallbackBridge(node) != null) {
+          needed = true;
+          return;
+        }
+        switch node.expr {
+          case TConst(TNull)
+            if (!NullishContract.forType(node.t).haxeAllowsNull):
+            needed = true;
+            return;
+          default:
+            node.iter(scan);
+        }
+      }
+      scan(expression);
+      return needed;
     }
 
     var visitedKeptClasses = 0;
@@ -521,8 +561,11 @@ class DependencyPlanBuilder {
           if (directOwner) {
             hasDirectModuleBindingOwner = true;
             if (emittableFields.filter(field ->
-              module.moduleFunctionRequestPlan.entryFor(cl, field) != null
+              (module.moduleFunctionRequestPlan.entryFor(cl, field) != null
               && !directFunctionNeedsNoRegister(field))
+              || (field.meta != null
+                && ModuleValuePlan.requestedNameFromMetadata(field.meta) != null
+                && exprNeedsTypeScriptRegister(field.expr)))
               .length > 0)
               onlyRegisterFreeDirectModuleBindings = false;
           } else

@@ -9,5 +9,5 @@
     "skipLibCheck": false,
     "noEmit": true
   },
-  "include": ["out/typescript/**/*.ts"]
+  "include": ["env.d.ts", "out/typescript/**/*.ts"]
 }

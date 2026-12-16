@@ -3198,6 +3198,19 @@ class TsModuleEmitter extends JsModuleEmitter {
    */
   function needsEnumAbstractExpectedAssertion(expectedTsType: String,
       expr: TypedExpr): Bool {
+    var syntaxCur = expr;
+    while (syntaxCur != null) {
+      switch syntaxCur.expr {
+        case TParenthesis(inner) | TMeta(_, inner):
+          syntaxCur = inner;
+        case TCast(_, null) if (shouldPreserveImplicitCast(syntaxCur)):
+          // `emitUncheckedCastBridge` already emits `Register.unsafeCast<T>(...)`
+          // with the exact destination type, so an outer `(... as T)` is noise.
+          return false;
+        default:
+          break;
+      }
+    }
     final unwrapped = unwrapExpr(expr);
     switch unwrapped.expr {
       case TConst(TString(_) | TInt(_) | TFloat(_) | TBool(_) | TNull):
@@ -3302,7 +3315,10 @@ class TsModuleEmitter extends JsModuleEmitter {
   function emitUncheckedCastBridge(bridge: TsBoundaryPlan.TsValueBridge): Void {
     write(runtimeTypeAccessor(TypeUtil.registerType));
     write('.unsafeCast<');
-    TypeEmitter.emitType(this, bridge.target);
+    if (bridge.capturedSourceTarget)
+      TypeEmitter.emitCapturedSourceType(this, bridge.target);
+    else
+      TypeEmitter.emitType(this, bridge.target);
     write('>(');
     emitValueWithExpectedType(null, bridge.source);
     write(')');
@@ -3807,7 +3823,7 @@ class TsModuleEmitter extends JsModuleEmitter {
         if (bridge != null) {
           emitUncheckedCastBridge(bridge);
         } else {
-          emitValue(e1);
+          emitExpr(e1);
         }
       case TBinop(op = OpAssign, lhs, rhs)
         if (boundaryPlan != null && boundaryPlan.hostCallbackBridge(e) != null):
