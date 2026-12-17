@@ -152,7 +152,8 @@ final class LexicalBindingRequest {
  * bodies. Dynamic-import tokens form a scoped environment and take precedence
  * over static dependencies. The plan is built only after a consumer explicitly
  * requests synthetic-name hygiene, or when `NamePlan` finds an authored local
- * with the name of one of the module's import bindings.
+ * with the name of one of the module's import bindings or of one of its own
+ * direct functions or values.
  */
 @:allow(genes.LexicalBindingRequest)
 @:allow(genes.LexicalBindingUsePlanBuilder)
@@ -226,8 +227,9 @@ final class LexicalBindingUsePlan {
    * Why: an authored local has a `TVar`, so `NamePlan` names it without a
    * synthetic-binding request. But a `let` or `const` local hides every outer
    * binding of the same name in its block and in each closure inside it. If
-   * the function also reads an import binding of that name, the read reaches
-   * the local instead; before the local's initialization it throws.
+   * the function also reads an import binding or a same-module direct binding
+   * of that name, the read reaches the local instead; before the local's
+   * initialization it throws.
    *
    * What: true when the profile's projection reads a runtime root `name`
    * anywhere in `func`, including its switch cases and nested closures.

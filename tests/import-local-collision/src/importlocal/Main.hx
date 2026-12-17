@@ -16,7 +16,14 @@ class Main {
       ImportCollision.closureSuffix(),
       ImportCollision.enclosingSuffix(),
       Direct.directSuffix(true),
-      Direct.directSuffix(false)
+      Direct.directSuffix(false),
+      Direct.closureOnly(),
+      Direct.closureLocal(),
+      DirectValue.valueClosureOnly(),
+      Direct.directAndClosure(true),
+      Direct.directAndClosure(false),
+      Direct.noRead(),
+      Direct.siblingLocal()
     ].join("|");
     ImportCollision.read().then(session -> NodeConsole.log('$session|$sync'));
   }
