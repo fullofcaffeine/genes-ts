@@ -144,6 +144,8 @@ for the Haxe code that you wrote, as they do outside markup:
 | Cursor | Request | Answer |
 | --- | --- | --- |
 | `<Ba\|dge label={greeting} />` | hover, definition | the `Badge` function and its declaration |
+| `<Badge la\|bel={greeting} />` | hover, definition | the prop `label: String`, its documentation, and its declaration in the props type |
+| `<Badge la\|bel={greeting} />`, `<Badge la\| />` (unfinished), `<Badge \| />` | completion | the props that the props type declares |
 | `label={gree\|ting}`, `{gree\|ting}` | hover, definition | the local `greeting: String` |
 | `{props.la\|bel}`, `{props.\|}` | completion | the fields of the props type |
 | `<\|Badge`, `<Bad\|` (unfinished), `{\|}` | completion | locals, fields, and types in scope |
@@ -188,8 +190,32 @@ build retypes the modules that depend on it. Files without markup keep
 Haxe's fast path. One case is not covered: markup typed into a file that had
 none when it was last built answers only after the next build.
 
-Not answered yet: prop names (`label` in `<Badge label={x} />`), intrinsic tag
-names such as `div`, and signature help inside markup. With the cursor between
+**Prop names.** A prop name such as `label` is only a string in the records
+that the `jsx()` macro builds, so no Haxe expression covers it. For an editor
+request on a prop name, the macro builds one: a typed `null` of the tag's
+props type (stored with `Context.storeTypedExpr`, so the exact type is kept),
+and then `probe.label` for hover and definition, or the probe followed by a
+dot for completion. Haxe answers as for `props.label` in plain Haxe. This
+works for every kind of tag that HXX checks: a function component, a
+component class or abstract with `@:genes.jsxComponentProps`, an intrinsic
+element (from `genes.react.IntrinsicElements` or a configured provider), and
+a generic component, whose prop types show the type arguments that the prop
+values select (`options: Array<String>` for `<Pick options={names} />` with
+`names: Array<String>`). A type argument that HXX cannot read from a simple
+value, such as a call, stays unknown in the answer.
+
+A name that the props type does not declare, such as `key` on a component,
+answers nothing for hover and definition. Completion lists the declared props
+also on an unfinished or misspelled name and in the space between the
+attributes of a start tag; the text that a chosen item replaces runs from the
+start of the name to the cursor, as for a field name after a dot. Completion
+lists Haxe field names: for a prop field with `@:native`, the name in markup
+differs.
+
+Not answered yet: intrinsic tag names such as `div`, signature help inside
+markup, completion of a prop name in a start tag that is not closed yet
+(`<Badge la|` without `/>` or `>`, which the markup parser rejects), and
+references from markup to a prop. With the cursor between
 the dot and an existing field name (`{props.|label}`), Haxe's own parser for
 macro strings reports `Unexpected label`; completion after a newly typed dot
 (`{props.|}`) works.
