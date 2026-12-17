@@ -17,6 +17,21 @@ interface ButtonElementProps {
   readonly ref?: ButtonRefValue;
 }
 
+interface FakeKeyboardEvent {
+  readonly key: string;
+  readonly code: string;
+  readonly shiftKey: boolean;
+  readonly altKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  preventDefault(): void;
+  stopPropagation(): void;
+}
+
+interface KeyboardElementProps {
+  readonly onKeyDown?: (event: FakeKeyboardEvent) => void;
+}
+
 const order: string[] = [];
 
 export function recordCarrierProp(value: string): string {
@@ -52,6 +67,35 @@ export function observeButtonRefFocus(element: ReactElement<ButtonElementProps>)
     return focused && ref.current === fakeButton;
   }
   return false;
+}
+
+export function observeKeyboardModifiers(
+  element: ReactElement<KeyboardElementProps>
+): string {
+  const onKeyDown = element.props.onKeyDown;
+  if (typeof onKeyDown !== "function") {
+    return "missing";
+  }
+  const cases = [
+    { key: "Enter", code: "Enter", shiftKey: true, altKey: false, ctrlKey: false, metaKey: false },
+    { key: "Enter", code: "Enter", shiftKey: false, altKey: true, ctrlKey: false, metaKey: false },
+    { key: "k", code: "KeyK", shiftKey: false, altKey: false, ctrlKey: true, metaKey: false },
+    { key: "k", code: "KeyK", shiftKey: false, altKey: false, ctrlKey: false, metaKey: true },
+    { key: "Enter", code: "Enter", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false }
+  ];
+  const prevented: string[] = [];
+  for (const sample of cases) {
+    let didPrevent = false;
+    onKeyDown({
+      ...sample,
+      preventDefault(): void {
+        didPrevent = true;
+      },
+      stopPropagation(): void {}
+    });
+    prevented.push(didPrevent ? "prevented" : "allowed");
+  }
+  return prevented.join(",");
 }
 
 function Child(): ReactNode {

@@ -525,8 +525,28 @@ async function assertHaxeHxxNegatives(rangeDiagnostics: ReadonlyMap<string, stri
     );
     console.log(`genes-tsx:negative:passed ${define} durationMs=${Math.round(performance.now() - startedAt)}`);
   });
-  {
-    const define = "hxx_negative_button_ref_member";
+  for (const [define, expectedMessage, description] of [
+    [
+      "hxx_negative_button_ref_member",
+      "has no field select",
+      "non-button member select()"
+    ],
+    [
+      "hxx_negative_keyboard_unknown_modifier",
+      "has no field shiftPressed",
+      "unknown keyboard modifier shiftPressed"
+    ],
+    [
+      "hxx_negative_keyboard_modifier_type",
+      "Bool should be String",
+      "keyboard modifier Boolean type mismatch"
+    ],
+    [
+      "hxx_negative_keyboard_modifier_write",
+      "This expression cannot be accessed for writing",
+      "assignment to read-only keyboard modifier shiftKey"
+    ]
+  ] as const) {
     const caseOutput = `tests/genes-ts/snapshot/react/out/negative/${define}`;
     rmrf(caseOutput);
     const result = await compileHxxNegative(
@@ -541,8 +561,8 @@ async function assertHaxeHxxNegatives(rangeDiagnostics: ReadonlyMap<string, stri
     }
     const output = `${result.stdout}${result.stderr}`;
     ok(
-      output.includes("has no field select"),
-      `${define} did not reject non-button member select() during Haxe typing:\n${output}`
+      output.includes(expectedMessage),
+      `${define} did not reject ${description} during Haxe typing:\n${output}`
     );
   }
 
@@ -1692,6 +1712,13 @@ ok(dualTsxSource.includes(
 ok(dualTsxSource.includes(
   'ref={DualJsxMain.handleButtonRef}'
 ), "TSX preserves a reusable named button ref without an adapter");
+ok(dualTsxSource.includes(
+  '<textarea aria-label="Keyboard modifiers" onKeyDown={function (event: import(\'react\').KeyboardEvent<HTMLElement>)'
+) && dualTsxSource.includes("event.shiftKey")
+  && dualTsxSource.includes("event.altKey")
+  && dualTsxSource.includes("event.ctrlKey")
+  && dualTsxSource.includes("event.metaKey"),
+"TSX preserves typed React KeyboardEvent and direct Boolean modifier reads");
 runGeneratedTypeScriptMatrix(
   "tests/genes-ts/snapshot/react/tsconfig.dual-tsx.json"
 );
@@ -1807,6 +1834,13 @@ ok(dualTsSource.includes(
 ok(dualTsSource.includes(
   'ref: DualJsxMain.handleButtonRef'
 ), "typed createElement preserves a reusable named button ref");
+ok(dualTsSource.includes(
+  'createElement("textarea", ({"aria-label": "Keyboard modifiers", onKeyDown: function (event: import(\'react\').KeyboardEvent<HTMLElement>)'
+) && dualTsSource.includes("event.shiftKey")
+  && dualTsSource.includes("event.altKey")
+  && dualTsSource.includes("event.ctrlKey")
+  && dualTsSource.includes("event.metaKey"),
+"typed createElement preserves typed React KeyboardEvent and direct Boolean modifier reads");
 runGeneratedTypeScriptMatrix(
   "tests/genes-ts/snapshot/react/tsconfig.dual-ts.json"
 );
@@ -1898,6 +1932,13 @@ ok(dualClassicSource.includes(
 ok(dualClassicSource.includes(
   '"ref": DualJsxMain.handleButtonRef'
 ), "classic createElement preserves the named button ref callback");
+ok(dualClassicSource.includes(
+  'createElement("textarea", {"aria-label": "Keyboard modifiers", "onKeyDown": function (event)'
+) && dualClassicSource.includes("event.shiftKey")
+  && dualClassicSource.includes("event.altKey")
+  && dualClassicSource.includes("event.ctrlKey")
+  && dualClassicSource.includes("event.metaKey"),
+"classic createElement preserves direct keyboard modifier property reads");
 strictEqual(dualClassicSource.includes("Jsx.__jsx"), false);
 strictEqual(dualClassicSource.includes("__hxx"), false);
 
@@ -1989,6 +2030,13 @@ ok(dualJsxSource.includes(
 ok(dualJsxSource.includes(
   'ref={DualJsxMain.handleButtonRef}'
 ), "type-erased JSX preserves the named button ref callback");
+ok(dualJsxSource.includes(
+  '<textarea aria-label="Keyboard modifiers" onKeyDown={function (event)'
+) && dualJsxSource.includes("event.shiftKey")
+  && dualJsxSource.includes("event.altKey")
+  && dualJsxSource.includes("event.ctrlKey")
+  && dualJsxSource.includes("event.metaKey"),
+"type-erased JSX preserves direct keyboard modifier property reads without type syntax");
 strictEqual(dualJsxSource.includes("Jsx.__jsx"), false);
 strictEqual(dualJsxSource.includes("__hxx"), false);
 strictEqual(dualJsxSource.includes(": JSX.Element"), false);
@@ -2036,6 +2084,9 @@ const expectedTranscript = {
   buttonAutoFocusHtml: '<button type="button" autofocus="">Auto focus</button>',
   buttonFocusObserved: true,
   focusedChangeHtml: '<input aria-label="Focused change"/>',
+  keyboardModifiersHtml: '<textarea aria-label="Keyboard modifiers"></textarea>',
+  keyboardModifiersObserved:
+    'Enter:Enter:S---|Enter:Enter:-A--|k:KeyK:--C-|k:KeyK:---M|Enter:Enter:----=>prevented,allowed,allowed,allowed,allowed',
   dynamicHtml: '<aside data-mode="dynamic">D</aside>',
   privateDynamicHtml: '<aside data-private="evaluated-once">Q</aside>',
   forgedSafeHtml: '<div data-safe="evaluated-once">S</div>',

@@ -644,6 +644,17 @@ class Negative {
     final value = genes.react.internal.Jsx.__hxxJsx(fakeCandidate, "div", {
       __genesJsxPropsEnd: true
     }, {__genesJsxChildrenEnd: true});
+    #elseif hxx_negative_keyboard_unknown_modifier
+    final value = <textarea onKeyDown={event -> trace(event.shiftPressed)}></textarea>;
+    #elseif hxx_negative_keyboard_modifier_type
+    final value = <textarea onKeyDown={event -> {
+      final bad: String = event.shiftKey;
+      trace(bad);
+    }}></textarea>;
+    #elseif hxx_negative_keyboard_modifier_write
+    final value = <textarea onKeyDown={event -> {
+      event.shiftKey = true;
+    }}></textarea>;
     #end
   }
 }

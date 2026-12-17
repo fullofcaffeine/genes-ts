@@ -40,6 +40,36 @@ export function observeButtonRefFocus(element) {
   return false;
 }
 
+export function observeKeyboardModifiers(element) {
+  if (element == null || typeof element !== "object") {
+    return "missing";
+  }
+  const onKeyDown = element.props?.onKeyDown;
+  if (typeof onKeyDown !== "function") {
+    return "missing";
+  }
+  const cases = [
+    { key: "Enter", code: "Enter", shiftKey: true, altKey: false, ctrlKey: false, metaKey: false },
+    { key: "Enter", code: "Enter", shiftKey: false, altKey: true, ctrlKey: false, metaKey: false },
+    { key: "k", code: "KeyK", shiftKey: false, altKey: false, ctrlKey: true, metaKey: false },
+    { key: "k", code: "KeyK", shiftKey: false, altKey: false, ctrlKey: false, metaKey: true },
+    { key: "Enter", code: "Enter", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false }
+  ];
+  const prevented = [];
+  for (const sample of cases) {
+    let didPrevent = false;
+    onKeyDown({
+      ...sample,
+      preventDefault() {
+        didPrevent = true;
+      },
+      stopPropagation() {}
+    });
+    prevented.push(didPrevent ? "prevented" : "allowed");
+  }
+  return prevented.join(",");
+}
+
 function Child() {
   order.push("child-render");
   return createElement("span", null, "child");
