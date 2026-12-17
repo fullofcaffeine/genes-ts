@@ -187,22 +187,22 @@ function listKeyExpectations(lines: ReadonlyArray<string>): ListKeyExpectation[]
   return expected;
 }
 
-function assertListKeyDiagnostics(): void {
-  const lines = source("src/react_hooks/ListKeysNegative.hx").split("\n");
-  const expected = listKeyExpectations(lines);
-  const build = listKeyBuild;
-  const outputRoot = path.join(fixtureRoot, "out/list-keys-negative");
-
-  rmSync(outputRoot, {recursive: true, force: true});
-  // No define: `warning` is the default severity.
-  const warned = haxeResult([build]);
-  strictEqual(warned.status, 0,
-    `list-key warnings must not stop the build:\n${warned.output}`);
-  const reported = listKeyLocations(warned.output)
+/**
+ * Requires one `GTS-REACT-KEY-001` warning for each marked item of
+ * `ListKeysNegative.hx`, and no other: a missing or a repeated report fails.
+ * Each reported range must cover the marked tag, or the whole `<>...</>`.
+ */
+function assertWarnsEachMarkedItem(
+  label: string,
+  output: string,
+  lines: ReadonlyArray<string>,
+  expected: ReadonlyArray<ListKeyExpectation>
+): void {
+  const reported = listKeyLocations(output)
     .sort((left, right) => left.line - right.line);
   deepStrictEqual(reported.map((location) => location.line),
     expected.map((item) => item.line),
-    `warnings name exactly the marked list items:\n${warned.output}`);
+    `${label}: warnings name exactly the marked list items, once each:\n${output}`);
   for (const location of reported) {
     const item = expected.find((value) => value.line === location.line);
     ok(item !== undefined, `line ${location.line} is marked`);
@@ -216,7 +216,22 @@ function assertListKeyDiagnostics(): void {
         `line ${location.line} points at the tag of the unkeyed item`);
     }
   }
-  ok(warned.output.includes("Warning"), "the warning severity reports warnings");
+  ok(output.includes("Warning"), "the warning severity reports warnings");
+}
+
+function assertListKeyDiagnostics(): void {
+  const lines = source("src/react_hooks/ListKeysNegative.hx").split("\n");
+  const expected = listKeyExpectations(lines);
+  const build = listKeyBuild;
+  const outputRoot = path.join(fixtureRoot, "out/list-keys-negative");
+
+  rmSync(outputRoot, {recursive: true, force: true});
+  // No define: `warning` is the default severity.
+  const warned = haxeResult([build]);
+  strictEqual(warned.status, 0,
+    `list-key warnings must not stop the build:\n${warned.output}`);
+  assertWarnsEachMarkedItem("the full React audit", warned.output, lines,
+    expected);
 
   for (const profile of [
     [],
@@ -269,14 +284,134 @@ function assertListKeyDiagnostics(): void {
 }
 
 /**
+ * The build of `ListKeysNegative.hx` without the full React audit, as
+ * `build-without-react-audit.hxml` describes. `passes` adds the install
+ * calls, for example `listKeyPass`.
+ */
+function buildWithoutAudit(output: string,
+  ...passes: ReadonlyArray<string>): string[] {
+  return [
+    "tests/react-hooks/build-without-react-audit.hxml",
+    "--main", "react_hooks.ListKeysNegative",
+    "-js", `tests/react-hooks/out/${output}/index.js`,
+    ...passes
+  ];
+}
+
+/** Installs the standalone list-key pass. */
+const listKeyPass = ["--macro", "genes.react.ReactListKeysMacro.install()"];
+
+/** Installs the full React audit, as `extraParams.hxml` does. */
+const fullReactAudit = ["--macro", "genes.react.ReactDiagnosticsMacro.install()"];
+
+/**
+ * Proves that a project can install the list-key check without the full
+ * React audit, and that a project that installs both sees each item once.
+ *
+ * Why: `-D genes.react.list_keys` took effect only inside
+ * `genes.react.ReactDiagnosticsMacro`, which `extraParams.hxml` installs as
+ * one unit with the Hook and component rules. A framework that replaces those
+ * rules with its own leaves the audit out. Its unkeyed lists then compiled
+ * without a diagnostic, and even an unknown severity was accepted.
+ *
+ * What: `build-without-react-audit.hxml` installs Genes without the audit.
+ *
+ * - With no pass added, nothing reports `GTS-REACT-KEY-001`. This control
+ *   shows that the build has no hidden check.
+ * - With `genes.react.ReactListKeysMacro.install()` alone, the default
+ *   severity warns once for each marked item, at the same span as the audit;
+ *   `error` stops at the first item and publishes no output; `off` reports
+ *   nothing; an unknown severity fails with `GTS-REACT-KEY-002`. The `Main`
+ *   fixture, which renders every keyed list of `ListKeys`, compiles with
+ *   `error`, so the pass reports no keyed list.
+ * - With the audit and the pass, installed in either order, the default
+ *   severity warns exactly once for each marked item, and `error` names only
+ *   the first item.
+ */
+function assertStandaloneListKeyPass(): void {
+  const lines = source("src/react_hooks/ListKeysNegative.hx").split("\n");
+  const expected = listKeyExpectations(lines);
+
+  const neither = haxeResult(buildWithoutAudit("list-keys-neither"));
+  strictEqual(neither.status, 0, neither.output);
+  ok(!neither.output.includes("GTS-REACT-KEY-001"),
+    `without a list-key pass nothing checks list keys:\n${neither.output}`);
+
+  const standalone = haxeResult(
+    buildWithoutAudit("list-keys-pass", ...listKeyPass));
+  strictEqual(standalone.status, 0,
+    `list-key warnings of the standalone pass must not stop the build:\n${standalone.output}`);
+  assertWarnsEachMarkedItem("the standalone list-key pass", standalone.output,
+    lines, expected);
+
+  const outputRoot = path.join(fixtureRoot, "out/list-keys-pass-error");
+  rmSync(outputRoot, {recursive: true, force: true});
+  const failed = haxeResult([
+    ...buildWithoutAudit("list-keys-pass-error", ...listKeyPass),
+    "-D", "genes.react.list_keys=error"
+  ]);
+  strictEqual(failed.status, 1,
+    `the standalone pass makes an unkeyed item an error:\n${failed.output}`);
+  deepStrictEqual(listKeyLocations(failed.output).map((item) => item.line),
+    [expected[0].line],
+    "the standalone pass stops at the first unkeyed item of the module");
+  deepStrictEqual(files(outputRoot), [],
+    "a failed standalone check publishes no output");
+
+  const silent = haxeResult([
+    ...buildWithoutAudit("list-keys-pass-off", ...listKeyPass),
+    "-D", "genes.react.list_keys=off"
+  ]);
+  strictEqual(silent.status, 0, silent.output);
+  ok(!silent.output.includes("GTS-REACT-KEY-001"),
+    "the off severity turns the standalone pass off");
+
+  const invalid = haxeResult([
+    ...buildWithoutAudit("list-keys-pass-invalid", ...listKeyPass),
+    "-D", "genes.react.list_keys=loud"
+  ]);
+  strictEqual(invalid.status, 1,
+    "the standalone pass rejects an unknown severity");
+  ok(invalid.output.includes("GTS-REACT-KEY-002")
+    && invalid.output.includes("warning, error, or off"),
+  `the standalone pass names the accepted values:\n${invalid.output}`);
+
+  const keyed = haxeResult([
+    "tests/react-hooks/build-without-react-audit.hxml",
+    "--main", "react_hooks.Main",
+    "-js", "tests/react-hooks/out/list-keys-pass-keyed/index.js",
+    ...listKeyPass,
+    "-D", "genes.react.list_keys=error"
+  ]);
+  strictEqual(keyed.status, 0,
+    `the standalone pass accepts every keyed list:\n${keyed.output}`);
+
+  for (const [label, passes] of [
+    ["the audit, then the standalone pass", [...fullReactAudit, ...listKeyPass]],
+    ["the standalone pass, then the audit", [...listKeyPass, ...fullReactAudit]]
+  ] as const) {
+    const both = haxeResult(buildWithoutAudit("list-keys-both", ...passes));
+    strictEqual(both.status, 0, `${label}:\n${both.output}`);
+    assertWarnsEachMarkedItem(label, both.output, lines, expected);
+    const bothFailed = haxeResult([
+      ...buildWithoutAudit("list-keys-both-error", ...passes),
+      "-D", "genes.react.list_keys=error"
+    ]);
+    strictEqual(bothFailed.status, 1, `${label}:\n${bothFailed.output}`);
+    deepStrictEqual(listKeyLocations(bothFailed.output).map((item) => item.line),
+      [expected[0].line], `${label}: the error names the first item once`);
+  }
+}
+
+/**
  * Proves that a Haxe compilation server reports the same list-key errors as
- * a cold build.
+ * a cold build, for the full audit and for the standalone pass.
  *
  * Why: for a module that Haxe did not type again, the server hands the
- * after-typing audit the body that Haxe's analyzer already rewrote, with list
- * items moved into temporary locals. Checking that body found 16 of the 17
- * unkeyed items. The check therefore reads only classes whose HXX markup Haxe
- * expanded in the current request.
+ * after-typing passes the body that Haxe's analyzer already rewrote, with
+ * list items moved into temporary locals. Checking that body found 16 of the
+ * 17 unkeyed items. The check therefore reads only classes whose HXX markup
+ * Haxe expanded in the current request.
  *
  * What: the first request types the module and warns for every marked item.
  * A second request without an edit types nothing, so it reports nothing
@@ -284,7 +419,9 @@ function assertListKeyDiagnostics(): void {
  * (a new define value, so Haxe types the module again) fails at the first
  * item, and so does the next request, because a failed module is typed again.
  */
-async function assertListKeyWarmServer(): Promise<void> {
+async function assertListKeyWarmServer(
+  build: ReadonlyArray<string>
+): Promise<void> {
   const expected = listKeyExpectations(
     source("src/react_hooks/ListKeysNegative.hx").split("\n"));
   const server = await OwnedHaxeCompilerServer.start(repositoryRoot);
@@ -292,7 +429,7 @@ async function assertListKeyWarmServer(): Promise<void> {
   try {
     const request = async (label: string, defines: ReadonlyArray<string>) => {
       const result = await server.compile(
-        [listKeyBuild, ...defines.flatMap((define) => ["-D", define])],
+        [...build, ...defines.flatMap((define) => ["-D", define])],
         label, 180_000);
       return {code: result.code, output: `${result.stdout}${result.stderr}`};
     };
@@ -966,7 +1103,10 @@ for (const [define, diagnostic] of [
 }
 
 assertListKeyDiagnostics();
-await assertListKeyWarmServer();
+assertStandaloneListKeyPass();
+await assertListKeyWarmServer([listKeyBuild]);
+await assertListKeyWarmServer(
+  buildWithoutAudit("list-keys-pass-warm", ...listKeyPass));
 
 for (const [define, diagnostic, label] of [
   [undefined, "GTS-REACT-HOOK-002", "genes.react.React.useId"],

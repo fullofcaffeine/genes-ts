@@ -96,6 +96,12 @@ missing key fail the build, or `-D genes.react.list_keys=off` for a JSX
 runtime that has no keys. See
 `docs/typescript-target/REACT_HXX.md`, section "List items need a key".
 
+If an unkeyed list compiles without this diagnostic, and even an unknown
+`-D genes.react.list_keys` value is accepted, the build does not install the
+React audit of Genes' `extraParams.hxml`. Add
+`--macro genes.react.ReactListKeysMacro.install()` to install the list-key
+check alone.
+
 ## “TypeScript says `@ts-expect-error` is unused in snapshots”
 
 This usually means the generated TS became “too loose” (e.g. an `any` leaked) and

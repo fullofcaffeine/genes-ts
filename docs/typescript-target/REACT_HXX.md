@@ -1126,10 +1126,30 @@ unchanged module passed the same check when Haxe last typed it, so with
 unchanged module is not shown again on the next warm request; a cold build
 or an edit of the module shows it again.
 
+Genes' `extraParams.hxml` runs this check inside the React audit,
+`genes.react.ReactDiagnosticsMacro`, which also checks Hook placement, render
+purity, and component signatures. A project can leave that audit out, for
+example a framework that replaces the Hook and component rules with its own.
+Without the audit, Genes does not check list keys and does not read
+`-D genes.react.list_keys`. Such a project installs the list-key check alone:
+
+```hxml
+--macro genes.react.ReactListKeysMacro.install()
+```
+
+The standalone pass and the audit share one implementation. The pass reads
+the same define, reports `GTS-REACT-KEY-001` at the same span, rejects an
+unknown severity with `GTS-REACT-KEY-002`, and behaves the same on a
+compilation server. A build that installs both, in either order, reports each
+item once: the audit checks the lists in its own walk, and the standalone pass
+does nothing.
+
 `yarn test:react-hooks` owns this check. Every unkeyed form above reports its
 own line and tag, React's development renderer confirms that it warns for each
 of those lists and for none of the keyed lists and single children, and a
-warm-server sequence proves the behavior described above.
+warm-server sequence proves the behavior described above. The same test
+builds the fixtures without the audit and proves the standalone pass in every
+severity, on a warm server, and together with the audit.
 
 ## React 19 form actions
 
