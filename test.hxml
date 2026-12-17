@@ -27,5 +27,6 @@
 --macro tests.haxearguments.HaxeArgumentsProbe.validate()
 --macro tests.haxedependencies.HaxeDependenciesProbe.validate()
 --macro tests.interpolationcost.InterpolationCostProbe.validate()
+--macro tests.hxxfastexpr.HxxFastExprProbe.validate()
 tests.signaturecache.EnumAbstractAnswers
 tests.generationcaches.NativeTwins

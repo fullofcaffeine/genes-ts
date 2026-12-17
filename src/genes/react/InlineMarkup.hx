@@ -114,7 +114,18 @@ class InlineMarkup {
   @:persistent static var markupClassesByFile: Map<String, Map<String,
     Bool>> = new Map();
 
+  /**
+   * Compilation-scoped canonical path cache for `fileKey`.
+   *
+   * Avoids repeating `sys.FileSystem.fullPath` syscalls across classes in the
+   * same file during one compilation. Non-`@:persistent` so Haxe resets it
+   * between compilations on a warm server.
+   */
+  static var fileKeyCache: Map<String, String> = new Map();
+
   static function recordMarkupClass(hasMarkup: Bool): Void {
+    if (!hasMarkup && !markupClassesByFile.iterator().hasNext())
+      return;
     final local = Context.getLocalClass();
     if (local == null)
       return;
@@ -141,7 +152,12 @@ class InlineMarkup {
    * path.
    */
   static function fileKey(file: String): String {
-    return try sys.FileSystem.fullPath(file) catch (_) file;
+    final cached = fileKeyCache.get(file);
+    if (cached != null)
+      return cached;
+    final resolved = try sys.FileSystem.fullPath(file) catch (_) file;
+    fileKeyCache.set(file, resolved);
+    return resolved;
   }
 
   public static macro function build(): Array<Field> {
@@ -218,16 +234,20 @@ class InlineMarkup {
    * any markup.
    */
   public static function rewriteMarkupInPlace(expr: Expr): Bool {
-    return switch expr.expr {
-      case EMeta(meta, inner)
-        if (meta != null && (meta.name == ':markup' || meta.name == 'markup')):
-        expr.expr = (macro genes.react.JSX.jsx($inner)).expr;
-        true;
-      default:
-        var found = false;
-        ExprTools.iter(expr,
-          child -> if (rewriteMarkupInPlace(child)) found = true);
-        found;
+    var found = false;
+    function visit(node: Expr): Void {
+      switch node.expr {
+        case EConst(_) | EContinue | EBreak:
+          return;
+        case EMeta(meta, inner)
+          if (meta != null && (meta.name == ':markup' || meta.name == 'markup')):
+          node.expr = (macro genes.react.JSX.jsx($inner)).expr;
+          found = true;
+        default:
+          ExprTools.iter(node, visit);
+      }
     }
+    visit(expr);
+    return found;
   }
 }
