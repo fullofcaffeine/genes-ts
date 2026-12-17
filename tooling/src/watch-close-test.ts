@@ -13,9 +13,9 @@
  * - native events alone (the poll interval is far longer than the test)
  *   report a nested edit, a new folder and a file in it, a deleted folder,
  *   and a renamed file;
- * - on macOS and Windows the tree uses a single native handle, and on other
- *   platforms (Linux) still one handle per folder;
- * - `close()` returns within 500 ms and releases every native handle;
+ * - only macOS uses recursive handles, so there the tree holds a single
+ *   native handle, and on other platforms still one handle per folder;
+ * - `close()` returns within 2 s and releases every native handle;
  * - a nested tree root or an exact input inside a watched root adds no
  *   handle of its own;
  * - an event below an ignored folder does not start a reconciliation, as a
@@ -40,12 +40,17 @@ import {
   type ReconciledWatchChange,
   type WatchInput,
 } from "./watch/index.js";
-import { isRelevant } from "./watch/reconciled-watch.js";
+import { isRelevant, usesRecursiveWatch } from "./watch/reconciled-watch.js";
 
 const PACKAGES = 25;
 /** Each package has a folder and a nested `deep` folder. */
 const FOLDERS = PACKAGES * 2;
-const CLOSE_BOUND_MS = 500;
+/**
+ * The handle count is the main signal; this bound only catches a large
+ * regression. Before the fix, closing 51 handles took 4.7-9.6 s on macOS;
+ * after it, about 1 ms. 2 s leaves room for a busy shared runner.
+ */
+const CLOSE_BOUND_MS = 2_000;
 /**
  * FSEvents can deliver an event a second or more after the write on a busy
  * macOS host. The deadline only bounds a failure; a passing check returns as
@@ -93,6 +98,13 @@ async function waitForChange(
 }
 
 async function main(): Promise<void> {
+  // The slow close was measured only on macOS, and no lane runs on Windows,
+  // so only macOS uses recursive handles.
+  assert.equal(usesRecursiveWatch("darwin"), true);
+  for (const platform of ["win32", "linux", "freebsd", "aix"] as const) {
+    assert.equal(usesRecursiveWatch(platform), false, platform);
+  }
+
   const root = realpathSync.native(
     mkdtempSync(path.join(os.tmpdir(), "genes-watch-close-")),
   );
@@ -214,19 +226,18 @@ async function main(): Promise<void> {
       `watch-close:metrics platform=${process.platform} folders=${FOLDERS} ` +
         `nativeHandles=${handlesWhileWatching} closeMs=${closeMs.toFixed(1)}`,
     );
-    assert.ok(
-      closeMs < CLOSE_BOUND_MS,
-      `closing a watch over ${FOLDERS} folders took ${closeMs.toFixed(0)} ms ` +
-        `with ${handlesWhileWatching} native handles`,
-    );
-    const nativeRecursive =
-      process.platform === "darwin" || process.platform === "win32";
+    const nativeRecursive = process.platform === "darwin";
     assert.equal(
       handlesWhileWatching,
       nativeRecursive ? 1 : FOLDERS + 1,
       nativeRecursive
         ? "one recursive handle covers the whole tree"
         : "one handle per folder, including the tree root",
+    );
+    assert.ok(
+      closeMs < CLOSE_BOUND_MS,
+      `closing a watch over ${FOLDERS} folders took ${closeMs.toFixed(0)} ms ` +
+        `with ${handlesWhileWatching} native handles`,
     );
     // A closed handle leaves the active list after its close callback, which
     // libuv runs later in the same loop turn.
