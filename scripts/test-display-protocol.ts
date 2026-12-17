@@ -7,8 +7,9 @@
  * those macros decide what the compiler can still see. Inside inline markup,
  * hover and definition used to fail with "jsx() expects a string literal",
  * completion listed every compiler metadata name, an unfinished tag name
- * failed as an unknown identifier, and go-to-definition on any function
- * parameter answered `[null]`.
+ * failed as an unknown identifier, go-to-definition on any function
+ * parameter answered `[null]`, and every request on a prop name (`label` in
+ * `<Badge label={x} />`) answered nothing.
  *
  * What: each question below is one `haxe build.hxml --display <json>` call
  * against `tests/display-protocol`, first in cold processes and then, for a
@@ -49,6 +50,7 @@ const repoRoot = path.resolve(scriptDirectory, "../..");
 const sourceFile = "tests/display-protocol/src/display_protocol/Main.hx";
 const plainFile = "tests/display-protocol/src/display_protocol/Plain.hx";
 const meterFile = "tests/display-protocol/src/display_protocol/Meter.hx";
+const reactPropsFile = "src/genes/react/ReactProps.hx";
 const typescriptBuild = "tests/display-protocol/build.hxml";
 const classicBuild = "tests/display-protocol/build-classic.hxml";
 
@@ -132,6 +134,21 @@ function rangeOf(source: string, marker: string, target: string): Range {
   };
 }
 
+/** A range given by offsets inside the unique `marker`. */
+type MarkerRange = {
+  readonly marker: string;
+  readonly start: number;
+  readonly end: number;
+};
+
+function rangeAt(source: string, at: MarkerRange): Range {
+  const base = uniqueIndex(source, at.marker);
+  return {
+    start: positionAt(source, base + at.start),
+    end: positionAt(source, base + at.end)
+  };
+}
+
 function typePath(type: unknown): string {
   const args = object(object(type, "type").args, "type.args");
   const pathRecord = object(args.path, "type.args.path");
@@ -144,8 +161,12 @@ function typePath(type: unknown): string {
     : `${qualified}<${params.map((param) => typePath(param)).join(", ")}>`;
 }
 
+/**
+ * Checks a hover answer. `doc`, when given, is the field's documentation
+ * without its surrounding spaces; `null` requires a field without one.
+ */
 function expectHover(kind: string, name: string, type: string,
-    marker: string, target: string) {
+    marker: string, target: string, doc?: string | null) {
   return (result: unknown, source: string): void => {
     const hover = object(result, "hover result");
     deepStrictEqual(hover.range, rangeOf(source, marker, target),
@@ -157,6 +178,9 @@ function expectHover(kind: string, name: string, type: string,
       const field = object(args.field, "hover field");
       strictEqual(field.name, name, "hover field name");
       strictEqual(fieldTypeText(field.type), type, "hover field type");
+      if (doc !== undefined)
+        strictEqual(typeof field.doc === "string" ? field.doc.trim() : null,
+          doc, "hover field doc");
     } else {
       strictEqual(args.name, name, "hover local name");
       strictEqual(typePath(args.type), type, "hover local type");
@@ -218,6 +242,34 @@ function expectFieldCompletion(names: ReadonlyArray<string>) {
   };
 }
 
+/**
+ * Checks a completion of prop names: exactly the fields `names` of the props
+ * type, and the text that the editor replaces when one is chosen. As for a
+ * Haxe field name after a dot, that text runs from the start of the name to
+ * the cursor, and is empty in a slot between attributes.
+ */
+function expectPropCompletion(names: ReadonlyArray<string>,
+    replace: MarkerRange) {
+  return (result: unknown, source: string): void => {
+    expectFieldCompletion(names)(result);
+    const completion = object(result, "completion result");
+    deepStrictEqual(completion.replaceRange, rangeAt(source, replace),
+      "completion replace range");
+  };
+}
+
+/** Checks a field completion that lists at least the fields `names`. */
+function expectFieldCompletionWith(names: ReadonlyArray<string>) {
+  return (result: unknown): void => {
+    const items = completionItems(result, FIELD_COMPLETION);
+    ok(items.every((item) => item.kind === "ClassField"),
+      `only fields expected: ${JSON.stringify(items)}`);
+    for (const name of names)
+      ok(items.some((item) => item.name === name),
+        `field completion lacks ${name}`);
+  };
+}
+
 function expectToplevelCompletion(required: ReadonlyArray<CompletionItem>) {
   return (result: unknown): void => {
     const items = completionItems(result, TOPLEVEL_COMPLETION);
@@ -234,7 +286,7 @@ function expectNoAnswer(result: unknown): void {
   strictEqual(result, null, `no answer expected: ${JSON.stringify(result)}`);
 }
 
-const questions: ReadonlyArray<Question> = [
+const authoredQuestions: ReadonlyArray<Question> = [
   // Request 1: hover and definition inside markup.
   {
     name: "hover on a component tag",
@@ -324,14 +376,153 @@ const questions: ReadonlyArray<Question> = [
     name: "hover on markup that is not a Haxe expression",
     method: "display/hover",
     marker: "<span className=\"badge\">",
+    cursor: 19,
+    check: expectNoAnswer
+  },
+  // Request 4: prop names answer from the props type of the tag.
+  {
+    name: "hover on a prop name of a function component",
+    method: "display/hover",
+    marker: "<Badge label={greeting} />",
+    cursor: 9,
+    check: expectHover("ClassField", "label", "String",
+      "<Badge label={greeting} />", "label", "The text that the badge shows.")
+  },
+  {
+    name: "definition of a prop name of a function component",
+    method: "display/definition",
+    marker: "<Badge label={greeting} />",
+    cursor: 9,
+    check: expectDefinition("final label: String;", "label")
+  },
+  {
+    name: "completion inside a prop name of a function component",
+    method: "display/completion",
+    marker: "<Badge label={greeting} />",
+    cursor: 9,
+    check: expectPropCompletion(["label"],
+      { marker: "<Badge label={greeting} />", start: 7, end: 9 })
+  },
+  {
+    name: "completion of an unfinished prop name",
+    method: "display/completion",
+    edit: {
+      from: "<Badge label={greeting} />",
+      to: "<Badge la label={greeting} />"
+    },
+    marker: "<Badge la label={greeting} />",
+    cursor: 9,
+    check: expectPropCompletion(["label"],
+      { marker: "<Badge la label={greeting} />", start: 7, end: 9 })
+  },
+  {
+    name: "completion in an empty attribute slot",
+    method: "display/completion",
+    edit: {
+      from: "<Badge label={greeting} />",
+      to: "<Badge label={greeting}  />"
+    },
+    marker: "<Badge label={greeting}  />",
+    cursor: 24,
+    check: expectPropCompletion(["label"],
+      { marker: "<Badge label={greeting}  />", start: 24, end: 24 })
+  },
+  {
+    name: "hover on a prop name of a component class",
+    method: "display/hover",
+    marker: "<Group key=\"greeting\" children={greeting} />",
+    cursor: 24,
+    check: expectHover("ClassField", "children", "genes.react.Node",
+      "<Group key=\"greeting\" children={greeting} />", "children",
+      "The content that the group holds.")
+  },
+  {
+    name: "definition of a prop name of a component class",
+    method: "display/definition",
+    marker: "<Group key=\"greeting\" children={greeting} />",
+    cursor: 24,
+    check: expectDefinition("final children: Node;", "children")
+  },
+  {
+    name: "completion inside a prop name of a component class",
+    method: "display/completion",
+    marker: "<Group key=\"greeting\" children={greeting} />",
+    cursor: 24,
+    check: expectPropCompletion(["children"], {
+      marker: "<Group key=\"greeting\" children={greeting} />",
+      start: 22,
+      end: 24
+    })
+  },
+  {
+    name: "hover on a prop name of a generic component",
+    method: "display/hover",
+    marker: "<Pick options={items} />",
+    cursor: 8,
+    check: expectHover("ClassField", "options", "Array<String>",
+      "<Pick options={items} />", "options", "The values to choose from.")
+  },
+  {
+    name: "definition of a prop name of a generic component",
+    method: "display/definition",
+    marker: "<Pick options={items} />",
+    cursor: 8,
+    check: expectDefinition("final options: Array<T>;", "options")
+  },
+  {
+    name: "completion inside a prop name of a generic component",
+    method: "display/completion",
+    marker: "<Pick options={items} />",
+    cursor: 8,
+    check: expectPropCompletion(["options"],
+      { marker: "<Pick options={items} />", start: 6, end: 8 })
+  },
+  {
+    name: "hover on a prop name of an intrinsic element",
+    method: "display/hover",
+    marker: "<div className=\"card\">",
+    cursor: 7,
+    check: expectHover("ClassField", "className", "Null<String>",
+      "<div className=\"card\">", "className", null)
+  },
+  {
+    name: "definition of a prop name of an intrinsic element",
+    method: "display/definition",
+    marker: "<div className=\"card\">",
+    cursor: 7,
+    check: expectDefinition("@:optional var className: String;", "className",
+      reactPropsFile)
+  },
+  {
+    name: "completion inside a prop name of an intrinsic element",
+    method: "display/completion",
+    marker: "<div className=\"card\">",
+    cursor: 7,
+    check: expectFieldCompletionWith(["className", "id", "onClick", "key"])
+  },
+  {
+    name: "hover on a prop name that the props type does not declare",
+    method: "display/hover",
+    marker: "<Group key=\"greeting\" children={greeting} />",
     cursor: 8,
     check: expectNoAnswer
   },
   {
-    name: "hover on a prop name (not answered yet)",
+    name: "definition of a prop name that the props type does not declare",
+    method: "display/definition",
+    marker: "<Group key=\"greeting\" children={greeting} />",
+    cursor: 8,
+    check: expectNoAnswer
+  },
+  {
+    name: "hover between attributes",
     method: "display/hover",
-    marker: "<Badge label={greeting} />",
-    cursor: 9,
+    marker: "<Badge label={greeting}  />",
+    edit: {
+      from: "<Badge label={greeting} />",
+      to: "<Badge label={greeting}  />"
+    },
+    cursor: 24,
     check: expectNoAnswer
   },
   // Request 2: completion inside an element lists Haxe items, not metadata.
@@ -528,6 +719,28 @@ const questions: ReadonlyArray<Question> = [
   }
 ];
 
+/**
+ * Prop-name questions asked again of the classic JavaScript build. The HXX
+ * macro builds the answers, and both builds run it.
+ */
+const classicPropNameQuestions: ReadonlyArray<Question> = [
+  "hover on a prop name of a function component",
+  "definition of a prop name of a component class",
+  "completion inside a prop name of a generic component",
+  "hover on a prop name of an intrinsic element",
+  "completion in an empty attribute slot",
+  "hover on a prop name that the props type does not declare"
+].map((name) => {
+  const found = authoredQuestions.find((candidate) => candidate.name === name);
+  ok(found !== undefined, `no display question named ${name}`);
+  return { ...found, name: `classic: ${name}`, hxml: classicBuild };
+});
+
+const questions: ReadonlyArray<Question> = [
+  ...authoredQuestions,
+  ...classicPropNameQuestions
+];
+
 /** The JSON-RPC request and command arguments for one question. */
 function displayArgs(question: Question): string[] {
   const source = bufferFor(question);
@@ -638,6 +851,12 @@ const warmQuestions: ReadonlyArray<Question> = [
   question("hover on a callback parameter in a callback body"),
   question("definition of an object-literal key"),
   question("definition of a module function whose body holds a lambda"),
+  question("hover on a prop name of a function component"),
+  question("definition of a prop name of a component class"),
+  question("completion inside a prop name of a generic component"),
+  question("hover on a prop name of an intrinsic element"),
+  question("completion in an empty attribute slot"),
+  question("definition of a prop name that the props type does not declare"),
   {
     name: "definition in a file without markup",
     method: "display/definition",

@@ -1,10 +1,13 @@
 package genes.react.internal;
 
 #if macro
+import genes.react.internal.JsxContext.JsxPropsContract;
 import haxe.macro.Compiler;
 import haxe.macro.Context;
 import haxe.macro.Expr;
 import haxe.macro.ExprTools;
+import haxe.macro.Type.TConstant;
+import haxe.macro.Type.TypedExprDef;
 
 /**
  * Lets editor requests reach the Haxe expressions inside HXX markup.
@@ -54,10 +57,47 @@ import haxe.macro.ExprTools;
  *   completion for that slot; and an object literal or `{}` is marked as a
  *   structure.
  *
+ * Prop names: a prop name such as `label` in `<Badge label={x} />` is only
+ * a string in the generated records, so no authored expression covers it.
+ * `propName` and `propSlot` build one for the start tag under the cursor: a
+ * probe, a typed `null` whose type is the tag's props type
+ * (`JsxContext.JsxPropsContract`), stored with `Context.storeTypedExpr`.
+ * Storing the `Type` keeps it exact: typedef names, inherited extern
+ * fields, and the type arguments that `JsxContext.contextualize` bound for a
+ * generic component, which a `ComplexType` round trip could lose. Then:
+ *
+ * - hover, definition and the other requests on a declared name get
+ *   `probe.name`, marked, at the name's range. Haxe answers for the field
+ *   as for `props.label` in plain Haxe: its type and documentation, or the
+ *   range of its declaration;
+ * - completion on a name (declared or not, such as an unfinished `la`), or
+ *   in the space between attributes of a start tag, gets the probe marked
+ *   with `DKDot`, as for `props.|`: Haxe lists the fields of the props type;
+ * - a name that the props type does not declare (`key` on most components,
+ *   a misspelling) gets no probe, so the request answers nothing. A wrong
+ *   field access would make Haxe answer with an error.
+ *
+ * The caller places the probe before the element, in a block, so Haxe types
+ * it first and raises the answer. Display requests generate no output.
+ *
+ * Stored typed expressions: HXX gives each expression that it stores with
+ * `Context.storeTypedExpr` the source range of the one authored name that
+ * it stands for, never a wider range, and marks it as a whole (never the
+ * id inside it). So two of them cannot both contain the cursor, and Haxe's
+ * answer covers that name. The completion probe is the one exception: it
+ * has an empty range at the start of the name, or at the cursor between
+ * attributes, because Haxe measures the text that a chosen item replaces
+ * from the end of the probe (`display_fields` in Haxe's `typerDisplay.ml`);
+ * the replaced text then runs from the start of the name to the cursor, as
+ * for `props.la|bel`.
+ *
  * Not handled yet: signature help (`display/signatureHelp`), which uses a
- * different Haxe algorithm (`find_display_call`); prop names (`label` in
- * `<Badge label={x} />`), which are strings in the generated records, not
- * expressions; and intrinsic tag names such as `div`.
+ * different Haxe algorithm (`find_display_call`); intrinsic tag names such
+ * as `div`; completion of a prop name in a start tag that is not closed yet
+ * (`<Badge la|` without `/>` or `>`), which the markup parser rejects; and
+ * references from markup to a prop (a find-references request does not see
+ * prop names written in markup). Completion lists Haxe field names, which
+ * differ from the markup name only for a field with `@:native`.
  *
  * See also: the "Editor support" section of
  * `docs/typescript-target/REACT_HXX.md`, and `yarn test:display-protocol`.
@@ -199,6 +239,73 @@ class HxxDisplay {
       expr: EDisplay({expr: EConst(CIdent('null')), pos: slot}, DKMarked),
       pos: slot
     };
+  }
+
+  /**
+   * Returns the editor probe for the prop name `name`, written at `namePos`
+   * in a start tag whose props contract is `contract`, or `null` when the
+   * request gets no answer. The caller has checked that the cursor is on
+   * the name (`encloses(namePos)`). See "Prop names" above.
+   */
+  public function propName(contract: JsxPropsContract, name: String,
+      namePos: Position): Null<Expr> {
+    final info = Context.getPosInfos(namePos);
+    if (completion)
+      return fieldsProbe(contract, Context.makePosition({
+        file: info.file,
+        min: info.min,
+        max: info.min
+      }));
+    final field = contract.fields.get(name);
+    if (field == null)
+      return null;
+    final access: Expr = {
+      expr: EField(propsProbe(contract, namePos), field.name),
+      pos: namePos
+    };
+    return {expr: EDisplay(access, DKMarked), pos: namePos};
+  }
+
+  /**
+   * Returns the completion probe for an empty attribute slot, or `null` when
+   * the cursor is not in one. `region` is the part of the start tag after
+   * the tag name, up to `>` or `/>`; `attributes` are the ranges of its
+   * attributes. The cursor is in a slot when it is in `region`, after the
+   * tag name, and in none of the attributes, for example in
+   * `<Badge label={x} | />`.
+   */
+  public function propSlot(contract: JsxPropsContract, region: Position,
+      attributes: Array<Position>): Null<Expr> {
+    if (!completion || !encloses(region))
+      return null;
+    final info = Context.getPosInfos(region);
+    if (cursor <= info.min)
+      return null;
+    for (attribute in attributes)
+      if (encloses(attribute))
+        return null;
+    return fieldsProbe(contract, Context.makePosition({
+      file: info.file,
+      min: cursor,
+      max: cursor
+    }));
+  }
+
+  /** Asks Haxe for the fields of the props type, as `props.|` does. */
+  static function fieldsProbe(contract: JsxPropsContract, at: Position): Expr {
+    return {expr: EDisplay(propsProbe(contract, at), DKDot), pos: at};
+  }
+
+  /**
+   * A typed `null` of the props type at `pos`. It reaches no output: only
+   * display requests build one, and they generate nothing.
+   */
+  static function propsProbe(contract: JsxPropsContract, pos: Position): Expr {
+    return Context.storeTypedExpr({
+      expr: TConst(TNull),
+      t: contract.type,
+      pos: pos
+    });
   }
 
   /**
