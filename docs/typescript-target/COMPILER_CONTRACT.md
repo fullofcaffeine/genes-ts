@@ -334,7 +334,10 @@ JSX/TSX:
   (`GTS-REACT-KEY-001`). `warning` (the default) reports every such item and
   continues; `error` fails the build at the first one; `off` skips the
   check. Any other value fails with
-  `GTS-REACT-KEY-002`. See `docs/typescript-target/REACT_HXX.md`, section
+  `GTS-REACT-KEY-002`. The React audit of `extraParams.hxml` runs this check.
+  A build that leaves that audit out installs the check alone with
+  `--macro genes.react.ReactListKeysMacro.install()`; without either, the
+  define is not read. See `docs/typescript-target/REACT_HXX.md`, section
   "List items need a key".
 
 - `-D genes.react_refresh_modules` — split each React module that has a
