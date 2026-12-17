@@ -181,6 +181,14 @@ extern interface InheritedExtraProps extends InheritedRequiredProps {
  * its stable diagnostic and exact authored line before any TypeScript runs.
  */
 class Negative {
+  // An instance field for the case `hxx_negative_module_tag_top_level` in
+  // `main`. The parentheses keep this guard apart from that case's branch.
+  #if (hxx_negative_module_tag_top_level)
+  function Dial(props: {final reading: Int;}): Element {
+    return <span>{props.reading}</span>;
+  }
+  #end
+
   static function Button(props: RequiredProps): Element {
     return <button>{props.label}</button>;
   }
@@ -448,6 +456,14 @@ class Negative {
     // module `Dial` of this package declares the module-level function
     // `Dial`. The class is not a component, so HXX does not guess.
     final value = <Dial reading={1} />;
+    #elseif hxx_negative_module_tag_top_level
+    // `main` is static, so it cannot use the instance field `Dial`. Because
+    // module `Dial` exists in the top-level package, Haxe reports
+    // `Module Dial does not define type Dial` here, not
+    // `Unknown identifier : Dial`. That answer does not prove that nothing
+    // has the name, so the tag keeps it and does not become the module
+    // function `Dial`.
+    final value = <Dial reading={2} />;
     #elseif hxx_negative_component_return
     final value = <BadReturn />;
     #elseif hxx_negative_async_component_return
