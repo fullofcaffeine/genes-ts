@@ -65,6 +65,7 @@ function expectedLegacySequence(selection: AcceptanceSelection): ReadonlyArray<A
     nodeGate("focused-byte-buffer-cache", "scripts/dist/test-byte-buffer-cache.js"),
     nodeGate("focused-stdlib-overrides", "scripts/dist/test-stdlib-overrides.js"),
     nodeGate("focused-nullable-temp-receivers", "scripts/dist/test-nullable-temp-receivers.js"),
+    nodeGate("focused-import-local-collision", "scripts/dist/test-import-local-collision.js"),
     ...(selection.skipCompilerServer ? [] : [
       nodeGate("focused-compile-stage-report", "scripts/dist/test-compile-stage-suite.js")
     ]),

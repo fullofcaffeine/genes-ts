@@ -189,7 +189,7 @@ function runSyntheticControls(): void {
   try {
     const valid = writeSyntheticArtifacts();
     roots.push(valid);
-    assert.equal(validateAcceptanceShardAggregate(input(valid)).totalGates, 43);
+    assert.equal(validateAcceptanceShardAggregate(input(valid)).totalGates, 44);
 
     const missing = writeSyntheticArtifacts();
     roots.push(missing);
