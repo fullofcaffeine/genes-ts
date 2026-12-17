@@ -41,6 +41,12 @@ typedef AsyncEvidenceReport = {
   final copiedNameValue: Int;
   final copiedRawValue: Int;
   final propertyAndIndex: String;
+  final awaitedEnumStatement: String;
+  final awaitedEnumExpression: String;
+  final awaitedEnumMatch: String;
+  final awaitedEnumPayload: String;
+  final awaitedCallee: Int;
+  final awaitedOperands: String;
   final recoveredError: String;
   final voidCompleted: Bool;
   final evaluations: Int;
@@ -50,6 +56,18 @@ typedef AsyncEvidenceReport = {
 typedef AsyncPayload = {
   final label: String;
   final values: Array<Int>;
+}
+
+/** An enum without arguments: Haxe switches directly on its index. */
+enum AwaitedDecision {
+  Allowed;
+  Denied;
+}
+
+/** An enum with arguments: Haxe first stores the switch subject in a local. */
+enum AwaitedLookup {
+  Found(value: Int);
+  Missing;
 }
 
 /**
@@ -333,6 +351,75 @@ class Main {
     return '$property:$indexed';
   }
 
+  static function loadDecision(decision: AwaitedDecision): Promise<AwaitedDecision> {
+    return Promise.resolve(decision);
+  }
+
+  static function loadIncrement(): Promise<Int->Int> {
+    return Promise.resolve((value: Int) -> value + 1);
+  }
+
+  /**
+   * Proves that a statement `switch` reads the index of the resolved value.
+   *
+   * Why: a member read binds more tightly than `await`. For an enum without
+   * arguments, Haxe switches on the index of the awaited value itself. The
+   * ungrouped output `switch (await load()._hx_index)` would read `_hx_index`
+   * from the Promise, match no case, and return "allowed" for `Denied`: the
+   * check would fail open.
+   *
+   * What/How: the report must hold "allowed|denied" in every profile, and
+   * the harness requires the grouped `(await ...)._hx_index` source.
+   */
+  @:async
+  static function awaitedEnumStatementAsync(decision: AwaitedDecision): Promise<String> {
+    switch await(loadDecision(decision)) {
+      case Allowed:
+      case Denied:
+        return "denied";
+    }
+    return "allowed";
+  }
+
+  /** Proves the same boundary for a `switch` expression. */
+  @:async
+  static function awaitedEnumExpressionAsync(decision: AwaitedDecision): Promise<String> {
+    return switch @:await loadDecision(decision) {
+      case Allowed: "allowed";
+      case Denied: "denied";
+    }
+  }
+
+  /** `EnumValue.match` reads the same index and needs the same boundary. */
+  @:async
+  static function awaitedEnumMatchAsync(decision: AwaitedDecision): Promise<Bool> {
+    return await(loadDecision(decision)).match(Denied);
+  }
+
+  /** Control: Haxe stores a subject with arguments in a local first. */
+  @:async
+  static function awaitedEnumPayloadAsync(lookup: AwaitedLookup): Promise<Int> {
+    return switch await(Promise.resolve(lookup)) {
+      case Found(value): value;
+      case Missing: -1;
+    }
+  }
+
+  /** A call also binds more tightly than `await`: call the resolved function. */
+  @:async
+  static function awaitedCalleeAsync(): Promise<Int> {
+    return await(loadIncrement())(41);
+  }
+
+  /** Controls: a method receiver, `.length`, and a condition. */
+  @:async
+  static function awaitedOperandsAsync(): Promise<String> {
+    final joined = await(Promise.resolve([1, 2, 3])).join(",");
+    final length = await(Promise.resolve("four")).length;
+    final condition = await(Promise.resolve(false)) ? "yes" : "no";
+    return '$joined:$length:$condition';
+  }
+
   @:async
   static function throwAfterAwait(): Promise<Int> {
     @:await Promise.resolve(null);
@@ -392,6 +479,16 @@ class Main {
     final copiedNameValue = copiedMarkerName(42);
     final copiedRawValue = @:await copiedRawAsync();
     final propertyAndIndex = @:await propertyAndIndexAsync();
+    final statementAllowed = @:await awaitedEnumStatementAsync(Allowed);
+    final statementDenied = @:await awaitedEnumStatementAsync(Denied);
+    final expressionAllowed = @:await awaitedEnumExpressionAsync(Allowed);
+    final expressionDenied = @:await awaitedEnumExpressionAsync(Denied);
+    final matchAllowed = @:await awaitedEnumMatchAsync(Allowed);
+    final matchDenied = @:await awaitedEnumMatchAsync(Denied);
+    final payloadFound = @:await awaitedEnumPayloadAsync(Found(7));
+    final payloadMissing = @:await awaitedEnumPayloadAsync(Missing);
+    final awaitedCallee = @:await awaitedCalleeAsync();
+    final awaitedOperands = @:await awaitedOperandsAsync();
     final recoveredError = @:await recoverAsyncError();
     @:await voidAsync(voidState);
     return {
@@ -419,6 +516,12 @@ class Main {
       copiedNameValue: copiedNameValue,
       copiedRawValue: copiedRawValue,
       propertyAndIndex: propertyAndIndex,
+      awaitedEnumStatement: '$statementAllowed|$statementDenied',
+      awaitedEnumExpression: '$expressionAllowed|$expressionDenied',
+      awaitedEnumMatch: '$matchAllowed|$matchDenied',
+      awaitedEnumPayload: '$payloadFound|$payloadMissing',
+      awaitedCallee: awaitedCallee,
+      awaitedOperands: awaitedOperands,
       recoveredError: recoveredError,
       voidCompleted: voidState[0],
       evaluations: evaluations,

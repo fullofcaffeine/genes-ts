@@ -150,9 +150,12 @@ class TypeUtil {
   /**
    * Reports whether a raw-syntax expression needs receiver parentheses.
    *
-   * Why: property/index access binds into the rightmost operand of templates
-   * such as `await {0}` or `{0} ?? null`. Emitting either template directly as
-   * a receiver changes runtime meaning even though the generated file parses.
+   * Why: property access, index access, and a call bind into the rightmost
+   * operand of templates such as `await {0}` or `{0} ?? null`. Emitting either
+   * template directly as a receiver or callee changes runtime meaning even
+   * though the generated file parses. The emitters ask this for every such
+   * operand, including the enum index that a `switch` reads
+   * (`ExprEmitter.emitPostfixOperand`).
    *
    * What/How: the identity template `{0}` is the only placeholder form whose
    * precedence is exactly its argument's and can use normal emitter rules.

@@ -101,6 +101,34 @@ If a library exposes another Promise abstraction, convert it to
 `js.lib.Promise<T>` before awaiting it. For example, use `toJsPromise()` for a
 `tink.core.Promise<T>` when that adapter is available.
 
+## An awaited value as an operand
+
+In JavaScript, a member read (`.name`), an index read (`[index]`), and a call
+bind more tightly than `await`. Both Genes profiles therefore put an awaited
+value in parentheses when one of these operations follows it:
+
+```haxe
+switch await(loadDecision()) {
+  case Allowed: grant();
+  case Denied: return deny();
+}
+final size = await(loadNames()).length;
+final result = await(loadHandler())(41);
+```
+
+```ts
+switch ((await Main.loadDecision())._hx_index) {
+const size = (await Main.loadNames()).length;
+const result = (await Main.loadHandler())(41);
+```
+
+A `switch` on an enum whose cases have no arguments reads `_hx_index`
+directly from the switched value, and `value.match(Constructor)` does the
+same. Without the parentheses, the index would come from the Promise, no case
+would match, and the code after the `switch` would run as if no case applied.
+Binary and conditional operators bind less tightly than `await`, so
+`await(a) + 1` keeps its meaning without them.
+
 ## Lexical and target validation
 
 An await belongs to the innermost function that contains it. A normal nested
@@ -152,7 +180,10 @@ TypeScript, and TSX. It checks the generated TypeScript with the pinned
 TypeScript 5, 6, and 7 lanes and compares exact runtime JSON. The fixture covers
 static and instance methods, anonymous and nested functions, parameter
 defaults, authored casts, copied-name and raw-string controls, value and
-`Void` promises, exception propagation, and evaluation order. It also checks
+`Void` promises, exception propagation, and evaluation order. Awaited values
+are read through a property, an index, a method call, and a call of the value.
+They are also matched by a `switch` and a `match` on an enum without
+arguments, and by a `switch` on an enum with arguments. It also checks
 declarations, source maps, DCE containment, cold/warm compiler-server equality,
 warm hover and go-to-definition inside each kind of field that the macro
 changes, failed-request rollback, recovery, and source-positioned negative

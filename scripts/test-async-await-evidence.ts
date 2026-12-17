@@ -459,6 +459,26 @@ ok(tsSource.includes("const raw: (() => globalThis.Promise<number>) = async func
   "the copied raw async template did not remain ordinary authored syntax");
 ok(tsSource.includes("(await Main.tracked(\"property\", 10)).label"));
 ok(tsSource.includes("(await Main.tracked(\"index\", 20)).values[1]"));
+// `.`, `[]` and a call bind more tightly than `await`. An enum switch or
+// `match` and a call of the awaited value must keep `await` grouped, or they
+// read `_hx_index` from the Promise or call the Promise.
+for (const [profile, source] of [
+  ["classic Genes", classicSource],
+  ["genes-ts", tsSource],
+  ["genes-ts TSX", tsxSource]
+] as const) {
+  strictEqual(
+    source.match(/switch \(\(await Main\.loadDecision\(decision\)\)\._hx_index\)/g)?.length,
+    2,
+    `${profile}: a switch statement and a switch expression must read the index of the awaited value`
+  );
+  ok(source.includes("(await Main.loadDecision(decision))._hx_index == 1"),
+    `${profile}: match must read the index of the awaited value`);
+  ok(source.includes("(await Main.loadIncrement())(41)"),
+    `${profile}: a call must call the awaited value`);
+  strictEqual(/await Main\.loadDecision\(decision\)\._hx_index/.test(source), false,
+    `${profile}: read _hx_index from the Promise`);
+}
 strictEqual(/\b(?:any|unknown)\b/.test(tsSource), false,
   "genes-ts weakened the generated user module");
 
@@ -512,6 +532,14 @@ const expected = {
   copiedNameValue: 42,
   copiedRawValue: 42,
   propertyAndIndex: "property:21",
+  // `Denied` must reach its own branch; "allowed|allowed" is a check that
+  // fails open.
+  awaitedEnumStatement: "allowed|denied",
+  awaitedEnumExpression: "allowed|denied",
+  awaitedEnumMatch: "false|true",
+  awaitedEnumPayload: "7|-1",
+  awaitedCallee: 42,
+  awaitedOperands: "1,2,3:4:no",
   recoveredError: "async-error",
   voidCompleted: true,
   evaluations: 2,

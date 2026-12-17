@@ -164,10 +164,11 @@ class Async {
    * `await <promise>`, check-typed to the Promise element type when possible.
    * Because the primitive is carried through `js.Syntax.code`, both emitters'
    * shared raw-syntax receiver rule must add an expression boundary when the
-   * result is followed by member/index access: `(await promise).field`, never
-   * `await promise.field`. The only Dynamic fallback is the existing
-   * js.Syntax boundary for cases where Haxe cannot materialize a ComplexType
-   * from the awaited expression.
+   * result is followed by member/index access or a call:
+   * `(await promise).field`, never `await promise.field`. This includes the
+   * `_hx_index` read of a `switch` on an enum without arguments. The only
+   * Dynamic fallback is the existing js.Syntax boundary for cases where Haxe
+   * cannot materialize a ComplexType from the awaited expression.
    */
   static function awaitExpression(expr: Expr): Expr {
     final expected = expectedAwaitedType();
