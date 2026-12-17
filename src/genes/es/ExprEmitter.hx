@@ -390,12 +390,35 @@ class ExprEmitter extends Emitter {
    * retaining the classic emitter's existing object-literal protection.
    */
   function emitAccessReceiver(receiver: TypedExpr): Void {
-    final value = addObjectdeclParens(receiver);
-    final wrapRawSyntax = rawSyntaxReceiverNeedsParens(value);
-    if (wrapRawSyntax)
+    emitPostfixOperand(addObjectdeclParens(receiver));
+  }
+
+  /**
+   * Emits the value that a member read, an index read, or a call follows.
+   *
+   * Why: `.name`, `[index]`, and `(arguments)` bind more tightly than
+   * `await` and the other operators inside a raw syntax template. Without a
+   * group, `switch await(load())` on an enum without arguments would print
+   * `await load()._hx_index`: the index would come from the Promise, no case
+   * would match, and the code after the switch would run as if no case
+   * applied. `await(load())(1)` would call the Promise in the same way.
+   *
+   * What: a native `await` or a raw syntax template other than `{0}` is
+   * printed inside parentheses (`TypeUtil.rawSyntaxReceiverNeedsParens`).
+   * Every other value prints unchanged.
+   *
+   * How: field and index reads call this through `emitAccessReceiver`; enum
+   * index and argument reads and call callees call it directly. The
+   * TypeScript emitter uses it for its own callees (`emitCallCallee`) and
+   * asks the same `TypeUtil` fact for its field and index reads
+   * (`emitChainedAccessReceiver`).
+   */
+  function emitPostfixOperand(value: TypedExpr): Void {
+    final group = rawSyntaxReceiverNeedsParens(value);
+    if (group)
       write('(');
     emitValue(value);
-    if (wrapRawSyntax)
+    if (group)
       write(')');
   }
 
@@ -964,10 +987,10 @@ class ExprEmitter extends Emitter {
             write(')');
         }
       case TEnumIndex(x):
-        emitValue(x);
+        emitPostfixOperand(x);
         write("._hx_index");
       case TEnumParameter(x, f, i):
-        emitValue(x);
+        emitPostfixOperand(x);
         emitField(switch f.type {
           case TFun(args, _): args[i].name;
           case _: throw 'assert';
@@ -1363,7 +1386,7 @@ class ExprEmitter extends Emitter {
           emitValue(param);
         write(')');
       default:
-        emitValue(e);
+        emitPostfixOperand(e);
         write('(');
         emitCallParams(e, params);
         write(')');

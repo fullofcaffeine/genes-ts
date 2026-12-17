@@ -1087,10 +1087,15 @@ class TsModuleEmitter extends JsModuleEmitter {
     };
   }
 
-  /** Emits one typed callee plus an optional explicit TS instantiation. */
+  /**
+   * Emits one typed callee plus an optional explicit TS instantiation.
+   *
+   * An awaited callee keeps its group, `(await load())(1)`, as in classic
+   * output; see `emitPostfixOperand`.
+   */
   function emitCallCallee(callee: TypedExpr,
       arguments: Null<Array<ExplicitTypeArgument>>): Void {
-    emitValue(callee);
+    emitPostfixOperand(callee);
     if (arguments != null) {
       write('<');
       for (index in 0...arguments.length) {
