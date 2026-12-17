@@ -48,6 +48,7 @@ const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDirectory, "../..");
 const sourceFile = "tests/display-protocol/src/display_protocol/Main.hx";
 const plainFile = "tests/display-protocol/src/display_protocol/Plain.hx";
+const meterFile = "tests/display-protocol/src/display_protocol/Meter.hx";
 const typescriptBuild = "tests/display-protocol/build.hxml";
 const classicBuild = "tests/display-protocol/build-classic.hxml";
 
@@ -250,6 +251,22 @@ const questions: ReadonlyArray<Question> = [
     marker: "<Badge label={greeting} />",
     cursor: 2,
     check: expectDefinition("static function Badge(", "Badge")
+  },
+  {
+    name: "hover on a tag that names a module field of the package",
+    method: "display/hover",
+    marker: "<Meter level={1} />",
+    cursor: 2,
+    check: expectHover("ClassField", "Meter",
+      "(props:display_protocol.MeterProps) -> genes.react.Element",
+      "<Meter level={1} />", "Meter")
+  },
+  {
+    name: "definition of a tag that names a module field of the package",
+    method: "display/definition",
+    marker: "<Meter level={1} />",
+    cursor: 2,
+    check: expectDefinition("function Meter(", "Meter", meterFile)
   },
   {
     name: "hover on an attribute value",
@@ -494,6 +511,14 @@ const questions: ReadonlyArray<Question> = [
     check: expectDefinition("catch (failure:String)", "failure")
   },
   {
+    name: "classic: definition of a tag that names a module field of the package",
+    method: "display/definition",
+    hxml: classicBuild,
+    marker: "<Meter level={1} />",
+    cursor: 2,
+    check: expectDefinition("function Meter(", "Meter", meterFile)
+  },
+  {
     name: "classic: definition of a local variable used as a tag",
     method: "display/definition",
     hxml: classicBuild,
@@ -606,6 +631,7 @@ function question(name: string): Question {
 const warmQuestions: ReadonlyArray<Question> = [
   question("hover on an attribute value"),
   question("definition of a component tag"),
+  question("definition of a tag that names a module field of the package"),
   question("field completion inside a field name"),
   question("toplevel completion of an unfinished tag name"),
   question("definition of a local variable used as a tag"),

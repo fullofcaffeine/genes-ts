@@ -89,9 +89,18 @@ class JsxContext {
    */
   static var intrinsicContracts: Map<String, IntrinsicContract> = new Map();
 
+  /**
+   * Returns contextually typed replacements for function-valued props, by
+   * prop index.
+   *
+   * `tagType` is the component tag's type when the caller has already typed
+   * the tag (`HxxComponentTag.resolve`); otherwise the tag is typed here, and
+   * an unknown name fails with Haxe's own error.
+   */
   public static function contextualize(tagName: String, tag: Expr,
-      intrinsic: Bool, props: Array<JsxContextProp>): Map<Int, Expr> {
-    final fields = intrinsic ? intrinsicContract(tagName) : contractOf(componentPropsType(Context.typeExpr(tag)
+      tagType: Null<Type>, intrinsic: Bool,
+      props: Array<JsxContextProp>): Map<Int, Expr> {
+    final fields = intrinsic ? intrinsicContract(tagName) : contractOf(componentPropsType(tagType != null ? tagType : Context.typeExpr(tag)
       .t));
     if (fields == null)
       return [];

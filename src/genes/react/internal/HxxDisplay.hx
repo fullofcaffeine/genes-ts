@@ -63,7 +63,9 @@ import haxe.macro.ExprTools;
  * `docs/typescript-target/REACT_HXX.md`, and `yarn test:display-protocol`.
  */
 class HxxDisplay {
-  final completion: Bool;
+  /** Whether the request is a completion request. */
+  public final completion: Bool;
+
   final hover: Bool;
 
   /** The cursor offset of the request. Haxe display positions have zero width. */
@@ -138,6 +140,12 @@ class HxxDisplay {
         wrap(expr, DKMarked);
         return true;
       case EMeta({name: ':markup' | 'markup'}, _):
+        return true;
+      case EMeta({name: ':storedTypedExpr'}, _):
+        // A component tag that `HxxComponentTag` resolved to a module
+        // field. It stands for one authored name, so it is marked whole;
+        // its inner number is an id, not source.
+        wrap(expr, DKMarked);
         return true;
       case EConst(CString(_, _) | CRegexp(_, _)) if (completion):
         return true;

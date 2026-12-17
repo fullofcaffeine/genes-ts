@@ -3,6 +3,7 @@ package genes.react;
 #if macro
 import haxe.macro.Context;
 import haxe.macro.Expr;
+import genes.react.internal.HxxComponentTag;
 import genes.react.internal.HxxDisplay;
 import genes.react.internal.JsxContext;
 import genes.react.internal.JsxContext.JsxContextProp;
@@ -156,8 +157,21 @@ private class Parser {
 
   function elementToExpr(el: JsxElement, hxxNestedChild: Bool): Expr {
     final intrinsic = isIntrinsicTag(el.tag);
-    final tagExpr: Expr = if (intrinsic) withPosition(macro $v{el.tag},
-      el.tagPos) else markDisplay(Context.parseInlineString(el.tag, el.tagPos));
+    // An editor request with the cursor on a component tag needs only the
+    // tag's own type, so contextual typing is skipped below. A completion
+    // request also leaves the tag untyped here: an unfinished name such as
+    // `<Bad|` would fail as an unknown identifier before Haxe could answer
+    // the completion. Normal builds always type the tag, so they keep
+    // reporting that error. `HxxComponentTag` resolves every other
+    // component tag, including a module field of the current package.
+    final cursorInTag = display != null && !intrinsic
+      && display.encloses(el.tagPos);
+    final completingTag = cursorInTag && display.completion;
+    final component = if (intrinsic) null else HxxComponentTag.resolve(el.tag,
+      el.tagPos, !completingTag);
+    final tagExpr: Expr = if (component == null) withPosition(macro $v{el.tag},
+      el.tagPos) else markDisplay(component.expr);
+    final componentType = component == null ? null : component.type;
 
     final contextProps: Array<JsxContextProp> = [];
     final originalValues: Map<Int, Expr> = [];
@@ -174,15 +188,9 @@ private class Parser {
         case Spread(_):
       }
     }
-    // An editor request about a component tag needs only the tag's own type.
-    // Contextual typing would type the tag here, inside the macro, and an
-    // unfinished name such as `<Bad|` would fail as an unknown identifier
-    // before Haxe could answer the completion. Normal builds always
-    // contextualize, so they keep reporting that error.
-    final cursorInTag = display != null && !intrinsic
-      && display.encloses(el.tagPos);
     final contextual: Map<Int, Expr> = if (cursorInTag) [] else
-      JsxContext.contextualize(el.tag, tagExpr, intrinsic, contextProps);
+      JsxContext.contextualize(el.tag, tagExpr, componentType, intrinsic,
+        contextProps);
 
     var props: Expr = macro {__genesJsxPropsEnd: true};
     for (offset in 0...el.attrs.length) {
