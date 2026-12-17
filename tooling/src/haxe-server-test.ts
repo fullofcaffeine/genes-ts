@@ -546,6 +546,45 @@ async function main(): Promise<void> {
         (event) => event.kind === "fallback" && event.reason === "untrusted-lease",
       ),
     );
+
+    // A wait that ends early must not leave its timeout armed. An armed timer
+    // keeps Node running until it fires, so a host that closed the server
+    // could not exit for up to the whole bound (2 s with the development
+    // session's default shutdown bound). The long bounds below make such a
+    // timer easy to see.
+    const timerRoot = path.join(root, "timers");
+    mkdirSync(timerRoot);
+    const activeTimeouts = (): number =>
+      process
+        .getActiveResourcesInfo()
+        .filter((resource) => resource === "Timeout").length;
+    const timeoutsBefore = activeTimeouts();
+    const bounded = new OwnedHaxeWaitServer<string>({
+      projectRoot: timerRoot,
+      leasePath: "lease.json",
+      projectIdentity: "project-timers",
+      ownerPid: 41,
+      isProcessAlive: () => false,
+      reserveEndpoint: async () => endpoint(7400),
+      start: async () => new FakeProcess(900),
+      probe: async () => true,
+      compileConnected: async () => "connected",
+      compileDirect: async () => "direct",
+      readinessTimeoutMs: 60_000,
+      shutdownTimeoutMs: 60_000,
+    });
+    assert.equal((await bounded.ensure("digest")).mode, "connected");
+    assert.equal(
+      activeTimeouts(),
+      timeoutsBefore,
+      "a server that became ready keeps no readiness timer",
+    );
+    await bounded.close();
+    assert.equal(
+      activeTimeouts(),
+      timeoutsBefore,
+      "a server that exited on SIGTERM keeps no shutdown timer",
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

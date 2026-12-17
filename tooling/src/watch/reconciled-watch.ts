@@ -19,6 +19,35 @@ import type {
 const DEFAULT_POLL_INTERVAL_MS = 250;
 const DEFAULT_MAX_SNAPSHOT_ENTRIES = 100_000;
 
+/**
+ * @internal Whether one recursive `fs.watch` handle covers a whole tree on
+ * `platform`.
+ *
+ * On macOS, Node gives every folder handle to one shared FSEvents stream, and
+ * closing a handle stops and recreates that stream while the main thread
+ * waits (about 30-200 ms per handle). With one handle per folder, closing a
+ * watch over 95 folders took 7-10 s; with one handle per tree root it takes
+ * milliseconds.
+ *
+ * Linux keeps one handle per folder. There Node emulates recursive watching
+ * with one inotify watch for every subfolder, also inside ignored folders such
+ * as build output, which would use more of the inotify limit. Closing an
+ * inotify watch is cheap, so Linux has nothing to gain.
+ */
+export function usesRecursiveWatch(platform: string): boolean {
+  // Windows keeps one handle per folder: the slow close was measured only on
+  // macOS, and no test lane runs on Windows.
+  return platform === "darwin";
+}
+
+const NATIVE_RECURSIVE_WATCH = usesRecursiveWatch(process.platform);
+
+/** One open native handle and whether it covers its whole subtree. */
+interface NativeWatch {
+  readonly watcher: FSWatcher;
+  readonly recursive: boolean;
+}
+
 interface EntryBudget {
   readonly maxEntries: number;
   readonly label: string;
@@ -392,7 +421,42 @@ function collectTreeDirectories<Cause>(
   return Object.freeze(directories);
 }
 
-function isRelevant<Cause>(
+/** Whether `candidate` exists as a folder and not as a symbolic link. */
+function isRealDirectory(candidate: string): boolean {
+  assertNoSymlinkComponents(candidate);
+  const stats = lstatSync(candidate, { throwIfNoEntry: false });
+  return stats?.isDirectory() === true;
+}
+
+/**
+ * Whether a tree traversal skips a parent folder of `relative`.
+ *
+ * `walkTree` never enters an ignored folder, so a handle per folder never
+ * reported changes below one. A recursive handle does. Dropping those events
+ * keeps churn in an ignored folder, such as build output inside a source
+ * root, from starting a full reconciliation.
+ */
+function insideIgnoredFolder(
+  input: TreeWatchInput<unknown>,
+  relative: string,
+): boolean {
+  if (input.ignore === undefined) {
+    return false;
+  }
+  const segments = relative.split("/");
+  for (let end = 1; end < segments.length; end += 1) {
+    if (input.ignore(segments.slice(0, end).join("/")) === true) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * @internal Whether a native event for `changedPath` can change the snapshot
+ * of `inputs`, so that it is worth a full reconciliation.
+ */
+export function isRelevant<Cause>(
   inputs: readonly WatchInput<Cause>[],
   changedPath: string,
 ): boolean {
@@ -410,6 +474,7 @@ function isRelevant<Cause>(
         .join("/");
       matches =
         input.ignore?.(relative) !== true &&
+        !insideIgnoredFolder(input, relative) &&
         (relative === "" || input.include(relative));
     }
     if (matches) {
@@ -428,7 +493,7 @@ export function watchReconciledInputs<Cause>(
   const maxEntries =
     rawOptions.maxSnapshotEntries ?? DEFAULT_MAX_SNAPSHOT_ENTRIES;
   const nativeEvents = rawOptions.nativeEvents ?? true;
-  const watchers = new Map<string, FSWatcher>();
+  const watchers = new Map<string, NativeWatch>();
   let closed = false;
   let snapshot = capture(inputs, rawOptions.merge, maxEntries);
   let lastError: string | null = null;
@@ -441,20 +506,43 @@ export function watchReconciledInputs<Cause>(
     }
   };
 
-  const desiredDirectories = (): readonly string[] => {
+  /**
+   * The folders that need a native handle, each mapped to whether that
+   * handle is recursive. An existing tree root gets one recursive handle on
+   * macOS (see `usesRecursiveWatch`); otherwise every folder of the tree gets
+   * its own. A folder inside a recursive root needs no handle of its own,
+   * because the root's handle reports its changes too and every event is
+   * checked against all inputs.
+   */
+  const desiredWatches = (): ReadonlyMap<string, boolean> => {
+    const roots = new Set<string>();
     const directories = new Set<string>();
     const budget = entryBudget(maxEntries, "watch directory traversal");
     for (const input of inputs) {
       if (input.kind === "exact") {
         consumeEntry(budget);
         directories.add(nearestRealDirectory(path.dirname(input.path)));
+      } else if (NATIVE_RECURSIVE_WATCH && isRealDirectory(input.path)) {
+        consumeEntry(budget);
+        roots.add(input.path);
       } else {
         for (const directory of collectTreeDirectories(input, budget)) {
           directories.add(directory);
         }
       }
     }
-    return Object.freeze(bytewise(directories));
+    const desired = new Map<string, boolean>();
+    for (const root of bytewise(roots)) {
+      if (![...roots].some((other) => other !== root && within(root, other))) {
+        desired.set(root, true);
+      }
+    }
+    for (const directory of bytewise(directories)) {
+      if (![...roots].some((root) => within(directory, root))) {
+        desired.set(directory, false);
+      }
+    }
+    return desired;
   };
 
   const emitReconciliation = (
@@ -486,28 +574,27 @@ export function watchReconciledInputs<Cause>(
     if (!nativeEvents || closed) {
       return;
     }
-    let desired: readonly string[];
+    let desired: ReadonlyMap<string, boolean>;
     try {
-      desired = desiredDirectories();
+      desired = desiredWatches();
     } catch (error) {
       reportError(error);
       return;
     }
-    const desiredSet = new Set(desired);
-    for (const [directory, watcher] of watchers) {
-      if (!desiredSet.has(directory)) {
-        watcher.close();
+    for (const [directory, current] of watchers) {
+      if (desired.get(directory) !== current.recursive) {
+        current.watcher.close();
         watchers.delete(directory);
       }
     }
-    for (const directory of desired) {
+    for (const [directory, recursive] of desired) {
       if (watchers.has(directory)) {
         continue;
       }
       try {
         const watcher = watch(
           directory,
-          { encoding: "utf8", persistent: true, recursive: false },
+          { encoding: "utf8", persistent: true, recursive },
           (_event, filename) => {
             if (closed) {
               return;
@@ -529,10 +616,12 @@ export function watchReconciledInputs<Cause>(
         );
         watcher.on("error", (error) => {
           watcher.close();
-          watchers.delete(directory);
+          if (watchers.get(directory)?.watcher === watcher) {
+            watchers.delete(directory);
+          }
           reportError(error);
         });
-        watchers.set(directory, watcher);
+        watchers.set(directory, Object.freeze({ watcher, recursive }));
       } catch (error) {
         reportError(error);
       }
@@ -560,7 +649,7 @@ export function watchReconciledInputs<Cause>(
       }
       closed = true;
       clearInterval(polling);
-      for (const watcher of watchers.values()) {
+      for (const { watcher } of watchers.values()) {
         watcher.close();
       }
       watchers.clear();
