@@ -14,7 +14,8 @@ const repoRoot = path.resolve(scriptRoot, "../..");
 const fixtureRoot = path.join(repoRoot, "tests/import-local-collision");
 // Reviewed by hand from store-module.js and ImportCollision.hx; Genes does not
 // produce this value.
-const expectedTranscript = "s-1|LL!|outer:L|La|Lb|plain|Linner";
+const expectedTranscript =
+  "s-1|LL!|outer:L|La|Lb|plain|Linner|L|otherx|Lx|Ly|Lx|D|localx";
 
 function run(command: string, args: ReadonlyArray<string>): void {
   execFileSync(command, [...args], { cwd: repoRoot, stdio: "inherit" });
@@ -82,6 +83,7 @@ deepStrictEqual(
 type Profile = {
   readonly file: string;
   readonly map: string;
+  readonly direct: string;
   readonly type: (name: string) => string;
 };
 
@@ -89,11 +91,13 @@ const profiles: ReadonlyArray<Profile> = [
   {
     file: "out/ts/src-gen/importlocal/ImportCollision.ts",
     map: "out/ts/src-gen/importlocal/ImportCollision.ts.map",
+    direct: "out/ts/src-gen/importlocal/Direct.ts",
     type: (name) => `: ${name}`
   },
   {
     file: "out/classic/importlocal/ImportCollision.js",
     map: "out/classic/importlocal/ImportCollision.js.map",
+    direct: "out/classic/importlocal/Direct.js",
     type: () => ""
   }
 ];
@@ -122,12 +126,31 @@ for (const profile of profiles) {
     ["label_2", "string", 'label() + "b"'],
     // Negative controls keep the Haxe name.
     ["label", "string", '"plain"'],
-    ["label", "string", '"inner"']
+    ["label", "string", '"inner"'],
+    // laterSuffix(), earlierSuffix(), closureSuffix(), enclosingSuffix():
+    // the rename skips `label_1`, which another local of the same member
+    // function declares, and that local keeps its Haxe name.
+    ["label_2", "string", '"other"'],
+    ["label_1", "string", '"x"'],
+    ["label_2", "string", "label()"],
+    ["label_1", "string", '"y"']
   ] as const)
     ok(
       source.includes(declare(name, type, value)),
       `${profile.file} declares ${declare(name, type, value)}`
     );
+  strictEqual(
+    source.split("return label_2 + label_1;").length - 1,
+    4,
+    `${profile.file} reads both the renamed local and the authored label_1`
+  );
+  const direct = read(profile.direct);
+  ok(
+    direct.includes(declare("direct_2", "string", '"local"'))
+      && direct.includes(declare("direct_1", "string", '"x"'))
+      && direct.includes("return direct_2 + direct_1;"),
+    `${profile.direct} renames a local named like a same-module function past an authored suffix`
+  );
   ok(
     source.includes("return jar_1.get(\"session\");")
       && source.includes("return label();"),

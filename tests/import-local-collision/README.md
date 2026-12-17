@@ -85,6 +85,22 @@ renames the local, not the import, as Genes already does for a local with the
 name of a same-module direct function (`reserveDirectBindings`). The import
 keeps the export's name, so other modules and declarations do not change.
 
+The suffix of a local that must move skips every Haxe local name of the same
+member, including the names in its closures and in the functions around it
+(`AuthoredLocalNames` in `NamePlan.hx`). Without that, the rename could take a
+name that another local already spells:
+
+- classic output keeps `final label_1` as written, so a renamed `label` that
+  also became `label_1` declared the name twice (`SyntaxError: Identifier
+  'label_1' has already been declared`);
+- a closure local `label_1` hid the outer renamed `label_1` that the closure
+  reads, and a renamed closure local `label_1` hid an outer `label_1`. Both
+  profiles then returned a wrong value without an error.
+
+The same skip applies to a local renamed for a same-module direct function,
+which had the same classic duplicate. TypeScript's ordinary suffixes for
+repeated Haxe names (`value`, `value_1`) do not change.
+
 Most modules have no local with the name of an import binding. For them the
 first fact is one set lookup, and `LexicalBindingUsePlan` is not built. When
 it is built, each emitter also asserts that it prints only runtime reads that
@@ -103,6 +119,11 @@ name.
 | `several` | two colliding locals in different blocks of one function | `label_1`, `label_2` |
 | `unrelated` | negative control: the function reads no import | `label` |
 | `innerLocalOnly` | negative control: the closure's local cannot see the outer read | `label` |
+| `laterSuffix` | an authored `label_1` declared after the renamed local | `label_2`; `label_1` stays |
+| `earlierSuffix` | an authored `label_1` declared before the renamed local | `label_2`; `label_1` stays |
+| `closureSuffix` | a closure declares `label_1` and reads the outer renamed local | `label_2`; `label_1` stays |
+| `enclosingSuffix` | a closure renames its local and reads the enclosing `label_1` | `label_2`; `label_1` stays |
+| `Direct.directSuffix` | control: a local named like a same-module direct function, then an authored `direct_1` | `direct_2`; `direct_1` stays |
 
 ## Validation
 
@@ -118,9 +139,17 @@ The test:
 - runs both outputs on Node and compares the transcript with a value reviewed
   by hand from `support/store-module.js` and the Haxe source;
 - checks each local name in the table, the unaliased import line, and that no
-  code line declares a local that calls the import of its own name; and
+  code line declares a local that calls the import of its own name;
+- checks that each suffix case reads both the renamed local and the authored
+  `label_1` or `direct_1`; and
 - reads both source maps: the renamed `jar_1` maps to its Haxe declaration.
 
-Before the fix, the same test failed in the first TypeScript lane with 13
-diagnostics (TS2448, TS2454, and TS2349), and the classic output threw
-`ReferenceError: Cannot access 'label' before initialization`.
+Before the import rule, the first six cases failed in the first TypeScript
+lane with 13 diagnostics (TS2448, TS2454, and TS2349), and the classic output
+threw `ReferenceError: Cannot access 'label' before initialization`.
+
+With the import rule but before the member-wide skip, the classic output
+failed to load (`SyntaxError: Identifier 'label_1' has already been
+declared`), the same-module control printed `const direct_1` twice, and the
+TypeScript output returned `yy` and `LL` instead of `Ly` and `Lx` for the two
+closure cases.

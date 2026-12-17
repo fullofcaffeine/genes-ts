@@ -57,6 +57,52 @@ class ImportCollision {
     return label;
   }
 
+  /**
+   * The renamed local must not take the name of a local declared later in
+   * the same function. Classic keeps `label_1` as written, so the rename
+   * skips it.
+   */
+  public static function laterSuffix(early: Bool): String {
+    if (early)
+      return Store.label();
+    final label = "other";
+    final label_1 = "x";
+    return label + label_1;
+  }
+
+  /** The same, with the authored `label_1` declared first. */
+  public static function earlierSuffix(): String {
+    final label_1 = "x";
+    final label = Store.label();
+    return label + label_1;
+  }
+
+  /**
+   * A closure declares `label_1` and reads the outer renamed local. The
+   * outer rename must not give the closure's local a name it hides.
+   */
+  public static function closureSuffix(): String {
+    final label = Store.label();
+    final inner = () -> {
+      final label_1 = "y";
+      return label + label_1;
+    };
+    return inner();
+  }
+
+  /**
+   * A closure renames its own local and reads the enclosing `label_1`. The
+   * closure's rename must not hide that enclosing local.
+   */
+  public static function enclosingSuffix(): String {
+    final label_1 = "x";
+    final inner = () -> {
+      final label = Store.label();
+      return label + label_1;
+    };
+    return inner();
+  }
+
   /** Negative control: no import read can see this local. */
   public static function unrelated(): String {
     final label = "plain";
