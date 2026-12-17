@@ -1700,14 +1700,16 @@ snapshot closes the registration gap. Polling independently detects edits,
 new or removed inputs, and directory changes. Tree traversal never follows a
 symbolic link. Causes and their merge rule belong to the caller.
 
-On macOS and Windows, one recursive native subscription covers each existing
-tree root, and events are filtered to the folders that the tree traversal
-visits. This keeps `close()` fast: on macOS, closing each subscription
-restarts the shared FSEvents stream and blocks the event loop, so one
-subscription per folder made closing a watch over 95 folders take 7-10 s.
+On macOS, one recursive native subscription covers each existing tree root,
+and events are filtered to the folders that the tree traversal visits. This
+keeps `close()` fast: closing each subscription restarts the shared FSEvents
+stream and blocks the event loop, so one subscription per folder made closing
+a watch over 95 folders take 7-10 s. On macOS, events below an ignored folder
+now reach a cheap callback, which drops them and starts no reconciliation.
 Linux keeps one nonrecursive subscription per folder, because Node emulates
 recursive watching there with an inotify watch for every subfolder, ignored
-ones included.
+ones included. Windows also keeps one subscription per folder until a Windows
+test lane exists.
 
 ## Serialized dirty runs
 

@@ -14,10 +14,10 @@ it.
   stalls on macOS (genes-dlsh). Each folder of a watched tree had its own
   native handle, and on macOS closing one handle restarts the shared FSEvents
   stream and blocks the event loop, so a session over 95 folders took 7-10 s
-  to close. On macOS and Windows one recursive handle now covers each tree
-  root; events are filtered to the folders that the tree traversal visits.
-  Closing a watch over 50 folders on macOS went from 4.7-9.6 s to under 2 ms.
-  Linux keeps one handle per folder. The owned Haxe server also clears its
+  to close. On macOS one recursive handle now covers each tree root; events
+  are filtered to the folders that the tree traversal visits. Closing a
+  watch over 50 folders on macOS went from 4.7-9.6 s to under 2 ms. Linux
+  and Windows keep one handle per folder. The owned Haxe server also clears its
   readiness and shutdown timers when the wait ends, so after `close()` they
   no longer keep Node running for up to the timeout (2 s by default in a
   development session).

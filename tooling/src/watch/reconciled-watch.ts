@@ -20,22 +20,27 @@ const DEFAULT_POLL_INTERVAL_MS = 250;
 const DEFAULT_MAX_SNAPSHOT_ENTRIES = 100_000;
 
 /**
- * Whether one recursive `fs.watch` handle can cover a whole tree here.
+ * @internal Whether one recursive `fs.watch` handle covers a whole tree on
+ * `platform`.
  *
- * On macOS (FSEvents) and Windows (`ReadDirectoryChangesW`) the operating
- * system itself watches the subtree. This matters on macOS: Node gives every
- * folder handle to one shared FSEvents stream, and closing a handle stops and
- * recreates that stream while the main thread waits (about 30-200 ms per
- * handle). With one handle per folder, closing a watch over 95 folders took
- * 7-10 s; with one handle per tree root it takes milliseconds.
+ * On macOS, Node gives every folder handle to one shared FSEvents stream, and
+ * closing a handle stops and recreates that stream while the main thread
+ * waits (about 30-200 ms per handle). With one handle per folder, closing a
+ * watch over 95 folders took 7-10 s; with one handle per tree root it takes
+ * milliseconds.
  *
  * Linux keeps one handle per folder. There Node emulates recursive watching
  * with one inotify watch for every subfolder, also inside ignored folders such
  * as build output, which would use more of the inotify limit. Closing an
  * inotify watch is cheap, so Linux has nothing to gain.
  */
-const NATIVE_RECURSIVE_WATCH =
-  process.platform === "darwin" || process.platform === "win32";
+export function usesRecursiveWatch(platform: string): boolean {
+  // Windows keeps one handle per folder: the slow close was measured only on
+  // macOS, and no test lane runs on Windows.
+  return platform === "darwin";
+}
+
+const NATIVE_RECURSIVE_WATCH = usesRecursiveWatch(process.platform);
 
 /** One open native handle and whether it covers its whole subtree. */
 interface NativeWatch {
@@ -503,8 +508,8 @@ export function watchReconciledInputs<Cause>(
 
   /**
    * The folders that need a native handle, each mapped to whether that
-   * handle is recursive. An existing tree root gets one recursive handle
-   * where the platform supports it; otherwise every folder of the tree gets
+   * handle is recursive. An existing tree root gets one recursive handle on
+   * macOS (see `usesRecursiveWatch`); otherwise every folder of the tree gets
    * its own. A folder inside a recursive root needs no handle of its own,
    * because the root's handle reports its changes too and every event is
    * checked against all inputs.
