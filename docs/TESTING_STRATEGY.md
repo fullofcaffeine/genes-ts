@@ -855,7 +855,15 @@ authority. Each expects `GTS-LEXICAL-BINDING-PLAN-004` before publication. The
 deep fixture compares four and eight nested functions with fixed expression
 and scope counts. This structural limit rejects a recursive scan for each
 function. Ordinary builds do not create the plan until a synthetic-name
-consumer requests it.
+consumer requests it, or until a local has the name of an import binding.
+
+The import-local gate (`yarn test:import-local-collision`) owns that second
+case. A Haxe local can have the name of an import binding that its function
+reads, for example `final jar = await(Store.jar())`, which Genes emits as a
+call of the import `jar`. The gate proves in both profiles that the local gets
+the next suffix (`jar_1`), in the same scope and in closures, while the import
+line and an unrelated local keep their names. It runs the output on Node,
+type-checks it with TypeScript 5, 6 and 7, and reads the source maps.
 
 The package-shape gate covers a precise manual CommonJS `export =`
 const-plus-namespace constructor and a dts2hx-generated bridge for ESM,

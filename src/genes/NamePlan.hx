@@ -22,6 +22,9 @@ private typedef AllocationScope = {
   final counts: Map<String, Int>;
   final reserved: Map<String, Bool>;
   final used: Map<String, Bool>;
+
+  /** The function whose body declares these locals; null at module level. */
+  final owner: Null<TFunc>;
 }
 
 private typedef ObjectFieldLocalUse = {
@@ -39,7 +42,10 @@ private typedef ObjectFieldLocalUse = {
  *
  * What: the plan maps stable `TVar.id` values to target-policy names. Classic
  * keeps the Haxe spelling. TS plans function-local collision suffixes and the
- * existing safe readability preferences before any source is written.
+ * existing safe readability preferences before any source is written. In both
+ * profiles a local never takes the name of an import binding that its function
+ * reads: the local gets the next suffix instead (`jar` becomes `jar_1`), so
+ * the import line and every public name stay the same.
  *
  * How: `NamePlanBuilder` walks module expressions deterministically. Ordinary
  * Haxe blocks share their function allocation scope because historical Genes
@@ -121,6 +127,7 @@ private class NamePlanBuilder {
   final generatedCounts: Map<String, Int> = [];
   final plannedFunctions = new ObjectMap<TFunc, Bool>();
   var currentModule: Null<Module> = null;
+  var importBindingNames: Null<Map<String, Bool>> = null;
 
   public function new(temps: TempPlan, profile: NamePlanProfile,
       jsxEmitTsx: Bool, jsxPlan: JsxPlan,
@@ -174,7 +181,7 @@ private class NamePlanBuilder {
       return;
     plannedFunctions.set(func, true);
     final bindings = inheritedFunctionBindings(func, fixedBindings);
-    final scope = allocationScope(bindings);
+    final scope = allocationScope(bindings, func);
     final preferences: Map<Int, String> = [];
     reserveDirectBindings(func.expr, scope);
     for (argument in func.args)
@@ -259,12 +266,12 @@ private class NamePlanBuilder {
         for (entry in cases) {
           for (value in entry.values)
             visit(value, scope, preferences, moduleContext);
-          visit(entry.expr, allocationScope(scope.reserved), preferences,
-            moduleContext);
+          visit(entry.expr, allocationScope(scope.reserved, scope.owner),
+            preferences, moduleContext);
         }
         if (fallback != null)
-          visit(fallback, allocationScope(scope.reserved), preferences,
-            moduleContext);
+          visit(fallback, allocationScope(scope.reserved, scope.owner),
+            preferences, moduleContext);
       default:
         genes.incremental.RequestMeasure.plannerNode();
         expression.iter(child -> visit(child, scope, preferences,
@@ -293,8 +300,10 @@ private class NamePlanBuilder {
       return;
     }
     if (profile == ClassicStable) {
-      final planned = scope.reserved.exists(local.name) ? allocateScopedName(scope,
-        local.name) : local.name;
+      final keepsName = !scope.reserved.exists(local.name)
+        && !hidesImportBinding(scope, local.name);
+      final planned = keepsName ? local.name : allocateScopedName(scope,
+        local.name);
       scope.used.set(planned, true);
       finishAllocation(local, planned, scope, moduleContext);
       return;
@@ -348,8 +357,8 @@ private class NamePlanBuilder {
     return count == 0 ? name : '' + name + '_' + count;
   }
 
-  static function allocationScope(?reserved: Map<String,
-    Bool>): AllocationScope {
+  static function allocationScope(?reserved: Map<String, Bool>,
+      ?owner: TFunc): AllocationScope {
     final inherited: Map<String, Bool> = [];
     if (reserved != null)
       for (name in reserved.keys())
@@ -357,7 +366,8 @@ private class NamePlanBuilder {
     return {
       counts: [],
       reserved: inherited,
-      used: []
+      used: [],
+      owner: owner
     };
   }
 
@@ -385,12 +395,53 @@ private class NamePlanBuilder {
     expression.iter(child -> reserveDirectBindings(child, scope));
   }
 
+  /**
+   * Whether a local named `candidate` in this scope would hide an import.
+   *
+   * Why: Haxe types `Store.jar()` as a static field read, but Genes emits it
+   * as a call of the import binding `jar`. Haxe therefore sees no conflict
+   * with a local `jar`. In JavaScript `const jar = await jar();` reads the
+   * local before its initialization and throws a ReferenceError; strict
+   * TypeScript reports TS2448. A closure inside the local's scope reads the
+   * local too.
+   *
+   * What: true only when the name is an import binding of this profile's
+   * projection and the scope's function, or a closure inside it, reads a
+   * runtime binding of that name. A local of an unrelated function keeps its
+   * name.
+   *
+   * How: the set lookup keeps the common case free. Only a name match builds
+   * `LexicalBindingUsePlan`, which records every runtime read with its scope.
+   * Once built, that plan also makes each emitter assert that it prints only
+   * reads the plan recorded, so this decision cannot rest on a missed read.
+   * Renaming the local, not the import, follows `reserveDirectBindings` and
+   * keeps the import line identical in both profiles.
+   */
+  function hidesImportBinding(scope: AllocationScope, candidate: String): Bool {
+    final module = currentModule;
+    if (module == null)
+      return false;
+    if (importBindingNames == null) {
+      final names: Map<String, Bool> = [];
+      final projection = profile == TypeScriptReadable ? module.implementationProjection : module.runtimeProjection;
+      for (name in projection.bindings.localBindingNames())
+        names.set(name, true);
+      importBindingNames = names;
+    }
+    if (!importBindingNames.exists(candidate))
+      return false;
+    return module.requestLexicalBindingUsePlan()
+      .functionReadsRuntimeRoot(scope.owner, candidate,
+        lexicalBindingProfile());
+  }
+
   /** Allocates one suffix that cannot collide with a fixed or prior binding. */
-  static function allocateScopedName(scope: AllocationScope,
+  function allocateScopedName(scope: AllocationScope,
       baseName: String): String {
     var count = scope.counts.exists(baseName) ? scope.counts.get(baseName) : 0;
     var candidate = suffix(baseName, count);
-    while (scope.reserved.exists(candidate) || scope.used.exists(candidate)) {
+    while (scope.reserved.exists(candidate) || scope.used.exists(candidate)
+      || hidesImportBinding(scope, candidate)) {
       count++;
       candidate = suffix(baseName, count);
     }
@@ -428,7 +479,8 @@ private class NamePlanBuilder {
       baseName: String): String {
     var count = generatedCounts.exists(baseName) ? generatedCounts.get(baseName) : 0;
     var candidate = suffix(baseName, count);
-    while (scope.reserved.exists(candidate) || scope.used.exists(candidate)) {
+    while (scope.reserved.exists(candidate) || scope.used.exists(candidate)
+      || hidesImportBinding(scope, candidate)) {
       count++;
       candidate = suffix(baseName, count);
     }

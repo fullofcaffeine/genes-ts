@@ -126,6 +126,7 @@ export const acceptanceGateManifest: ReadonlyArray<AcceptanceGateDefinition> = [
   focusedGate("test:byte-buffer-cache", "scripts/dist/test-byte-buffer-cache.js"),
   focusedGate("test:stdlib-overrides", "scripts/dist/test-stdlib-overrides.js"),
   focusedGate("test:nullable-temp-receivers", "scripts/dist/test-nullable-temp-receivers.js"),
+  focusedGate("test:import-local-collision", "scripts/dist/test-import-local-collision.js"),
   focusedGate("test:compile-stage-report", "scripts/dist/test-compile-stage-suite.js", true),
   {
     id: "ts2hx",
