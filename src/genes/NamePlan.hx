@@ -102,10 +102,11 @@ private typedef ObjectFieldLocalUse = {
  * What: the plan maps stable `TVar.id` values to target-policy names. Classic
  * keeps the Haxe spelling. TS plans function-local collision suffixes and the
  * existing safe readability preferences before any source is written. In both
- * profiles a local never takes the name of an import binding that its function
- * reads: the local gets the next free suffix instead (`jar` becomes `jar_1`),
- * so the import line and every public name stay the same. Such a suffix skips
- * every Haxe local name of the member (`AuthoredLocalNames`).
+ * profiles a local never takes the name of an import binding or a same-module
+ * direct binding that its function or a closure inside it reads: the local
+ * gets the next free suffix instead (`jar` becomes `jar_1`), so the import
+ * line and every public name stay the same. Such a suffix skips every Haxe
+ * local name of the member (`AuthoredLocalNames`).
  *
  * How: `NamePlanBuilder` walks module expressions deterministically. Ordinary
  * Haxe blocks share their function allocation scope because historical Genes
@@ -187,7 +188,7 @@ private class NamePlanBuilder {
   final generatedCounts: Map<String, Int> = [];
   final plannedFunctions = new ObjectMap<TFunc, Bool>();
   var currentModule: Null<Module> = null;
-  var importBindingNames: Null<Map<String, Bool>> = null;
+  var runtimeBindingNames: Null<Map<String, Bool>> = null;
 
   public function new(temps: TempPlan, profile: NamePlanProfile,
       jsxEmitTsx: Bool, jsxPlan: JsxPlan,
@@ -378,7 +379,7 @@ private class NamePlanBuilder {
     }
     if (profile == ClassicStable) {
       final keepsName = !scope.reserved.exists(local.name)
-        && !hidesImportBinding(scope, local.name);
+        && !hidesRuntimeBinding(scope, local.name);
       final planned = keepsName ? local.name : allocateScopedName(scope,
         local.name);
       scope.used.set(planned, true);
@@ -449,7 +450,13 @@ private class NamePlanBuilder {
     };
   }
 
-  /** Reserves exact same-module bare direct bindings before local allocation. */
+  /**
+   * Reserves exact same-module bare direct bindings before local allocation.
+   *
+   * This covers reads in the function's own body. A read in a nested closure
+   * only matters for a local with that name, so `hidesRuntimeBinding` asks
+   * the lexical plan about it when such a local is allocated.
+   */
   function reserveDirectBindings(expression: TypedExpr,
       scope: AllocationScope): Void {
     if (currentModule == null || expression == null)
@@ -474,39 +481,60 @@ private class NamePlanBuilder {
   }
 
   /**
-   * Whether a local named `candidate` in this scope would hide an import.
+   * Whether a local named `candidate` in this scope would hide a module-level
+   * runtime binding: an import, or a direct function or value of this module.
    *
    * Why: Haxe types `Store.jar()` as a static field read, but Genes emits it
    * as a call of the import binding `jar`. Haxe therefore sees no conflict
    * with a local `jar`. In JavaScript `const jar = await jar();` reads the
    * local before its initialization and throws a ReferenceError; strict
    * TypeScript reports TS2448. A closure inside the local's scope reads the
-   * local too.
+   * local too. A same-module direct function `direct` is emitted as a call of
+   * the module binding `direct`, so a local `direct` hides it in the same way.
+   * `reserveDirectBindings` moves that local only when its own function calls
+   * `direct`; when only a closure calls it, the closure reaches the local and
+   * throws a TypeError, or reads the local's value for a direct value.
    *
    * What: true only when the name is an import binding of this profile's
-   * projection and the scope's function, or a closure inside it, reads a
-   * runtime binding of that name. A local of an unrelated function keeps its
-   * name.
+   * projection or a direct binding of this module, and the scope's function,
+   * or a closure inside it, reads a runtime binding of that name. A local of
+   * an unrelated function keeps its name.
    *
    * How: the set lookup keeps the common case free. Only a name match builds
    * `LexicalBindingUsePlan`, which records every runtime read with its scope.
    * Once built, that plan also makes each emitter assert that it prints only
    * reads the plan recorded, so this decision cannot rest on a missed read.
-   * Renaming the local, not the import, follows `reserveDirectBindings` and
-   * keeps the import line identical in both profiles.
+   * Renaming the local, not the binding, follows `reserveDirectBindings` and
+   * keeps the import line and the module's declarations identical in both
+   * profiles.
    */
-  function hidesImportBinding(scope: AllocationScope, candidate: String): Bool {
+  function hidesRuntimeBinding(scope: AllocationScope,
+      candidate: String): Bool {
     final module = currentModule;
     if (module == null)
       return false;
-    if (importBindingNames == null) {
+    if (runtimeBindingNames == null) {
       final names: Map<String, Bool> = [];
       final projection = profile == TypeScriptReadable ? module.implementationProjection : module.runtimeProjection;
       for (name in projection.bindings.localBindingNames())
         names.set(name, true);
-      importBindingNames = names;
+      // The module's own direct functions and values: the names that
+      // `reserveDirectBindings` reserves for a direct read. An invalid request
+      // only costs one plan query; the plan records no read of it.
+      for (member in module.members)
+        switch member {
+          case MClass(owner, _, fields)
+            if (DirectModuleBinding.isModuleFieldsOwner(owner)):
+            for (field in Module.emittableFields(fields)) {
+              final name = DirectModuleBinding.requestedNameFromField(field);
+              if (name != null)
+                names.set(name, true);
+            }
+          default:
+        }
+      runtimeBindingNames = names;
     }
-    if (!importBindingNames.exists(candidate))
+    if (!runtimeBindingNames.exists(candidate))
       return false;
     return module.requestLexicalBindingUsePlan()
       .functionReadsRuntimeRoot(scope.owner, candidate,
@@ -516,21 +544,21 @@ private class NamePlanBuilder {
   /**
    * Allocates one suffix that cannot collide with a fixed or prior binding.
    *
-   * A local whose own name is reserved or hides an import must move. Its
-   * suffix also skips every Haxe local name of the member, so it cannot take
-   * the name of a later classic local (which keeps its Haxe spelling) or of a
-   * local in an enclosing function or closure. TypeScript's ordinary
+   * A local whose own name is reserved or hides a runtime binding must move.
+   * Its suffix also skips every Haxe local name of the member, so it cannot
+   * take the name of a later classic local (which keeps its Haxe spelling) or
+   * of a local in an enclosing function or closure. TypeScript's ordinary
    * repeated-name suffixes keep their existing sequence.
    */
   function allocateScopedName(scope: AllocationScope,
       baseName: String): String {
     final mustMove = scope.reserved.exists(baseName)
-      || hidesImportBinding(scope, baseName);
+      || hidesRuntimeBinding(scope, baseName);
     var count = scope.counts.exists(baseName) ? scope.counts.get(baseName) : 0;
     var candidate = suffix(baseName, count);
     while (scope.reserved.exists(candidate)
       || scope.used.exists(candidate)
-      || hidesImportBinding(scope, candidate)
+      || hidesRuntimeBinding(scope, candidate)
       || (mustMove && scope.authored.contains(candidate))) {
       count++;
       candidate = suffix(baseName, count);
@@ -570,7 +598,7 @@ private class NamePlanBuilder {
     var count = generatedCounts.exists(baseName) ? generatedCounts.get(baseName) : 0;
     var candidate = suffix(baseName, count);
     while (scope.reserved.exists(candidate) || scope.used.exists(candidate)
-      || hidesImportBinding(scope, candidate)) {
+      || hidesRuntimeBinding(scope, candidate)) {
       count++;
       candidate = suffix(baseName, count);
     }

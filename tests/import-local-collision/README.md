@@ -1,8 +1,10 @@
 # A local with the name of an import binding
 
 This fixture proves that a Haxe local never hides an import binding of its own
-module. The problem was found in a downstream application, but the fixture is
-plain Haxe and ESM: an extern with two functions of a small ESM module.
+module, or a direct function or value of the same module. The problem was found
+in a downstream application, but the fixture is plain Haxe and ESM: an extern
+with two functions of a small ESM module, and two small modules with direct
+bindings.
 
 ## The practical problem
 
@@ -85,6 +87,34 @@ renames the local, not the import, as Genes already does for a local with the
 name of a same-module direct function (`reserveDirectBindings`). The import
 keeps the export's name, so other modules and declarations do not change.
 
+## Same-module direct bindings
+
+A `@:genes.moduleFunction("direct")` function is emitted as the module
+binding `direct`, and a `@:genes.moduleValue("greeting")` value as the module
+binding `greeting`. `reserveDirectBindings` moves a local `direct` when its
+own function calls `direct()`. It does not look into closures, so a local
+that only a closure call can see kept its name:
+
+```ts
+static closureOnly(): string {
+  const inner = function () {
+    return direct();
+    //     ~~~~~~ TS2349: This expression is not callable.
+  };
+  const direct: string = "outer:";
+  return direct + inner();
+}
+```
+
+Classic JavaScript threw `TypeError: direct is not a function`. For a direct
+value, the closure returned the local's value, without an error.
+
+The first fact of the naming rule therefore also accepts the module's own
+direct binding names. The second fact is the same `LexicalBindingUsePlan`
+query, which records a same-module direct read by its emitted name. The local
+gets the same suffix (`direct_1`), and the suffix skips the same Haxe local
+names.
+
 The suffix of a local that must move skips every Haxe local name of the same
 member, including the names in its closures and in the functions around it
 (`AuthoredLocalNames` in `NamePlan.hx`). Without that, the rename could take a
@@ -109,7 +139,8 @@ name.
 
 ## Cases
 
-`src/importlocal/ImportCollision.hx` contains one method for each case:
+`src/importlocal/ImportCollision.hx`, `Direct.hx` and `DirectValue.hx`
+contain one function for each case:
 
 | Method | Case | Local name |
 | --- | --- | --- |
@@ -124,6 +155,12 @@ name.
 | `closureSuffix` | a closure declares `label_1` and reads the outer renamed local | `label_2`; `label_1` stays |
 | `enclosingSuffix` | a closure renames its local and reads the enclosing `label_1` | `label_2`; `label_1` stays |
 | `Direct.directSuffix` | control: a local named like a same-module direct function, then an authored `direct_1` | `direct_2`; `direct_1` stays |
+| `Direct.closureOnly` | only a closure calls the same-module function | `direct_1` |
+| `Direct.closureLocal` | a closure declares `direct`, and a closure inside it calls the function | `direct_1` |
+| `Direct.directAndClosure` | the function calls `direct()` itself and from a closure | `direct_1` |
+| `Direct.noRead` | negative control: nothing calls `direct` | `direct` |
+| `Direct.siblingLocal` | negative control: the closure's local cannot see the outer call | `direct` |
+| `DirectValue.valueClosureOnly` | only a closure reads the same-module direct value | `greeting_1` |
 
 ## Validation
 
@@ -141,7 +178,8 @@ The test:
 - checks each local name in the table, the unaliased import line, and that no
   code line declares a local that calls the import of its own name;
 - checks that each suffix case reads both the renamed local and the authored
-  `label_1` or `direct_1`; and
+  `label_1` or `direct_1`, and that each closure case returns the renamed
+  local beside the closure's call; and
 - reads both source maps: the renamed `jar_1` maps to its Haxe declaration.
 
 Before the import rule, the first six cases failed in the first TypeScript
@@ -153,3 +191,7 @@ failed to load (`SyntaxError: Identifier 'label_1' has already been
 declared`), the same-module control printed `const direct_1` twice, and the
 TypeScript output returned `yy` and `LL` instead of `Ly` and `Lx` for the two
 closure cases.
+
+Before the same-module closure rule, the first TypeScript lane reported TS2349
+twice (`closureOnly` and `closureLocal`), and the classic output threw
+`TypeError: direct is not a function`.

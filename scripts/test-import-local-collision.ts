@@ -15,7 +15,8 @@ const fixtureRoot = path.join(repoRoot, "tests/import-local-collision");
 // Reviewed by hand from store-module.js and ImportCollision.hx; Genes does not
 // produce this value.
 const expectedTranscript =
-  "s-1|LL!|outer:L|La|Lb|plain|Linner|L|otherx|Lx|Ly|Lx|D|localx";
+  "s-1|LL!|outer:L|La|Lb|plain|Linner|L|otherx|Lx|Ly|Lx|D|localx"
+    + "|outer:D|closure:D|value:G|D|both:D|plain|Dinner";
 
 function run(command: string, args: ReadonlyArray<string>): void {
   execFileSync(command, [...args], { cwd: repoRoot, stdio: "inherit" });
@@ -84,6 +85,7 @@ type Profile = {
   readonly file: string;
   readonly map: string;
   readonly direct: string;
+  readonly directValue: string;
   readonly type: (name: string) => string;
 };
 
@@ -92,12 +94,14 @@ const profiles: ReadonlyArray<Profile> = [
     file: "out/ts/src-gen/importlocal/ImportCollision.ts",
     map: "out/ts/src-gen/importlocal/ImportCollision.ts.map",
     direct: "out/ts/src-gen/importlocal/Direct.ts",
+    directValue: "out/ts/src-gen/importlocal/DirectValue.ts",
     type: (name) => `: ${name}`
   },
   {
     file: "out/classic/importlocal/ImportCollision.js",
     map: "out/classic/importlocal/ImportCollision.js.map",
     direct: "out/classic/importlocal/Direct.js",
+    directValue: "out/classic/importlocal/DirectValue.js",
     type: () => ""
   }
 ];
@@ -150,6 +154,33 @@ for (const profile of profiles) {
       && direct.includes(declare("direct_1", "string", '"x"'))
       && direct.includes("return direct_2 + direct_1;"),
     `${profile.direct} renames a local named like a same-module function past an authored suffix`
+  );
+  for (const [name, value] of [
+    // closureOnly(), closureLocal(): only a closure calls the same-module
+    // function that the local encloses.
+    ["direct_1", '"outer:"'],
+    ["direct_1", '"closure:"'],
+    // directAndClosure(): the function reads `direct` itself and from a
+    // closure.
+    ["direct_1", '"both:"'],
+    // noRead() and siblingLocal() are negative controls.
+    ["direct", '"plain"'],
+    ["direct", '"inner"']
+  ] as const)
+    ok(
+      direct.includes(declare(name, "string", value)),
+      `${profile.direct} declares ${declare(name, "string", value)}`
+    );
+  strictEqual(
+    direct.split("return direct_1 + inner();").length - 1,
+    3,
+    `${profile.direct} reads the renamed local beside the closure that calls direct()`
+  );
+  const directValue = read(profile.directValue);
+  ok(
+    directValue.includes(declare("greeting_1", "string", '"value:"'))
+      && directValue.includes("return greeting_1 + inner();"),
+    `${profile.directValue} renames a local that hides a module value read only by a closure`
   );
   ok(
     source.includes("return jar_1.get(\"session\");")
