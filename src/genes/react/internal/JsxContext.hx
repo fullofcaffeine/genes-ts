@@ -17,13 +17,43 @@ typedef JsxContextProp = {
   var value: Expr;
 }
 
+/** One prop that a props type declares. */
+typedef JsxPropsField = {
+  /**
+   * The Haxe name of the field. It differs from the name written in markup
+   * when the field has `@:native`.
+   */
+  final name: String;
+
+  /** The field's type, with the type arguments of the props type applied. */
+  final type: Type;
+}
+
+/**
+ * The props contract of one tag: the props type and the props it declares.
+ *
+ * Both `JsxContext.contextualize` and editor requests on a prop name
+ * (`HxxDisplay.propName`) read it, so the tag is typed only once.
+ */
+typedef JsxPropsContract = {
+  /**
+   * The props type as Haxe gives it: typedef names are kept, and for a
+   * generic component its type parameters are monomorphs that
+   * `contextualize` can bind from the prop values.
+   */
+  final type: Type;
+
+  /** The declared props, by the name written in markup. */
+  final fields: Map<String, JsxPropsField>;
+}
+
 /**
  * The shared answer for one intrinsic tag in one compilation
  * (`JsxContext.intrinsicContracts`).
  */
 private typedef IntrinsicContract = {
-  /** The property fields of the tag's props type, or `null` when it has none. */
-  final fields: Null<Map<String, Type>>;
+  /** The props contract of the tag, or `null` when it has none. */
+  final contract: Null<JsxPropsContract>;
 
   /** The provider paths that the first lookup asked Haxe for, in order. */
   final providers: Array<String>;
@@ -89,12 +119,36 @@ class JsxContext {
    */
   static var intrinsicContracts: Map<String, IntrinsicContract> = new Map();
 
-  public static function contextualize(tagName: String, tag: Expr,
-      intrinsic: Bool, props: Array<JsxContextProp>): Map<Int, Expr> {
-    final fields = intrinsic ? intrinsicContract(tagName) : contractOf(componentPropsType(Context.typeExpr(tag)
-      .t));
-    if (fields == null)
+  /**
+   * Returns the props contract of the tag `tagName`, or `null` when HXX
+   * knows no props type for it.
+   *
+   * A component tag is typed here, once, with `Context.typeExpr`; an unknown
+   * name fails with Haxe's own error. An intrinsic tag reads its provider
+   * (see `intrinsicContracts`).
+   */
+  public static function propsContract(tagName: String, tag: Expr,
+      intrinsic: Bool): Null<JsxPropsContract> {
+    if (intrinsic)
+      return intrinsicContract(tagName);
+    final tagType = Context.typeExpr(tag).t;
+    return contractOf(componentPropsType(tagType));
+  }
+
+  /**
+   * Returns contextually typed replacements for function-valued props, by
+   * prop index, for a tag with the props contract `contract`.
+   *
+   * For a generic component this also binds the type parameters of
+   * `contract.type` from prop values that are safe to type here, so a later
+   * reader of the contract (an editor request on a prop name) sees the bound
+   * types.
+   */
+  public static function contextualize(contract: Null<JsxPropsContract>,
+      props: Array<JsxContextProp>): Map<Int, Expr> {
+    if (contract == null)
       return [];
+    final fields = contract.fields;
 
     final bindings: Map<String, Type> = [];
     for (prop in props) {
@@ -103,17 +157,18 @@ class JsxContext {
       final expected = fields.get(prop.name);
       if (expected == null || !canProbe(prop.value))
         continue;
-      bindTypeParameters(Context.typeExpr(prop.value).t, expected, bindings, 0);
+      bindTypeParameters(Context.typeExpr(prop.value).t, expected.type,
+        bindings, 0);
     }
 
     final out: Map<Int, Expr> = [];
     for (prop in props) {
       if (!isContextualFunction(prop.value))
         continue;
-      final expected = fields.get(prop.name);
-      if (expected == null)
+      final field = fields.get(prop.name);
+      if (field == null)
         continue;
-      final contextual = unwrapNullable(substitute(expected, bindings, 0));
+      final contextual = unwrapNullable(substitute(field.type, bindings, 0));
       if (containsTypeParameter(contextual, 0))
         continue;
       final arity = functionArity(prop.value);
@@ -282,9 +337,12 @@ class JsxContext {
     }
   }
 
-  /** Returns the property fields of a props type, or `null` when it has none. */
-  static function contractOf(propsType: Null<Type>): Null<Map<String, Type>> {
-    return propsType == null ? null : propertyFields(propsType);
+  /** Returns the contract of a props type, or `null` when it has no fields. */
+  static function contractOf(propsType: Null<Type>): Null<JsxPropsContract> {
+    if (propsType == null)
+      return null;
+    final fields = propertyFields(propsType);
+    return fields == null ? null : {type: propsType, fields: fields};
   }
 
   /**
@@ -294,17 +352,17 @@ class JsxContext {
    * read, so that the current module depends on it (see
    * `intrinsicContracts`).
    */
-  static function intrinsicContract(name: String): Null<Map<String, Type>> {
+  static function intrinsicContract(name: String): Null<JsxPropsContract> {
     final known = intrinsicContracts.get(name);
     if (known != null) {
       for (path in known.providers)
         Context.getType(path);
-      return known.fields;
+      return known.contract;
     }
     final providers: Array<String> = [];
-    final fields = contractOf(intrinsicPropsType(name, providers));
-    intrinsicContracts.set(name, {fields: fields, providers: providers});
-    return fields;
+    final contract = contractOf(intrinsicPropsType(name, providers));
+    intrinsicContracts.set(name, {contract: contract, providers: providers});
+    return contract;
   }
 
   /**
@@ -334,12 +392,15 @@ class JsxContext {
     return null;
   }
 
-  static function propertyFields(type: Type): Null<Map<String, Type>> {
+  static function propertyFields(type: Type): Null<Map<String, JsxPropsField>> {
     return switch resolveAliases(type) {
       case TAnonymous(anonymous):
         [
           for (field in anonymous.get().fields)
-            TypeUtil.classFieldName(field) => field.type
+            TypeUtil.classFieldName(field) => {
+              name: field.name,
+              type: field.type
+            }
         ];
       case TInst(classRef, parameters):
         final classType = classRef.get();
@@ -351,32 +412,34 @@ class JsxContext {
 
   /** Mirrors Haxe's inherited extern/interface property surface. */
   static function classPropertyFields(classType: ClassType,
-      parameters: Array<Type>, depth: Int): Map<String, Type> {
+      parameters: Array<Type>, depth: Int): Map<String, JsxPropsField> {
     if (depth > 64)
       return [];
-    final out: Map<String, Type> = [];
+    final out: Map<String, JsxPropsField> = [];
     if (classType.superClass != null) {
       final relation = classType.superClass;
       final inherited = classPropertyFields(relation.t.get(), [
         for (parameter in relation.params)
           TypeTools.applyTypeParameters(parameter, classType.params, parameters)
       ], depth + 1);
-      for (name => fieldType in inherited)
-        out.set(name, fieldType);
+      for (name => field in inherited)
+        out.set(name, field);
     }
     for (relation in classType.interfaces) {
       final inherited = classPropertyFields(relation.t.get(), [
         for (parameter in relation.params)
           TypeTools.applyTypeParameters(parameter, classType.params, parameters)
       ], depth + 1);
-      for (name => fieldType in inherited)
-        out.set(name, fieldType);
+      for (name => field in inherited)
+        out.set(name, field);
     }
     for (field in classType.fields.get())
       if (field.isPublic)
-        out.set(TypeUtil.classFieldName(field),
-          TypeTools.applyTypeParameters(field.type, classType.params,
-            parameters));
+        out.set(TypeUtil.classFieldName(field), {
+          name: field.name,
+          type: TypeTools.applyTypeParameters(field.type, classType.params,
+            parameters)
+        });
     return out;
   }
 
