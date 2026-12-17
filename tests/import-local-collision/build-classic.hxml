@@ -1,0 +1,7 @@
+-lib genes-ts
+-cp tests/import-local-collision/src
+--main importlocal.Main
+-js tests/import-local-collision/out/classic/index.js
+-D js-es=6
+-dce full
+-debug

@@ -22,6 +22,68 @@ private typedef AllocationScope = {
   final counts: Map<String, Int>;
   final reserved: Map<String, Bool>;
   final used: Map<String, Bool>;
+
+  /** The function whose body declares these locals; null at module level. */
+  final owner: Null<TFunc>;
+
+  /** Haxe local names of the member (or module code) around this scope. */
+  final authored: AuthoredLocalNames;
+}
+
+/**
+ * Every Haxe local name declared in one member, including its closures.
+ *
+ * Why: a local that cannot keep its own name gets a suffix (`label_1`). A
+ * classic local keeps its Haxe name, so a suffix that another local of the
+ * same function already spells (`final label_1`) would declare one name
+ * twice, which JavaScript rejects. A closure can also read a local of the
+ * enclosing function, or the enclosing function can be read from a closure;
+ * a suffix equal to a local in either place would hide that local.
+ *
+ * What: the names of every `TVar`, function argument, loop variable, and
+ * catch variable under the member's root expressions. The module scope uses
+ * the roots of all module-level code.
+ *
+ * How: the names are collected on the first query only. Only a local that
+ * cannot keep its own name asks, so most modules never walk them.
+ */
+private class AuthoredLocalNames {
+  final roots: Array<TypedExpr>;
+  var names: Null<Map<String, Bool>> = null;
+
+  public function new(roots: Array<TypedExpr>) {
+    this.roots = roots;
+  }
+
+  public function contains(name: String): Bool {
+    var known = names;
+    if (known == null) {
+      known = [];
+      for (root in roots)
+        collect(root, known);
+      names = known;
+    }
+    return known.exists(name);
+  }
+
+  static function collect(expression: TypedExpr,
+      names: Map<String, Bool>): Void {
+    switch expression.expr {
+      case TVar(local, _):
+        names.set(local.name, true);
+      case TFunction(func):
+        for (argument in func.args)
+          names.set(argument.v.name, true);
+      case TFor(local, _, _):
+        names.set(local.name, true);
+      case TTry(_, catches):
+        for (entry in catches)
+          names.set(entry.v.name, true);
+      default:
+    }
+    genes.incremental.RequestMeasure.plannerNode();
+    expression.iter(child -> collect(child, names));
+  }
 }
 
 private typedef ObjectFieldLocalUse = {
@@ -39,7 +101,12 @@ private typedef ObjectFieldLocalUse = {
  *
  * What: the plan maps stable `TVar.id` values to target-policy names. Classic
  * keeps the Haxe spelling. TS plans function-local collision suffixes and the
- * existing safe readability preferences before any source is written.
+ * existing safe readability preferences before any source is written. In both
+ * profiles a local never takes the name of an import binding or a same-module
+ * direct binding that its function or a closure inside it reads: the local
+ * gets the next free suffix instead (`jar` becomes `jar_1`), so the import
+ * line and every public name stay the same. Such a suffix skips every Haxe
+ * local name of the member (`AuthoredLocalNames`).
  *
  * How: `NamePlanBuilder` walks module expressions deterministically. Ordinary
  * Haxe blocks share their function allocation scope because historical Genes
@@ -121,6 +188,7 @@ private class NamePlanBuilder {
   final generatedCounts: Map<String, Int> = [];
   final plannedFunctions = new ObjectMap<TFunc, Bool>();
   var currentModule: Null<Module> = null;
+  var runtimeBindingNames: Null<Map<String, Bool>> = null;
 
   public function new(temps: TempPlan, profile: NamePlanProfile,
       jsxEmitTsx: Bool, jsxPlan: JsxPlan,
@@ -134,7 +202,21 @@ private class NamePlanBuilder {
 
   public function build(module: Module): NamePlan {
     currentModule = module;
-    final moduleScope = allocationScope();
+    final moduleRoots: Array<TypedExpr> = [];
+    for (member in module.members)
+      switch member {
+        case MClass(cl, _, fields):
+          for (field in fields)
+            if (field.isStatic && field.expr != null
+              && !field.expr.expr.match(TFunction(_)))
+              moduleRoots.push(field.expr);
+          if (cl.init != null)
+            moduleRoots.push(cl.init);
+        case MMain(expression):
+          moduleRoots.push(expression);
+        case MEnum(_, _) | MType(_, _):
+      }
+    final moduleScope = allocationScope(new AuthoredLocalNames(moduleRoots));
     final preferences: Map<Int, String> = [];
     for (member in module.members) {
       switch member {
@@ -145,7 +227,7 @@ private class NamePlanBuilder {
               continue;
             switch field.expr.expr {
               case TFunction(func):
-                planFunction(func);
+                planFunction(func, new AuthoredLocalNames([field.expr]));
               default:
             }
           }
@@ -169,12 +251,13 @@ private class NamePlanBuilder {
   }
 
   /** Plans arguments and body locals in one independent function scope. */
-  function planFunction(func: TFunc, ?fixedBindings: Map<String, Bool>): Void {
+  function planFunction(func: TFunc, authored: AuthoredLocalNames,
+      ?fixedBindings: Map<String, Bool>): Void {
     if (plannedFunctions.exists(func))
       return;
     plannedFunctions.set(func, true);
     final bindings = inheritedFunctionBindings(func, fixedBindings);
-    final scope = allocationScope(bindings);
+    final scope = allocationScope(authored, bindings, func);
     final preferences: Map<Int, String> = [];
     reserveDirectBindings(func.expr, scope);
     for (argument in func.args)
@@ -241,9 +324,9 @@ private class NamePlanBuilder {
               }
             default:
           }
-        planFunction(func, fixed);
+        planFunction(func, scope.authored, fixed);
       case TFunction(func):
-        planFunction(func);
+        planFunction(func, scope.authored);
       case TFor(variable, iterator, body):
         visit(iterator, scope, preferences, moduleContext);
         allocate(variable, scope, preferences, moduleContext);
@@ -259,12 +342,14 @@ private class NamePlanBuilder {
         for (entry in cases) {
           for (value in entry.values)
             visit(value, scope, preferences, moduleContext);
-          visit(entry.expr, allocationScope(scope.reserved), preferences,
-            moduleContext);
+          visit(entry.expr,
+            allocationScope(scope.authored, scope.reserved, scope.owner),
+            preferences, moduleContext);
         }
         if (fallback != null)
-          visit(fallback, allocationScope(scope.reserved), preferences,
-            moduleContext);
+          visit(fallback,
+            allocationScope(scope.authored, scope.reserved, scope.owner),
+            preferences, moduleContext);
       default:
         genes.incremental.RequestMeasure.plannerNode();
         expression.iter(child -> visit(child, scope, preferences,
@@ -293,8 +378,10 @@ private class NamePlanBuilder {
       return;
     }
     if (profile == ClassicStable) {
-      final planned = scope.reserved.exists(local.name) ? allocateScopedName(scope,
-        local.name) : local.name;
+      final keepsName = !scope.reserved.exists(local.name)
+        && !hidesRuntimeBinding(scope, local.name);
+      final planned = keepsName ? local.name : allocateScopedName(scope,
+        local.name);
       scope.used.set(planned, true);
       finishAllocation(local, planned, scope, moduleContext);
       return;
@@ -348,8 +435,8 @@ private class NamePlanBuilder {
     return count == 0 ? name : '' + name + '_' + count;
   }
 
-  static function allocationScope(?reserved: Map<String,
-    Bool>): AllocationScope {
+  static function allocationScope(authored: AuthoredLocalNames,
+      ?reserved: Map<String, Bool>, ?owner: TFunc): AllocationScope {
     final inherited: Map<String, Bool> = [];
     if (reserved != null)
       for (name in reserved.keys())
@@ -357,11 +444,19 @@ private class NamePlanBuilder {
     return {
       counts: [],
       reserved: inherited,
-      used: []
+      used: [],
+      owner: owner,
+      authored: authored
     };
   }
 
-  /** Reserves exact same-module bare direct bindings before local allocation. */
+  /**
+   * Reserves exact same-module bare direct bindings before local allocation.
+   *
+   * This covers reads in the function's own body. A read in a nested closure
+   * only matters for a local with that name, so `hidesRuntimeBinding` asks
+   * the lexical plan about it when such a local is allocated.
+   */
   function reserveDirectBindings(expression: TypedExpr,
       scope: AllocationScope): Void {
     if (currentModule == null || expression == null)
@@ -385,12 +480,86 @@ private class NamePlanBuilder {
     expression.iter(child -> reserveDirectBindings(child, scope));
   }
 
-  /** Allocates one suffix that cannot collide with a fixed or prior binding. */
-  static function allocateScopedName(scope: AllocationScope,
+  /**
+   * Whether a local named `candidate` in this scope would hide a module-level
+   * runtime binding: an import, or a direct function or value of this module.
+   *
+   * Why: Haxe types `Store.jar()` as a static field read, but Genes emits it
+   * as a call of the import binding `jar`. Haxe therefore sees no conflict
+   * with a local `jar`. In JavaScript `const jar = await jar();` reads the
+   * local before its initialization and throws a ReferenceError; strict
+   * TypeScript reports TS2448. A closure inside the local's scope reads the
+   * local too. A same-module direct function `direct` is emitted as a call of
+   * the module binding `direct`, so a local `direct` hides it in the same way.
+   * `reserveDirectBindings` moves that local only when its own function calls
+   * `direct`; when only a closure calls it, the closure reaches the local and
+   * throws a TypeError, or reads the local's value for a direct value.
+   *
+   * What: true only when the name is an import binding of this profile's
+   * projection or a direct binding of this module, and the scope's function,
+   * or a closure inside it, reads a runtime binding of that name. A local of
+   * an unrelated function keeps its name.
+   *
+   * How: the set lookup keeps the common case free. Only a name match builds
+   * `LexicalBindingUsePlan`, which records every runtime read with its scope.
+   * Once built, that plan also makes each emitter assert that it prints only
+   * reads the plan recorded, so this decision cannot rest on a missed read.
+   * Renaming the local, not the binding, follows `reserveDirectBindings` and
+   * keeps the import line and the module's declarations identical in both
+   * profiles.
+   */
+  function hidesRuntimeBinding(scope: AllocationScope,
+      candidate: String): Bool {
+    final module = currentModule;
+    if (module == null)
+      return false;
+    if (runtimeBindingNames == null) {
+      final names: Map<String, Bool> = [];
+      final projection = profile == TypeScriptReadable ? module.implementationProjection : module.runtimeProjection;
+      for (name in projection.bindings.localBindingNames())
+        names.set(name, true);
+      // The module's own direct functions and values: the names that
+      // `reserveDirectBindings` reserves for a direct read. An invalid request
+      // only costs one plan query; the plan records no read of it.
+      for (member in module.members)
+        switch member {
+          case MClass(owner, _, fields)
+            if (DirectModuleBinding.isModuleFieldsOwner(owner)):
+            for (field in Module.emittableFields(fields)) {
+              final name = DirectModuleBinding.requestedNameFromField(field);
+              if (name != null)
+                names.set(name, true);
+            }
+          default:
+        }
+      runtimeBindingNames = names;
+    }
+    if (!runtimeBindingNames.exists(candidate))
+      return false;
+    return module.requestLexicalBindingUsePlan()
+      .functionReadsRuntimeRoot(scope.owner, candidate,
+        lexicalBindingProfile());
+  }
+
+  /**
+   * Allocates one suffix that cannot collide with a fixed or prior binding.
+   *
+   * A local whose own name is reserved or hides a runtime binding must move.
+   * Its suffix also skips every Haxe local name of the member, so it cannot
+   * take the name of a later classic local (which keeps its Haxe spelling) or
+   * of a local in an enclosing function or closure. TypeScript's ordinary
+   * repeated-name suffixes keep their existing sequence.
+   */
+  function allocateScopedName(scope: AllocationScope,
       baseName: String): String {
+    final mustMove = scope.reserved.exists(baseName)
+      || hidesRuntimeBinding(scope, baseName);
     var count = scope.counts.exists(baseName) ? scope.counts.get(baseName) : 0;
     var candidate = suffix(baseName, count);
-    while (scope.reserved.exists(candidate) || scope.used.exists(candidate)) {
+    while (scope.reserved.exists(candidate)
+      || scope.used.exists(candidate)
+      || hidesRuntimeBinding(scope, candidate)
+      || (mustMove && scope.authored.contains(candidate))) {
       count++;
       candidate = suffix(baseName, count);
     }
@@ -428,7 +597,8 @@ private class NamePlanBuilder {
       baseName: String): String {
     var count = generatedCounts.exists(baseName) ? generatedCounts.get(baseName) : 0;
     var candidate = suffix(baseName, count);
-    while (scope.reserved.exists(candidate) || scope.used.exists(candidate)) {
+    while (scope.reserved.exists(candidate) || scope.used.exists(candidate)
+      || hidesRuntimeBinding(scope, candidate)) {
       count++;
       candidate = suffix(baseName, count);
     }
