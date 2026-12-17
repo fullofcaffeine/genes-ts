@@ -862,8 +862,11 @@ case. A Haxe local can have the name of an import binding that its function
 reads, for example `final jar = await(Store.jar())`, which Genes emits as a
 call of the import `jar`. The gate proves in both profiles that the local gets
 the next suffix (`jar_1`), in the same scope and in closures, while the import
-line and an unrelated local keep their names. It runs the output on Node,
-type-checks it with TypeScript 5, 6 and 7, and reads the source maps.
+line and an unrelated local keep their names. The suffix skips every Haxe local
+name of the member, so it never repeats a classic local's name or hides a local
+of a closure or an enclosing function; a same-module direct function control
+uses the same rule. It runs the output on Node, type-checks it with TypeScript
+5, 6 and 7, and reads the source maps.
 
 The package-shape gate covers a precise manual CommonJS `export =`
 const-plus-namespace constructor and a dts2hx-generated bridge for ESM,
