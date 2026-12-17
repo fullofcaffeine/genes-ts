@@ -49,6 +49,8 @@ typedef DualJsxTranscript = {
   final buttonAutoFocusHtml: String;
   final buttonFocusObserved: Bool;
   final focusedChangeHtml: String;
+  final keyboardModifiersHtml: String;
+  final keyboardModifiersObserved: String;
   final dynamicHtml: String;
   final privateDynamicHtml: String;
   final forgedSafeHtml: String;
@@ -197,6 +199,8 @@ class DualJsxMain {
       "./retained-carrier-components.js", "carrierTranscript");
     final observeButtonRefFocus: Element->Bool = Imports.namedImport(
       "./retained-carrier-components.js", "observeButtonRefFocus");
+    final observeKeyboardModifiers: Element->String = Imports.namedImport(
+      "./retained-carrier-components.js", "observeKeyboardModifiers");
     final heading = "dual";
     final rootProps = {className: "shared", id: "root"};
     final fragment = jsx('<><span>A</span><span>B</span></>');
@@ -333,6 +337,23 @@ class DualJsxMain {
     final focusedChangeElement = <input aria-label="Focused change"
       onChange={focusedInputChange}
     />;
+    final keyboardLog: Array<String> = [];
+    final keyboardModifiersElement = <textarea aria-label="Keyboard modifiers"
+      onKeyDown={event -> {
+        final flags = [
+          event.shiftKey ? "S" : "-",
+          event.altKey ? "A" : "-",
+          event.ctrlKey ? "C" : "-",
+          event.metaKey ? "M" : "-"
+        ].join("");
+        if (event.key == "Enter" && event.shiftKey)
+          event.preventDefault();
+        keyboardLog.push('${event.key}:${event.code}:${flags}');
+      }}
+    />;
+    final keyboardPrevented = observeKeyboardModifiers(keyboardModifiersElement);
+    final keyboardModifiersObserved = keyboardLog.join("|") + "=>"
+      + keyboardPrevented;
 
     final runtimeTag = "aside";
     final dynamicElement = Jsx.__jsx(runtimeTag, {
@@ -516,6 +537,8 @@ class DualJsxMain {
       buttonAutoFocusHtml: renderToStaticMarkup(buttonAutoFocusElement),
       buttonFocusObserved: buttonFocusObserved,
       focusedChangeHtml: renderToStaticMarkup(focusedChangeElement),
+      keyboardModifiersHtml: renderToStaticMarkup(keyboardModifiersElement),
+      keyboardModifiersObserved: keyboardModifiersObserved,
       dynamicHtml: renderToStaticMarkup(dynamicElement),
       privateDynamicHtml: renderToStaticMarkup(privateDynamicElement),
       forgedSafeHtml: renderToStaticMarkup(forgedSafeElement),

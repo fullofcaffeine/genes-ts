@@ -3,12 +3,17 @@ package genes.react;
 /**
  * React keyboard event used to type HXX keyboard callbacks.
  *
- * Haxe can check `key`, `code`, and inherited event operations before output.
- * `@:ts.type` retains React's canonical generic event type without adding a
- * runtime wrapper.
+ * Haxe can check `key`, `code`, standard Boolean modifier keys (`shiftKey`,
+ * `altKey`, `ctrlKey`, `metaKey`), and inherited event operations before
+ * output. `@:ts.type` retains React's canonical generic event type without
+ * adding a runtime wrapper.
  */
 @:ts.type("import('react').KeyboardEvent<$0>")
 extern class KeyboardEvent<T> extends SyntheticEvent<T> {
   public final key: String;
   public final code: String;
+  public final shiftKey: Bool;
+  public final altKey: Bool;
+  public final ctrlKey: Bool;
+  public final metaKey: Bool;
 }
