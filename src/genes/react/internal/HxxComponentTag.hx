@@ -15,7 +15,8 @@ typedef HxxComponentTagResolution = {
   /**
    * The Haxe type of the tag, or `null` when the tag was not typed here. The
    * caller then types `expr` itself, as it did before this class existed, so
-   * an unknown name still fails with Haxe's own error.
+   * a name that fails to type, unknown or not, still fails with Haxe's own
+   * error at the tag.
    */
   final type: Null<Type>;
 }
@@ -53,11 +54,14 @@ typedef HxxComponentTagResolution = {
  *    of `import.hx`), and the types that Haxe finds without an import.
  *    Whatever this finds keeps its meaning, so a tag that compiled before
  *    this rule names the same component now.
- * 2. When Haxe finds nothing, the public module-level field `Name` of the
- *    module `Name` in the current package. This is the field that
- *    `import pack.Name;` would bring into scope, and the generated output is
- *    the same as with that import.
- * 3. Otherwise Haxe's error stays: `Unknown identifier : Name`.
+ * 2. When Haxe finds nothing, that is, it reports
+ *    `Unknown identifier : Name` at the tag, the public module-level field
+ *    `Name` of the module `Name` in the current package. This is the field
+ *    that `import pack.Name;` would bring into scope, and the generated
+ *    output is the same as with that import.
+ * 3. Otherwise Haxe's error stays, unchanged and at the tag: the unknown
+ *    identifier, or any other error, such as a name that exists but cannot
+ *    be used there (`isUnknownIdentifier`).
  *
  * One case is ambiguous and fails with `GTS-HXX-TAG-006` at the tag: step 1
  * finds a type that cannot be a component (no `@:genes.jsxComponentProps`),
@@ -74,11 +78,15 @@ typedef HxxComponentTagResolution = {
  *
  * Out of scope: dotted tags (`<ui.Badge>` is an intrinsic tag name, as
  * before), modules of parent packages and of wildcard imports
- * (`import ui.*;` does not import module-level fields in Haxe either), and
- * editor completion of such names.
+ * (`import ui.*;` does not import module-level fields in Haxe either),
+ * editor completion of such names, and the top-level package, together with
+ * any name for which a top-level module of that name exists (Haxe does not
+ * report `Unknown identifier` there; see `isUnknownIdentifier`).
  *
  * How: step 1 types the authored name with `Context.typeExpr`. Only when
- * that fails does step 2 run: `Context.getModule` checks that the module
+ * that reports an unknown identifier does step 2 run: for any other error
+ * the caller types the tag again, so Haxe reports that error as it would
+ * without this class. In step 2, `Context.getModule` checks that the module
  * exists and declares the public field, and the name is typed again inside
  * `Context.withImports` with that one module import, so Haxe's own import
  * rules build the field access. `Context.storeTypedExpr` hands that typed
@@ -115,7 +123,15 @@ class HxxComponentTag {
     if (!typeTag || !isIdentifier(name))
       return {expr: authored, type: null};
 
-    final found = typeOrNull(authored);
+    var found: Null<TypedExpr> = null;
+    try {
+      found = Context.typeExpr(authored);
+    } catch (error:haxe.macro.Expr.Error) {
+      // Only Haxe's answer that nothing has this name starts step 2. For any
+      // other error the caller types the tag again and Haxe reports it.
+      if (!isUnknownIdentifier(error, name, pos))
+        return {expr: authored, type: null};
+    }
     if (found != null) {
       final typePath = typeThatIsNotComponent(found);
       if (typePath != null) {
@@ -141,13 +157,49 @@ class HxxComponentTag {
   }
 
   /**
-   * Types `expr`, or returns `null` when Haxe cannot.
+   * Whether `error`, from typing the tag name `name` written at `pos`, is
+   * Haxe's answer that nothing of that name exists there.
    *
-   * The caller types the authored expression again when this returns
-   * `null`, so the error that Haxe reports is the one it reported before.
+   * Why: a name can exist and still fail to type. Examples are an instance
+   * field used in a static function (`Cannot access Name in static
+   * function`), a private field (`Cannot access private field Name`), a
+   * macro function (`Macro functions must be called immediately`), or a type
+   * parameter (`Only @:const type parameters on @:generic classes can be
+   * used as value`). Step 2 must not replace such a name with the module
+   * field of the package, because the author meant the name that Haxe found.
+   * Only Haxe's own "not found" answer may start step 2.
+   *
+   * What: `true` only for the message `Unknown identifier : Name` at the
+   * tag itself. Haxe 4.3.7 gives a macro no error kind, only
+   * `haxe.macro.Expr.Error` with a message and a position; that message is
+   * the text of Haxe's `Unknown_ident` error, which Haxe raises at the end of
+   * its name lookup (locals, fields, imports, types, type parameters). The
+   * position check keeps out the same text from other code that typing the
+   * name can reach, such as the initializer of a field.
+   *
+   * Every other error is `false`, also Haxe's
+   * `Module Name does not define type Name`. Haxe reports that one instead of
+   * `Unknown identifier` when a top-level module `Name` exists that declares
+   * no type `Name`. In the top-level package that module is the candidate of
+   * step 2 itself, so step 2 never runs there. Haxe reports this error before
+   * it checks for an instance field or a type parameter of that name, so it
+   * does not prove that nothing has the name; such a tag still needs the
+   * import.
+   *
+   * The rule fails closed: if a later Haxe changes this text, step 2 stops
+   * and the tag gets Haxe's error, never another name. The positive
+   * fixtures then fail (`yarn test:genes-ts:tsx`). The negative fixtures
+   * (`tests/genes-ts/snapshot/react/negative/moduletag/KnobErrors.hx` and
+   * `hxx_negative_module_tag_top_level` in `Negative.hx`) check each error
+   * above at the tag (`yarn test:genes-ts:hxx-diagnostic-ranges`).
    */
-  static function typeOrNull(expr: Expr): Null<TypedExpr> {
-    return try Context.typeExpr(expr) catch (_:haxe.macro.Expr.Error) null;
+  static function isUnknownIdentifier(error: haxe.macro.Expr.Error,
+      name: String, pos: Position): Bool {
+    if (error.message != 'Unknown identifier : $name')
+      return false;
+    final at = Context.getPosInfos(error.pos);
+    final tag = Context.getPosInfos(pos);
+    return at.file == tag.file && at.min == tag.min && at.max == tag.max;
   }
 
   /**

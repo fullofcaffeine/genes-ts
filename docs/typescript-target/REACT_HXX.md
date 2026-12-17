@@ -175,11 +175,25 @@ order:
    imports (also those of `import.hx`), and the types that Haxe finds without
    an import. Whatever this finds keeps its meaning, so a tag that compiled
    before names the same component now.
-2. When Haxe finds nothing, the public module-level field `Name` of the module
-   `Name` in the current package. That is the field that `import ui.Badge;`
-   brings into scope, and the generated TypeScript and JavaScript are the same
-   as with that import.
-3. Otherwise Haxe's error stays: `Unknown identifier : Name`.
+2. When Haxe finds nothing, that is, it reports `Unknown identifier : Name` at
+   the tag, the public module-level field `Name` of the module `Name` in the
+   current package. That is the field that `import ui.Badge;` brings into
+   scope, and the generated TypeScript and JavaScript are the same as with
+   that import.
+3. Otherwise Haxe's error stays, unchanged and at the tag.
+
+Only `Unknown identifier` starts step 2. A name can exist and still fail to
+type, and then the tag keeps Haxe's error instead of becoming the module
+field. For example, in a static function of package `ui`, a tag `<Badge>`
+that names an instance field `Badge` of the class fails with
+`Cannot access Badge in static function`, although `ui.Badge` declares the
+function `Badge`. The same holds for an imported private field
+(`Cannot access private field Badge`), an imported macro function
+(`Macro functions must be called immediately`), and a type parameter
+(`Only @:const type parameters on @:generic classes can be used as value`).
+Haxe gives a macro only the message and position of an error, so HXX
+compares the message text; if a later Haxe changes that text, step 2 stops,
+and tags fail with Haxe's error rather than resolve to another name.
 
 One case is ambiguous. If Haxe finds a *type* named `Name` that cannot be a
 component (it has no `@:genes.jsxComponentProps`), and the current package
@@ -204,11 +218,22 @@ Hover and go-to-definition on such a tag answer for the module field.
 Props types of the other module, such as `BadgeProps`, still need an import
 or a qualified path when the module names them.
 
+The top-level package is not covered either, nor a name for which a top-level
+module of that name exists. There Haxe reports
+`Module Badge does not define type Badge` instead of `Unknown identifier`, and
+it reports that before it checks for an instance field or a type parameter of
+that name. That message therefore does not prove that nothing has the name,
+so such a tag keeps Haxe's error and needs the import.
+
 The implementation is `genes.react.internal.HxxComponentTag`.
 `yarn test:genes-ts:tsx` builds `tests/genes-ts/snapshot/react/module-tags`
 in TSX and classic JavaScript, runs both, and checks that a local variable, an
 import, and a component class keep their meaning. It also checks
 `GTS-HXX-TAG-006` (`hxx_negative_module_tag_ambiguous` in `Negative.hx`).
+`yarn test:genes-ts:hxx-diagnostic-ranges` (also run by the TSX gate) checks
+that each error above keeps Haxe's message at the range of the tag name:
+`tests/genes-ts/snapshot/react/negative/moduletag/KnobErrors.hx` and
+`hxx_negative_module_tag_top_level` in `Negative.hx`.
 
 ## Editor support
 
