@@ -422,7 +422,7 @@ private function validateOrdinaryUseName(resolved: Null<FieldUse>,
   if (!isReactFunction(value)) {
     return;
   }
-  if (resolved == null || !~/^use(?:$|[A-Z0-9])/.match(resolved.field.name)) {
+  if (resolved == null || !isReactHookName(resolved.field.name)) {
     return;
   }
   fail("GTS-REACT-NAME-006",
@@ -430,6 +430,27 @@ private function validateOrdinaryUseName(resolved: Null<FieldUse>,
       resolved.field) +
     ' uses React\'s reserved use-prefixed spelling inside a component or custom Hook. Haxe does not classify it as a Hook, but official React lint must treat that emitted name as one. Rename the ordinary helper without the use prefix, or mark and structure a genuine Hook with @:genes.reactHook.',
     position);
+}
+
+private function isReactHookName(name: String): Bool {
+  if (name.length < 3)
+    return false;
+  if (StringTools.fastCodeAt(name, 0) != 'u'.code
+    || StringTools.fastCodeAt(name, 1) != 's'.code
+    || StringTools.fastCodeAt(name, 2) != 'e'.code)
+    return false;
+  if (name.length == 3)
+    return true;
+  final next = StringTools.fastCodeAt(name, 3);
+  return (next >= 'A'.code && next <= 'Z'.code)
+    || (next >= '0'.code && next <= '9'.code);
+}
+
+private function startsWithUpperAscii(name: String): Bool {
+  if (name.length == 0)
+    return false;
+  final first = StringTools.fastCodeAt(name, 0);
+  return first >= 'A'.code && first <= 'Z'.code;
 }
 
 private function validateConstruction(type: Ref<ClassType>,
@@ -745,14 +766,14 @@ private function validateMetadata(type: ClassType, field: ClassField,
         + '.',
         entry.pos);
   }
-  if (hooks.length == 1 && !~/^use(?:$|[A-Z0-9])/.match(field.name)) {
+  if (hooks.length == 1 && !isReactHookName(field.name)) {
     fail("GTS-REACT-METADATA-005",
       'Custom Hook ' + fieldLabel(type,
         field) +
       ' must retain React\'s use-prefixed naming convention as well as declaring @:genes.reactHook.',
       entry.pos);
   }
-  if (components.length == 1 && !~/^[A-Z]/.match(field.name)) {
+  if (components.length == 1 && !startsWithUpperAscii(field.name)) {
     fail("GTS-REACT-METADATA-005",
       'React component ' + fieldLabel(type,
         field) +

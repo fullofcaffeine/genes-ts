@@ -5,6 +5,7 @@ import haxe.macro.Context;
 import haxe.macro.Expr;
 import genes.react.internal.HxxComponentTag;
 import genes.react.internal.HxxDisplay;
+import genes.react.internal.HxxFastExpr;
 import genes.react.internal.JsxContext;
 import genes.react.internal.JsxContext.JsxContextProp;
 import genes.react.internal.JsxContext.JsxPropsContract;
@@ -115,9 +116,11 @@ private typedef JsxElement = {
 
 private class Parser {
   final input: String;
+  final inputLength: Int;
   final pos: Position;
   final file: String;
   final contentStart: Int;
+  final isDisplay: Bool;
 
   /**
    * The editor-request helper when this compilation asks about a cursor
@@ -129,12 +132,13 @@ private class Parser {
 
   public function new(input: String, pos: Position, display: Null<HxxDisplay>) {
     this.input = input;
+    this.inputLength = input.length;
     this.pos = pos;
     this.display = display;
+    this.isDisplay = Context.defined('display');
     final info = Context.getPosInfos(pos);
     file = info.file;
-    contentStart = info.max
-      - info.min == input.length ? info.min : info.min + 1;
+    contentStart = info.max - info.min == inputLength ? info.min : info.min + 1;
   }
 
   public function parseTopLevel(): Array<JsxChild> {
@@ -182,43 +186,88 @@ private class Parser {
       el.tagPos) else markDisplay(component.expr);
     final componentType = component == null ? null : component.type;
 
-    final contextProps: Array<JsxContextProp> = [];
-    final originalValues: Map<Int, Expr> = [];
-    for (index in 0...el.attrs.length) {
-      switch el.attrs[index].kind {
-        case Normal(name, _, value):
-          final expression: Expr = switch value {
-            case null: withPosition(macro true, el.attrs[index].pos);
-            case Str(s): withPosition(macro $v{s}, el.attrs[index].pos);
-            case Expr(found): found;
-          }
-          originalValues.set(index, expression);
-          contextProps.push({index: index, name: name, value: expression});
-        case Spread(_):
+    var hasContextualFunction = false;
+    if (!cursorInTag) {
+      for (attr in el.attrs) {
+        switch attr.kind {
+          case Normal(_, _, Expr(found))
+            if (JsxContext.isContextualFunction(found)):
+            hasContextualFunction = true;
+            break;
+          default:
+        }
       }
     }
-    // The contract serves both contextual typing and the prop-name probe.
-    final contract = if (cursorInTag) null else
-      JsxContext.propsContract(el.tag, tagExpr, componentType, intrinsic);
-    final contextual = JsxContext.contextualize(contract, contextProps);
 
+    var contract: Null<JsxPropsContract> = null;
     var props: Expr = macro {__genesJsxPropsEnd: true};
-    for (offset in 0...el.attrs.length) {
-      final index = el.attrs.length - offset - 1;
-      final attr = el.attrs[index];
-      switch attr.kind {
-        case Normal(name, _, _):
-          final valueExpr = contextual.exists(index) ? contextual.get(index) : originalValues.get(index);
-          props = macro {
-            __genesJsxPropName: $v{name},
-            __genesJsxPropValue: $valueExpr,
-            __genesJsxPropNext: $props
-          };
-        case Spread(e):
-          props = macro {
-            __genesJsxSpreadValue: $e,
-            __genesJsxPropNext: $props
-          };
+    if (hasContextualFunction || display != null) {
+      final contextProps: Array<JsxContextProp> = [];
+      final originalValues: Map<Int, Expr> = [];
+      for (index in 0...el.attrs.length) {
+        switch el.attrs[index].kind {
+          case Normal(name, _, value):
+            final expression: Expr = switch value {
+              case null: withPosition(macro true, el.attrs[index].pos);
+              case Str(s): withPosition(macro $v{s}, el.attrs[index].pos);
+              case Expr(found): found;
+            }
+            originalValues.set(index, expression);
+            contextProps.push({index: index, name: name, value: expression});
+          case Spread(_):
+        }
+      }
+      // The contract serves both contextual typing and the prop-name probe.
+      contract = if (cursorInTag) null else JsxContext.propsContract(el.tag,
+        tagExpr, componentType, intrinsic);
+      final contextual = JsxContext.contextualize(contract, contextProps,
+        display != null);
+
+      for (offset in 0...el.attrs.length) {
+        final index = el.attrs.length - offset - 1;
+        final attr = el.attrs[index];
+        switch attr.kind {
+          case Normal(name, _, _):
+            final valueExpr = contextual.exists(index) ? contextual.get(index) : originalValues.get(index);
+            props = macro {
+              __genesJsxPropName: $v{name},
+              __genesJsxPropValue: $valueExpr,
+              __genesJsxPropNext: $props
+            };
+          case Spread(e):
+            props = macro {
+              __genesJsxSpreadValue: $e,
+              __genesJsxPropNext: $props
+            };
+        }
+      }
+    } else {
+      if (!cursorInTag)
+        JsxContext.ensureDependencies(el.tag, tagExpr, componentType,
+          intrinsic);
+      if (el.attrs.length > 0) {
+        for (offset in 0...el.attrs.length) {
+          final index = el.attrs.length - offset - 1;
+          final attr = el.attrs[index];
+          switch attr.kind {
+            case Normal(name, _, value):
+              final valueExpr: Expr = switch value {
+                case null: withPosition(macro true, attr.pos);
+                case Str(s): withPosition(macro $v{s}, attr.pos);
+                case Expr(found): found;
+              };
+              props = macro {
+                __genesJsxPropName: $v{name},
+                __genesJsxPropValue: $valueExpr,
+                __genesJsxPropNext: $props
+              };
+            case Spread(e):
+              props = macro {
+                __genesJsxSpreadValue: $e,
+                __genesJsxPropNext: $props
+              };
+          }
+        }
       }
     }
 
@@ -289,14 +338,14 @@ private class Parser {
 
   public function childrenToCarrier(children: Array<JsxChild>): Expr {
     var carrier: Expr = macro {__genesJsxChildrenEnd: true};
-    final reversed = children.copy();
-    reversed.reverse();
-    for (child in reversed) {
-      final value = childToCarrierValue(child);
+    var index = children.length - 1;
+    while (index >= 0) {
+      final value = childToCarrierValue(children[index]);
       carrier = macro {
         __genesJsxChildValue: $value,
         __genesJsxChildNext: $carrier
       };
+      index--;
     }
     return carrier;
   }
@@ -304,7 +353,7 @@ private class Parser {
   function isIntrinsicTag(tag: String): Bool {
     if (tag == null || tag.length == 0)
       return false;
-    final first = tag.charCodeAt(0);
+    final first = StringTools.fastCodeAt(tag, 0);
     return (first >= 'a'.code && first <= 'z'.code) || tag.indexOf('-') >= 0;
   }
 
@@ -339,43 +388,85 @@ private class Parser {
   static function normalizeText(s: String): String {
     // Collapse whitespace so indentation/newlines in templates don't create
     // accidental whitespace-only text nodes (similar to typical JSX authoring).
-    final re = ~/[ \t\r\n]+/g;
-    final collapsed = re.replace(s, ' ');
+    final len = s.length;
+    if (len == 0)
+      return '';
+    var hasNonSpace = false;
+    var needsCollapse = false;
+    var prevSpace = false;
+    for (idx in 0...len) {
+      final c = StringTools.fastCodeAt(s, idx);
+      if (c == ' '.code) {
+        if (prevSpace)
+          needsCollapse = true;
+        prevSpace = true;
+      } else if (c == '\t'.code || c == '\r'.code || c == '\n'.code) {
+        needsCollapse = true;
+        prevSpace = true;
+      } else {
+        prevSpace = false;
+        if (!(c > 8 && c < 14))
+          hasNonSpace = true;
+      }
+    }
     // Drop whitespace-only nodes, but preserve meaningful boundary spaces
     // ("Hello <span/> World") by not trimming.
-    if (StringTools.trim(collapsed).length == 0)
+    if (!hasNonSpace)
       return '';
-    return collapsed;
+    if (!needsCollapse)
+      return s;
+    final buf = new StringBuf();
+    var inWs = false;
+    var runStart = 0;
+    for (idx in 0...len) {
+      final c = StringTools.fastCodeAt(s, idx);
+      if (c == ' '.code || c == '\t'.code || c == '\r'.code || c == '\n'.code) {
+        if (!inWs) {
+          if (idx > runStart)
+            buf.addSub(s, runStart, idx - runStart);
+          buf.addChar(' '.code);
+          inWs = true;
+        }
+      } else if (inWs) {
+        inWs = false;
+        runStart = idx;
+      }
+    }
+    if (!inWs && len > runStart)
+      buf.addSub(s, runStart, len - runStart);
+    return buf.toString();
   }
 
   function parseChildren(untilClosingTag: Null<String>): Array<JsxChild> {
     final out: Array<JsxChild> = [];
-    while (true) {
-      if (eof())
-        break;
-      if (peek() == '<') {
-        // Fragment open: <>
-        if (peek(1) == '>') {
-          final fragmentStart = i;
-          i += 2; // consume "<>"
-          final children = normalizeChildren(parseChildren(''));
-          out.push(Fragment(children, sourcePosition(fragmentStart, i)));
-          continue;
-        }
-        if (peek(1) == '/') {
-          // Closing tag.
-          final closing = parseClosingTag();
-          if (untilClosingTag == null)
-            Context.error('Unexpected closing tag </$closing>', pos);
-          if (closing != untilClosingTag)
-            Context.error('Mismatched closing tag </$closing> (expected </$untilClosingTag>)',
-              pos);
-          break;
+    while (i < inputLength) {
+      final ch = StringTools.fastCodeAt(input, i);
+      if (ch == '<'.code) {
+        if (i + 1 < inputLength) {
+          final next = StringTools.fastCodeAt(input, i + 1);
+          // Fragment open: <>
+          if (next == '>'.code) {
+            final fragmentStart = i;
+            i += 2; // consume "<>"
+            final children = normalizeChildren(parseChildren(''));
+            out.push(Fragment(children, sourcePosition(fragmentStart, i)));
+            continue;
+          }
+          if (next == '/'.code) {
+            // Closing tag.
+            final closing = parseClosingTag();
+            if (untilClosingTag == null)
+              Context.error('Unexpected closing tag </$closing>', pos);
+            if (closing != untilClosingTag)
+              Context.error('Mismatched closing tag </$closing> (expected </$untilClosingTag>)',
+                pos);
+            break;
+          }
         }
         out.push(Element(parseElement()));
         continue;
       }
-      if (peek() == '{') {
+      if (ch == '{'.code) {
         out.push(Expr(parseBraceExpr()));
         continue;
       }
@@ -387,7 +478,8 @@ private class Parser {
 
   function parseElement(): JsxElement {
     final elementStart = i;
-    expect('<');
+    expectChar('<'.code, '<');
+    skipWs(true);
     final tagStart = i;
     final tag = readTagName();
     final tagPos = sourcePosition(tagStart, i);
@@ -396,7 +488,7 @@ private class Parser {
     final attributesPos = sourcePosition(attributesStart, i);
 
     // Self closing?
-    if (tryConsume("/>")) {
+    if (tryConsumeSelfClose()) {
       return {
         tag: tag,
         attrs: attrs,
@@ -408,7 +500,7 @@ private class Parser {
       };
     }
 
-    expect('>');
+    expectChar('>'.code, '>');
     final children = parseChildren(tag);
     return {
       tag: tag,
@@ -422,16 +514,17 @@ private class Parser {
   }
 
   function parseClosingTag(): String {
-    expect('<');
-    expect('/');
+    expectChar('<'.code, '<');
+    expectChar('/'.code, '/');
     // Fragment close: </>
-    if (!eof() && peek() == '>') {
+    if (i < inputLength && StringTools.fastCodeAt(input, i) == '>'.code) {
       i++;
       return '';
     }
+    skipWs(true);
     final name = readTagName();
     skipWs(true);
-    expect('>');
+    expectChar('>'.code, '>');
     return name;
   }
 
@@ -439,14 +532,15 @@ private class Parser {
     final attrs: Array<JsxAttr> = [];
     while (true) {
       skipWs(true);
-      if (eof())
+      if (i >= inputLength)
         Context.error('Unexpected end of input while reading attributes', pos);
-      if (startsWith("/>") || peek() == '>')
+      final ch = StringTools.fastCodeAt(input, i);
+      if (ch == '>'.code || isSelfCloseAt(i))
         break;
       final attrStart = i;
 
       // Spread attribute: {...expr}
-      if (peek() == '{') {
+      if (ch == '{'.code) {
         final spreadExpr = parseSpreadAttribute();
         attrs.push({
           kind: Spread(spreadExpr),
@@ -458,17 +552,22 @@ private class Parser {
       final name = readAttrName();
       final namePos = sourcePosition(attrStart, i);
       skipWs(true);
-      if (tryConsume("=")) {
+      if (i < inputLength && StringTools.fastCodeAt(input, i) == '='.code) {
+        i++;
         skipWs(true);
-        final value = switch peek() {
-          case '"', "'":
-            Str(readQuotedString());
-          case '{':
-            Expr(parseBraceExpr());
-          default:
-            // Best-effort: treat bare value as string token.
-            Str(readBareToken());
-        }
+        final value = if (i < inputLength) {
+          switch StringTools.fastCodeAt(input, i) {
+            case '"'.code | "'".code:
+              Str(readQuotedString());
+            case '{'.code:
+              Expr(parseBraceExpr());
+            default:
+              // Best-effort: treat bare value as string token.
+              Str(readBareToken());
+          }
+        } else {
+          Str(readBareToken());
+        };
         attrs.push({
           kind: Normal(name, namePos, value),
           pos: sourcePosition(attrStart, i)
@@ -496,9 +595,9 @@ private class Parser {
       Context.error('Spread attribute missing expression',
         sourcePosition(content.start, content.end));
     final expressionOffset = content.raw.indexOf(exprStr);
-    return authoredExpr(exprStr,
-      sourcePosition(content.start + expressionOffset,
-        content.start + expressionOffset + exprStr.length));
+    final exprStart = content.start + expressionOffset;
+    return authoredExpr(exprStr, exprStart,
+      sourcePosition(exprStart, exprStart + exprStr.length));
   }
 
   function parseBraceExpr(): Expr {
@@ -513,21 +612,31 @@ private class Parser {
       Context.error('Empty `{}` expression in jsx()', emptyPosition);
     }
     final expressionOffset = content.raw.indexOf(exprStr);
-    return authoredExpr(exprStr,
-      sourcePosition(content.start + expressionOffset,
-        content.start + expressionOffset + exprStr.length));
+    final exprStart = content.start + expressionOffset;
+    return authoredExpr(exprStr, exprStart,
+      sourcePosition(exprStart, exprStart + exprStr.length));
   }
 
   /**
    * Parses one `{expr}` section as Haxe at its authored source range.
    *
-   * An editor marker is placed before nested `@:markup` becomes a `jsx()`
-   * call, so that only parser output is searched for the cursor: the
-   * positions of a generated call do not describe authored source.
+   * Common simple expressions (identifiers, dotted field chains, unsigned
+   * numbers, and unescaped strings) bypass `Context.parseInlineString` when
+   * no editor cursor lies inside `position`. Otherwise Haxe's inline parser
+   * runs, and an editor marker is placed before nested `@:markup` becomes a
+   * `jsx()` call so only parser output is searched for the cursor.
    */
-  function authoredExpr(source: String, position: Position): Expr {
+  function authoredExpr(source: String, startOffset: Int,
+      position: Position): Expr {
+    if (display == null || !display.encloses(position)) {
+      final fast = HxxFastExpr.tryParseSimpleExpr(source, file,
+        contentStart + startOffset, position);
+      if (fast != null)
+        return fast;
+    }
     final expr = markDisplay(Context.parseInlineString(source, position));
-    InlineMarkup.rewriteMarkupInPlace(expr);
+    if (source.indexOf('<') >= 0 || source.indexOf('markup') >= 0)
+      InlineMarkup.rewriteMarkupInPlace(expr);
     return expr;
   }
 
@@ -539,9 +648,9 @@ private class Parser {
 
   function readText(): String {
     final start = i;
-    while (!eof()) {
-      final ch = peek();
-      if (ch == '<' || ch == '{')
+    while (i < inputLength) {
+      final ch = StringTools.fastCodeAt(input, i);
+      if (ch == '<'.code || ch == '{'.code)
         break;
       i++;
     }
@@ -549,11 +658,9 @@ private class Parser {
   }
 
   function readTagName(): String {
-    skipWs(true);
     final start = i;
-    while (!eof()) {
-      final ch = peek();
-      if (!isTagNameChar(ch))
+    while (i < inputLength) {
+      if (!isTagNameCode(StringTools.fastCodeAt(input, i)))
         break;
       i++;
     }
@@ -564,9 +671,9 @@ private class Parser {
 
   function readAttrName(): String {
     final start = i;
-    while (!eof()) {
-      final ch = peek();
-      if (ch == '=' || ch == '>' || ch == '/' || isWs(ch))
+    while (i < inputLength) {
+      final ch = StringTools.fastCodeAt(input, i);
+      if (ch == '='.code || ch == '>'.code || ch == '/'.code || isWsCode(ch))
         break;
       i++;
     }
@@ -577,9 +684,9 @@ private class Parser {
 
   function readBareToken(): String {
     final start = i;
-    while (!eof()) {
-      final ch = peek();
-      if (isWs(ch) || ch == '>' || startsWith("/>"))
+    while (i < inputLength) {
+      final ch = StringTools.fastCodeAt(input, i);
+      if (isWsCode(ch) || ch == '>'.code || isSelfCloseAt(i))
         break;
       i++;
     }
@@ -587,12 +694,12 @@ private class Parser {
   }
 
   function readQuotedString(): String {
-    final quote = peek();
+    final quote = StringTools.fastCodeAt(input, i);
     i++; // consume quote
     final start = i;
-    while (!eof()) {
-      final ch = peek();
-      if (ch == '\\') {
+    while (i < inputLength) {
+      final ch = StringTools.fastCodeAt(input, i);
+      if (ch == '\\'.code) {
         i += 2;
         continue;
       }
@@ -600,7 +707,7 @@ private class Parser {
         break;
       i++;
     }
-    if (eof())
+    if (i >= inputLength)
       Context.error('Unterminated string literal in jsx()', pos);
     final s = input.substr(start, i - start);
     i++; // consume closing quote
@@ -612,34 +719,34 @@ private class Parser {
     final start: Int;
     final end: Int;
   } {
-    expect('{');
+    expectChar('{'.code, '{');
     final start = i;
     var depth = 1;
     var inSingle = false;
     var inDouble = false;
-    while (!eof()) {
-      final ch = peek();
-      if (ch == '\\') {
+    while (i < inputLength) {
+      final ch = StringTools.fastCodeAt(input, i);
+      if (ch == '\\'.code) {
         i += 2;
         continue;
       }
-      if (!inDouble && ch == "'") {
+      if (!inDouble && ch == "'".code) {
         inSingle = !inSingle;
         i++;
         continue;
       }
-      if (!inSingle && ch == '"') {
+      if (!inSingle && ch == '"'.code) {
         inDouble = !inDouble;
         i++;
         continue;
       }
       if (!inSingle && !inDouble) {
-        if (ch == '{') {
+        if (ch == '{'.code) {
           depth++;
           i++;
           continue;
         }
-        if (ch == '}') {
+        if (ch == '}'.code) {
           depth--;
           if (depth == 0) {
             final end = i;
@@ -657,31 +764,28 @@ private class Parser {
     return {raw: '', start: start, end: i};
   }
 
-  inline function eof(): Bool
-    return i >= input.length;
+  inline function isSelfCloseAt(index: Int): Bool
+    return index + 1 < inputLength
+      && StringTools.fastCodeAt(input, index) == '/'.code
+      && StringTools.fastCodeAt(input, index + 1) == '>'.code;
 
-  inline function peek(offset = 0): String
-    return input.charAt(i + offset);
-
-  inline function startsWith(s: String): Bool
-    return input.substr(i, s.length) == s;
-
-  function tryConsume(s: String): Bool {
-    if (!startsWith(s))
+  inline function tryConsumeSelfClose(): Bool {
+    if (!isSelfCloseAt(i))
       return false;
-    i += s.length;
+    i += 2;
     return true;
   }
 
-  function expect(s: String) {
-    if (eof() || peek() != s)
-      Context.error('Expected `' + s + '` in jsx()', sourcePosition(i, i + 1));
+  function expectChar(code: Int, label: String): Void {
+    if (i >= inputLength || StringTools.fastCodeAt(input, i) != code)
+      Context.error('Expected `' + label + '` in jsx()',
+        sourcePosition(i, i + 1));
     i++;
   }
 
   function sourcePosition(start: Int, end: Int): Position {
-    final safeStart = start < 0 ? 0 : (start > input.length ? input.length : start);
-    final safeEnd = end < safeStart ? safeStart : (end > input.length ? input.length : end);
+    final safeStart = start < 0 ? 0 : (start > inputLength ? inputLength : start);
+    final safeEnd = end < safeStart ? safeStart : (end > inputLength ? inputLength : end);
     return Context.makePosition({
       file: file,
       min: contentStart + safeStart,
@@ -705,10 +809,10 @@ private class Parser {
    * requests give it Haxe's empty position, which contains no cursor. Normal
    * builds keep the element span unchanged.
    */
-  static function hxxProof(position: Position): Expr {
+  function hxxProof(position: Position): Expr {
     final candidate = macro genes.react.internal.HxxRootCandidate.issue;
     candidate.pos = position;
-    final metadataPosition = Context.defined('display') ? Context.makePosition({
+    final metadataPosition = isDisplay ? Context.makePosition({
       file: '?',
       min: -1,
       max: -1
@@ -739,26 +843,18 @@ private class Parser {
     });
   }
 
-  inline function isWs(ch: String): Bool
-    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+  static inline function isWsCode(c: Int): Bool
+    return c == ' '.code || c == '\t'.code || c == '\r'.code || c == '\n'.code;
 
   function skipWs(inTag: Bool) {
-    while (!eof()) {
-      final ch = peek();
-      if (!isWs(ch))
-        break;
+    while (i < inputLength && isWsCode(StringTools.fastCodeAt(input, i)))
       i++;
-    }
   }
 
-  static function isTagNameChar(ch: String): Bool {
-    if (ch == null || ch.length == 0)
-      return false;
-    final c = ch.charCodeAt(0);
+  static inline function isTagNameCode(c: Int): Bool
     return (c >= 'a'.code && c <= 'z'.code)
       || (c >= 'A'.code && c <= 'Z'.code)
-      || (c >= '0'.code && c <= '9'.code) || ch == '_' || ch == '-'
-      || ch == '.' || ch == ':'; // allow namespaced tags
-  }
+      || (c >= '0'.code && c <= '9'.code) || c == '_'.code || c == '-'.code
+      || c == '.'.code || c == ':'.code; // allow namespaced tags
 }
 #end

@@ -120,6 +120,33 @@ class JsxContext {
   static var intrinsicContracts: Map<String, IntrinsicContract> = new Map();
 
   /**
+   * Compilation-scoped provider list parsed once from
+   * `genes.react.jsx_intrinsic_providers`. Non-`@:persistent` so Haxe resets
+   * it on each compilation.
+   */
+  static var configuredProviderPaths: Null<Array<String>> = null;
+
+  /**
+   * Compilation-scoped index of `@:genes.jsxIntrinsic` static fields per
+   * provider path, built once per provider instead of linearly rescanning all
+   * static fields for every distinct intrinsic tag.
+   */
+  static var providerTagIndexes: Map<String, Map<String, Type>> = new Map();
+
+  /**
+   * Compilation-scoped set of `(localModule, providerPath)` pairs for which
+   * `Context.getType(providerPath)` has already recorded the module dependency
+   * edge in this compilation.
+   */
+  static var providerDepsLoadedForModule: Map<String, Bool> = new Map();
+
+  /**
+   * Compilation-scoped cache of resolved standard DOM `TypePath` projections
+   * so repeated intrinsic callbacks do not repeat `Context.getModule`.
+   */
+  static var standardDomTypePaths: Map<String, TypePath> = new Map();
+
+  /**
    * Returns the props contract of the tag `tagName`, or `null` when HXX
    * knows no props type for it.
    *
@@ -147,20 +174,39 @@ class JsxContext {
    * types.
    */
   public static function contextualize(contract: Null<JsxPropsContract>,
-      props: Array<JsxContextProp>): Map<Int, Expr> {
+      props: Array<JsxContextProp>, bindForDisplay = false): Map<Int, Expr> {
     if (contract == null)
       return [];
     final fields = contract.fields;
 
+    var needsBindings = bindForDisplay;
+    if (!needsBindings) {
+      for (prop in props) {
+        if (!isContextualFunction(prop.value))
+          continue;
+        final expected = fields.get(prop.name);
+        if (expected != null && containsTypeParameter(expected.type, 0)) {
+          needsBindings = true;
+          break;
+        }
+      }
+    }
+
     final bindings: Map<String, Type> = [];
-    for (prop in props) {
-      if (functionArity(prop.value) != null)
-        continue;
-      final expected = fields.get(prop.name);
-      if (expected == null || !canProbe(prop.value))
-        continue;
-      bindTypeParameters(Context.typeExpr(prop.value).t, expected.type,
-        bindings, 0);
+    var hasBindings = false;
+    if (needsBindings) {
+      for (prop in props) {
+        if (functionArity(prop.value) != null)
+          continue;
+        final expected = fields.get(prop.name);
+        if (expected == null || !canProbe(prop.value))
+          continue;
+        if (!bindForDisplay && !containsTypeParameter(expected.type, 0))
+          continue;
+        if (bindTypeParameters(Context.typeExpr(prop.value).t, expected.type,
+          bindings, 0))
+          hasBindings = true;
+      }
     }
 
     final out: Map<Int, Expr> = [];
@@ -170,7 +216,9 @@ class JsxContext {
       final field = fields.get(prop.name);
       if (field == null)
         continue;
-      final contextual = unwrapNullable(substitute(field.type, bindings, 0));
+      final substituted = hasBindings ? substitute(field.type, bindings,
+        0) : field.type;
+      final contextual = unwrapNullable(substituted);
       if (containsTypeParameter(contextual, 0))
         continue;
       final arity = functionArity(prop.value);
@@ -240,17 +288,28 @@ class JsxContext {
   }
 
   static function projectTypePath(path: TypePath): TypePath {
-    final qualified = path.pack.concat([path.name]).join('.');
-    if (path.sub == null && qualified == 'genes.react.AnchorElement')
-      return standardDomTypePath('js.html.AnchorElement', 'HTMLAnchorElement');
-    if (path.sub == null && qualified == 'genes.react.ButtonElement')
-      return standardDomTypePath('js.html.ButtonElement', 'HTMLButtonElement');
-    if (path.sub == null && qualified == 'genes.react.DialogElement')
-      return standardDomTypePath('js.html.DialogElement', 'HTMLDialogElement');
-    if (path.sub == null && qualified == 'genes.react.InputElement')
-      return standardDomTypePath('js.html.InputElement', 'HTMLInputElement');
-    if (path.sub == null && qualified == 'genes.react.SvgElement')
-      return standardDomTypePath('js.html.svg.Element', 'SVGElement');
+    if (path.sub == null
+      && path.pack.length == 2
+      && path.pack[0] == 'genes'
+      && path.pack[1] == 'react') {
+      switch path.name {
+        case 'AnchorElement':
+          return standardDomTypePath('js.html.AnchorElement',
+            'HTMLAnchorElement');
+        case 'ButtonElement':
+          return standardDomTypePath('js.html.ButtonElement',
+            'HTMLButtonElement');
+        case 'DialogElement':
+          return standardDomTypePath('js.html.DialogElement',
+            'HTMLDialogElement');
+        case 'InputElement':
+          return standardDomTypePath('js.html.InputElement',
+            'HTMLInputElement');
+        case 'SvgElement':
+          return standardDomTypePath('js.html.svg.Element', 'SVGElement');
+        default:
+      }
+    }
     return {
       pack: path.pack.copy(),
       name: path.name,
@@ -269,6 +328,9 @@ class JsxContext {
 
   static function standardDomTypePath(modulePath: String,
       nativeName: String): TypePath {
+    final cached = standardDomTypePaths.get(modulePath);
+    if (cached != null)
+      return cached;
     final segments = modulePath.split('.');
     final moduleName = segments[segments.length - 1];
     segments.pop();
@@ -287,11 +349,104 @@ class JsxContext {
       Context.error('Genes HXX could not resolve the standard DOM type '
         + '$modulePath.$nativeName',
         Context.currentPos());
-    return {
+    final result: TypePath = {
       pack: segments,
       name: moduleName,
       sub: resolvedName == nativeName ? nativeName : null
     };
+    standardDomTypePaths.set(modulePath, result);
+    return result;
+  }
+
+  /**
+   * Ensures compile-time module dependencies for an element that needs no
+   * callback contextualization.
+   *
+   * Why: `JsxTypeChecker` reads intrinsic providers and string-named
+   * `@:genes.jsxComponentProps` targets through `TypedModuleInventory` during
+   * generation. Loading them here during typing (once per `(localModule, path)`)
+   * keeps them inside the typed module inventory—avoiding fallback lookups that
+   * disable the incremental generation cache—and records Haxe's compilation-server
+   * dependency edge from the current module without building property field maps
+   * or probing non-callback attribute expressions.
+   */
+  public static function ensureDependencies(tagName: String, tag: Expr,
+      tagType: Null<Type>, intrinsic: Bool): Void {
+    if (intrinsic)
+      ensureIntrinsicDependencies(tagName);
+    else
+      ensureComponentDependencies(tag, tagType);
+  }
+
+  static function ensureIntrinsicDependencies(name: String): Void {
+    final known = intrinsicContracts.get(name);
+    if (known != null) {
+      for (path in known.providers)
+        ensureProviderDependency(path);
+      return;
+    }
+    for (path in providerPaths()) {
+      if (path.length == 0)
+        continue;
+      if (providerTagIndex(path).exists(name))
+        return;
+    }
+  }
+
+  static function ensureComponentDependencies(tag: Expr,
+      tagType: Null<Type>): Void {
+    final resolved = resolveAliases(tagType != null ? tagType : Context.typeExpr(tag)
+      .t);
+    switch resolved {
+      case TInst(classRef, parameters):
+        final cls = classRef.get();
+        if (hasMeta(cls.meta, 'genes.jsxComponentProps')) {
+          ensureMetadataPropsDependency(cls);
+        } else if (cls.pack.length == 0 && cls.name == 'Class') {
+          switch parameters {
+            case [TInst(componentRef, _)]:
+              final component = componentRef.get();
+              if (hasMeta(component.meta,
+                'genes.jsxComponentProps'))
+                ensureMetadataPropsDependency(component);
+            default:
+          }
+        }
+      case TAbstract(abstractRef, parameters):
+        final abs = abstractRef.get();
+        if (hasMeta(abs.meta, 'genes.jsxComponentProps')) {
+          ensureMetadataPropsDependency(abs);
+        } else if (abs.pack.length == 0 && abs.name == 'Class') {
+          switch parameters {
+            case [TInst(componentRef, _)]:
+              final component = componentRef.get();
+              if (hasMeta(component.meta,
+                'genes.jsxComponentProps'))
+                ensureMetadataPropsDependency(component);
+            default:
+          }
+        }
+      case TAnonymous(anonymous):
+        switch anonymous.get().status {
+          case AClassStatics(componentRef):
+            final component = componentRef.get();
+            if (hasMeta(component.meta,
+              'genes.jsxComponentProps'))
+              ensureMetadataPropsDependency(component);
+          default:
+        }
+      default:
+    }
+  }
+
+  static function ensureMetadataPropsDependency(base: BaseType): Void {
+    final entries = metadata(base.meta, 'genes.jsxComponentProps');
+    switch entries {
+      case [{params: [{expr: EConst(CString(path, _))}]}]
+        if (StringTools.trim(path).length > 0):
+        ensureProviderDependency(path);
+      default:
+    }
   }
 
   static function componentPropsType(type: Type): Null<Type> {
@@ -358,7 +513,7 @@ class JsxContext {
     final known = intrinsicContracts.get(name);
     if (known != null) {
       for (path in known.providers)
-        Context.getType(path);
+        ensureProviderDependency(path);
       return known.contract;
     }
     final providers: Array<String> = [];
@@ -368,28 +523,79 @@ class JsxContext {
   }
 
   /**
+   * Records a Haxe dependency from the currently typed module to the provider
+   * at `path` once per `(localModule, path)` pair in this compilation.
+   */
+  static function ensureProviderDependency(path: String): Void {
+    final localModule = Context.getLocalModule();
+    if (localModule == null || localModule.length == 0) {
+      Context.getType(path);
+      return;
+    }
+    final key = localModule + '\n' + path;
+    if (providerDepsLoadedForModule.exists(key))
+      return;
+    Context.getType(path);
+    providerDepsLoadedForModule.set(key, true);
+  }
+
+  /**
+   * Returns the configured intrinsic provider class paths, parsed once per
+   * compilation.
+   */
+  static function providerPaths(): Array<String> {
+    if (configuredProviderPaths != null)
+      return configuredProviderPaths;
+    final configured = Context.definedValue('genes.react.jsx_intrinsic_providers');
+    final paths = configured == null
+      || StringTools.trim(configured)
+        .length == 0 ? [DEFAULT_INTRINSIC_PROVIDER] : [for (path in configured.split(',')) StringTools.trim(path)];
+    configuredProviderPaths = paths;
+    return paths;
+  }
+
+  /**
+   * Indexes one intrinsic provider's `@:genes.jsxIntrinsic` static fields once
+   * per compilation and ensures the current module depends on `path`.
+   */
+  static function providerTagIndex(path: String): Map<String, Type> {
+    final cached = providerTagIndexes.get(path);
+    if (cached != null) {
+      ensureProviderDependency(path);
+      return cached;
+    }
+    final index: Map<String, Type> = new Map();
+    final provider = resolveAliases(Context.getType(path));
+    final localModule = Context.getLocalModule();
+    if (localModule != null && localModule.length > 0)
+      providerDepsLoadedForModule.set(localModule + '\n' + path, true);
+    switch provider {
+      case TInst(classRef, _):
+        for (field in classRef.get().statics.get()) {
+          final declared = metadataString(field.meta, 'genes.jsxIntrinsic');
+          if (declared != null && !index.exists(declared))
+            index.set(declared, field.type);
+        }
+      default:
+    }
+    providerTagIndexes.set(path, index);
+    return index;
+  }
+
+  /**
    * Returns the props type that a provider declares for the intrinsic tag
    * `name`, or `null`. Adds each provider path that it asks Haxe for to
    * `consulted`, in order.
    */
   static function intrinsicPropsType(name: String,
       consulted: Array<String>): Null<Type> {
-    final configured = Context.definedValue('genes.react.jsx_intrinsic_providers');
-    final paths = configured == null
-      || StringTools.trim(configured)
-        .length == 0 ? [DEFAULT_INTRINSIC_PROVIDER] : [for (path in configured.split(',')) StringTools.trim(path)];
-    for (path in paths) {
+    for (path in providerPaths()) {
+      if (path.length == 0)
+        continue;
       consulted.push(path);
-      final provider = resolveAliases(Context.getType(path));
-      final classType = switch provider {
-        case TInst(classRef, _): classRef.get();
-        default: continue;
-      };
-      for (field in classType.statics.get()) {
-        final declared = metadataString(field.meta, 'genes.jsxIntrinsic');
-        if (declared == name)
-          return field.type;
-      }
+      final found = providerTagIndex(path).get(name);
+      if (found != null)
+        return found;
     }
     return null;
   }
@@ -466,25 +672,28 @@ class JsxContext {
   }
 
   static function bindTypeParameters(actual: Type, expected: Type,
-      bindings: Map<String, Type>, depth: Int): Void {
+      bindings: Map<String, Type>, depth: Int): Bool {
     if (depth > 64)
-      return;
+      return false;
     if (isClosed(expected))
-      return;
+      return false;
     final target = unwrapNullable(resolveAliases(expected));
     switch target {
       case TMono(reference) if (reference.get() == null):
         Context.unify(actual, target);
-        return;
+        return false;
       case TInst(parameterRef, _)
         if (parameterRef.get().kind.match(KTypeParameter(_))):
         final key = typeParameterKey(parameterRef.get());
-        if (!bindings.exists(key))
+        if (!bindings.exists(key)) {
           bindings.set(key, actual);
-        return;
+          return true;
+        }
+        return false;
       default:
     }
 
+    var added = false;
     final source = unwrapNullable(resolveAliases(actual));
     switch [source, target] {
       case [TInst(actualRef,
@@ -492,8 +701,9 @@ class JsxContext {
         if (sameBase(actualRef.get(), expectedRef.get())
           && actualParameters.length == expectedParameters.length):
         for (index in 0...actualParameters.length)
-          bindTypeParameters(actualParameters[index],
-            expectedParameters[index], bindings, depth + 1);
+          if (bindTypeParameters(actualParameters[index],
+            expectedParameters[index], bindings, depth + 1))
+            added = true;
       case [
         TAbstract(actualRef, actualParameters),
         TAbstract(expectedRef, expectedParameters)
@@ -501,8 +711,9 @@ class JsxContext {
         if (sameBase(actualRef.get(), expectedRef.get())
           && actualParameters.length == expectedParameters.length):
         for (index in 0...actualParameters.length)
-          bindTypeParameters(actualParameters[index],
-            expectedParameters[index], bindings, depth + 1);
+          if (bindTypeParameters(actualParameters[index],
+            expectedParameters[index], bindings, depth + 1))
+            added = true;
       case [TAnonymous(actualRef), TAnonymous(expectedRef)]:
         final actualFields = [
           for (field in actualRef.get().fields)
@@ -510,11 +721,13 @@ class JsxContext {
         ];
         for (field in expectedRef.get().fields) {
           final found = actualFields.get(field.name);
-          if (found != null)
-            bindTypeParameters(found, field.type, bindings, depth + 1);
+          if (found != null
+            && bindTypeParameters(found, field.type, bindings, depth + 1))
+            added = true;
         }
       default:
     }
+    return added;
   }
 
   static function substitute(type: Type, bindings: Map<String, Type>,
@@ -582,7 +795,7 @@ class JsxContext {
    * `annotateFunctionArguments` look through that wrapper, so the editor's
    * answer sees the same callback types as a normal build.
    */
-  static function isContextualFunction(expression: Expr): Bool {
+  public static function isContextualFunction(expression: Expr): Bool {
     return switch expression.expr {
       case EFunction(_, fn): fn.args.length > 0 && fn.ret == null && !Lambda.exists(fn.args,
           argument -> argument.type != null);
@@ -750,17 +963,37 @@ class JsxContext {
   }
 
   static function metadataString(meta: MetaAccess, name: String): Null<String> {
-    for (entry in metadata(meta, name))
-      switch entry.params {
-        case [{expr: EConst(CString(value, _))}]:
-          return value;
-        default:
-      }
+    if (meta == null)
+      return null;
+    final colon = StringTools.startsWith(name, ':') ? name : ':$name';
+    if (meta.has(colon)) {
+      for (entry in meta.extract(colon))
+        switch entry.params {
+          case [{expr: EConst(CString(value, _))}]:
+            return value;
+          default:
+        }
+    }
+    final direct = StringTools.startsWith(name, ':') ? name.substr(1) : name;
+    if (meta.has(direct)) {
+      for (entry in meta.extract(direct))
+        switch entry.params {
+          case [{expr: EConst(CString(value, _))}]:
+            return value;
+          default:
+        }
+    }
     return null;
   }
 
   static function hasMeta(meta: MetaAccess, name: String): Bool {
-    return metadata(meta, name).length > 0;
+    if (meta == null)
+      return false;
+    final colon = StringTools.startsWith(name, ':') ? name : ':$name';
+    if (meta.has(colon))
+      return true;
+    final direct = StringTools.startsWith(name, ':') ? name.substr(1) : name;
+    return meta.has(direct);
   }
 
   static function metadata(meta: MetaAccess,
@@ -769,6 +1002,14 @@ class JsxContext {
       return [];
     final colon = StringTools.startsWith(name, ':') ? name : ':$name';
     final direct = StringTools.startsWith(name, ':') ? name.substr(1) : name;
+    final hasColon = meta.has(colon);
+    final hasDirect = meta.has(direct);
+    if (!hasColon && !hasDirect)
+      return [];
+    if (hasColon && !hasDirect)
+      return meta.extract(colon);
+    if (!hasColon && hasDirect)
+      return meta.extract(direct);
     return meta.extract(colon).concat(meta.extract(direct));
   }
 }
