@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "types": ["node", "react"],
+    "declaration": true,
+    "sourceMap": true,
+    "rootDir": "./out/module-tags/src-gen",
+    "outDir": "./out/module-tags/dist",
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": false,
+    "jsx": "react-jsx"
+  },
+  "include": [
+    "out/module-tags/src-gen/**/*.ts",
+    "out/module-tags/src-gen/**/*.tsx"
+  ]
+}

@@ -46,6 +46,14 @@ const cases: ReadonlyArray<DiagnosticRangeCase> = [
     rangeMarker: "dvi"
   },
   {
+    name: "ambiguous module tag",
+    define: "hxx_negative_module_tag_ambiguous",
+    diagnostic: "GTS-HXX-TAG-006",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/Negative.hx",
+    lineMarker: "final value = <Dial reading={1} />;",
+    rangeMarker: "Dial"
+  },
+  {
     name: "property value",
     define: "hxx_negative_component_wrong",
     diagnostic: "GTS-HXX-PROP-002",

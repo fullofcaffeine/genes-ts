@@ -8,6 +8,12 @@ import genes.react.SyntheticEvent;
 import genes.ts.Imports;
 import genes.ts.Undefinable;
 import genes.ts.Unknown;
+// Brings the class `moduletag.Dial` into scope for the case
+// `hxx_negative_module_tag_ambiguous` in `main`. The parentheses keep this
+// guard apart from that case's branch, which the harness looks up by text.
+#if (hxx_negative_module_tag_ambiguous)
+import moduletag.*;
+#end
 
 typedef RequiredProps = {
   final label: String;
@@ -437,6 +443,11 @@ class Negative {
     #elseif hxx_negative_non_component
     final NotComponent = 42;
     final value = <NotComponent />;
+    #elseif hxx_negative_module_tag_ambiguous
+    // Haxe finds the class `moduletag.Dial` through the wildcard import, and
+    // module `Dial` of this package declares the module-level function
+    // `Dial`. The class is not a component, so HXX does not guess.
+    final value = <Dial reading={1} />;
     #elseif hxx_negative_component_return
     final value = <BadReturn />;
     #elseif hxx_negative_async_component_return
