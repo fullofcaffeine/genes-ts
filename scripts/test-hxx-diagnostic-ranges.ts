@@ -22,7 +22,12 @@ const negativeOutputDir = path.join(
 type DiagnosticRangeCase = {
   readonly name: string;
   readonly define: string;
-  readonly diagnostic: string;
+  /**
+   * What the error must contain: a Genes diagnostic ID, written `[ID]` in
+   * the output, or `{haxe: message}` for an error that Haxe reports itself
+   * and that must reach the author unchanged.
+   */
+  readonly diagnostic: string | { readonly haxe: string };
   readonly sourceFile: string;
   readonly lineMarker: string;
   readonly rangeMarker: string;
@@ -44,6 +49,63 @@ const cases: ReadonlyArray<DiagnosticRangeCase> = [
     sourceFile: "tests/genes-ts/snapshot/react/negative/Negative.hx",
     lineMarker: "final value = <dvi />;",
     rangeMarker: "dvi"
+  },
+  {
+    name: "ambiguous module tag",
+    define: "hxx_negative_module_tag_ambiguous",
+    diagnostic: "GTS-HXX-TAG-006",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/Negative.hx",
+    lineMarker: "final value = <Dial reading={1} />;",
+    rangeMarker: "Dial"
+  },
+  // A tag whose name exists but fails to type keeps Haxe's own error at the
+  // tag, although a module function of that name exists in the package
+  // (`HxxComponentTag.isUnknownIdentifier`).
+  {
+    name: "module tag in the top-level package",
+    define: "hxx_negative_module_tag_top_level",
+    diagnostic: { haxe: "Module Dial does not define type Dial" },
+    sourceFile: "tests/genes-ts/snapshot/react/negative/Negative.hx",
+    lineMarker: "final value = <Dial reading={2} />;",
+    rangeMarker: "Dial"
+  },
+  {
+    name: "module tag name of an instance field in a static function",
+    define: "hxx_negative_module_tag_static_access",
+    diagnostic: { haxe: "Cannot access Knob in static function" },
+    sourceFile: "tests/genes-ts/snapshot/react/negative/moduletag/KnobErrors.hx",
+    lineMarker: "return <Knob turns={1} />;",
+    rangeMarker: "Knob",
+    extraArgs: ["moduletag.KnobErrors"]
+  },
+  {
+    name: "module tag name of an imported private field",
+    define: "hxx_negative_module_tag_private_field",
+    diagnostic: { haxe: "Cannot access private field Knob" },
+    sourceFile: "tests/genes-ts/snapshot/react/negative/moduletag/KnobErrors.hx",
+    lineMarker: "return <Knob turns={1} />;",
+    rangeMarker: "Knob",
+    extraArgs: ["moduletag.KnobErrors"]
+  },
+  {
+    name: "module tag name of an imported macro function",
+    define: "hxx_negative_module_tag_macro_function",
+    diagnostic: { haxe: "Macro functions must be called immediately" },
+    sourceFile: "tests/genes-ts/snapshot/react/negative/moduletag/KnobErrors.hx",
+    lineMarker: "return <Knob turns={1} />;",
+    rangeMarker: "Knob",
+    extraArgs: ["moduletag.KnobErrors"]
+  },
+  {
+    name: "module tag name of a type parameter",
+    define: "hxx_negative_module_tag_type_parameter",
+    diagnostic: {
+      haxe: "Only @:const type parameters on @:generic classes can be used as value"
+    },
+    sourceFile: "tests/genes-ts/snapshot/react/negative/moduletag/KnobErrors.hx",
+    lineMarker: "return <Knob turns={2} />;",
+    rangeMarker: "Knob",
+    extraArgs: ["moduletag.KnobErrors"]
   },
   {
     name: "property value",
@@ -197,8 +259,13 @@ function normalized(value: string): string {
   return value.replaceAll("\\", "/");
 }
 
+/** The text that the error block of `diagnostic` contains. */
+function diagnosticText(diagnostic: DiagnosticRangeCase["diagnostic"]): string {
+  return typeof diagnostic === "string" ? `[${diagnostic}]` : diagnostic.haxe;
+}
+
 /**
- * Returns only locations whose own diagnostic block contains `diagnostic`.
+ * Returns only locations whose own diagnostic block contains `text`.
  *
  * Haxe 4 puts the ID on the location line. Haxe 5 may put it on a following
  * line after a source excerpt. Treating the text up to the next location as
@@ -206,7 +273,7 @@ function normalized(value: string): string {
  */
 function rangesForDiagnostic(
   output: string,
-  diagnostic: string
+  text: string
 ): ReadonlyArray<ReportedRange> {
   const normalizedOutput = normalized(output);
   const locationPattern =
@@ -217,7 +284,7 @@ function rangesForDiagnostic(
     const blockStart = match.index ?? 0;
     const blockEnd = matches[index + 1]?.index ?? normalizedOutput.length;
     const block = normalizedOutput.slice(blockStart, blockEnd);
-    if (!block.includes(`[${diagnostic}]`)) {
+    if (!block.includes(text)) {
       continue;
     }
     ranges.push({
@@ -243,7 +310,7 @@ function assertDiagnosticBlockGrouping(): void {
       "",
       "[EXPECTED] Target diagnostic."
     ].join("\n"),
-    "EXPECTED"
+    "[EXPECTED]"
   );
   strictEqual(ranges.length, 1, "diagnostic blocks were combined");
   strictEqual(ranges[0].sourceFile, "Target.hx");
@@ -324,11 +391,12 @@ export async function assertHxxDiagnosticRanges(): Promise<ReadonlyMap<string, s
     // Haxe 4 prints location and message on one line. Haxe 5's pretty formatter
     // prefixes the location with `[ERROR]` and renders the message below it.
     // Both expose the same source coordinates, which are the contract here.
-    const ranges = rangesForDiagnostic(output, rangeCase.diagnostic);
+    const expectedText = diagnosticText(rangeCase.diagnostic);
+    const ranges = rangesForDiagnostic(output, expectedText);
     strictEqual(
       ranges.length,
       1,
-      `${rangeCase.name} did not report exactly one precise ${rangeCase.diagnostic} range:\n${output}`
+      `${rangeCase.name} did not report exactly one precise "${expectedText}" range:\n${output}`
     );
     const reported = ranges[0];
     ok(

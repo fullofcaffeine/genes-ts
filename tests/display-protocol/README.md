@@ -5,9 +5,11 @@ go-to-definition, and completion. This fixture checks the answers inside HXX
 markup and for names that Genes' build macros process.
 
 `src/display_protocol/Main.hx` holds a component, markup with an attribute
-expression, a typed callback, nested markup inside a callback, and a local
-variable used as a tag, plus plain Haxe with a method parameter, a local
-function, a default value, a catch variable, and an `@:async` function.
+expression, a typed callback, nested markup inside a callback, a local
+variable used as a tag, and a tag `<Meter>` that names the module-level
+function of `Meter.hx` in the same package without an import, plus plain
+Haxe with a method parameter, a local function, a default value, a catch
+variable, and an `@:async` function.
 Definition answers must select the declared name, not the whole
 declaration. `build.hxml` compiles it to TSX and
 `build-classic.hxml` to classic JavaScript.

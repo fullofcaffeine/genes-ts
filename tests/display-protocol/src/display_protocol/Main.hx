@@ -36,6 +36,7 @@ class Main {
     final greeting = "Hello " + name;
     return <div className="card">
       <Badge label={greeting} />
+      <Meter level={1} />
       <button onClick={event -> event.preventDefault()}>{greeting}</button>
       <ul>{items.map(item -> <li>{item}</li>)}</ul>
     </div>;
