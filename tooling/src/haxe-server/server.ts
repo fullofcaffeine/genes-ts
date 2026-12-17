@@ -90,6 +90,32 @@ function sleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
+/**
+ * Waits for `pending` for at most `milliseconds`, then gives `timedOut`.
+ *
+ * A plain `Promise.race([pending, sleep(milliseconds)])` leaves the losing
+ * timer armed after `pending` wins. Node keeps running until that timer fires,
+ * so a host that closed the server could not exit for up to the whole bound.
+ * This clears the timer as soon as the race ends.
+ */
+async function raceTimeout<Value, TimedOut>(
+  pending: Promise<Value>,
+  milliseconds: number,
+  timedOut: TimedOut,
+): Promise<Value | TimedOut> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      pending,
+      new Promise<TimedOut>((resolve) => {
+        timer = setTimeout(() => resolve(timedOut), milliseconds);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function containedBy(root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate);
   return (
@@ -333,17 +359,20 @@ export class OwnedHaxeWaitServer<Result> {
     const deadline = Date.now() + this.#readinessTimeoutMs;
     while (Date.now() < deadline) {
       const remaining = deadline - Date.now();
-      const outcome = await Promise.race([
-        this.#options
-          .probe(endpoint)
-          .then(
-            (available): "ready" | "retry" =>
-              available ? "ready" : "retry",
-          )
-          .catch(() => "retry" as const),
-        processHandle.exit.then(() => "exit" as const),
-        sleep(remaining).then(() => "timeout" as const),
-      ]);
+      const outcome = await raceTimeout(
+        Promise.race([
+          this.#options
+            .probe(endpoint)
+            .then(
+              (available): "ready" | "retry" =>
+                available ? "ready" : "retry",
+            )
+            .catch(() => "retry" as const),
+          processHandle.exit.then(() => "exit" as const),
+        ]),
+        remaining,
+        "timeout" as const,
+      );
       if (outcome === "ready") {
         if (!this.#writeLease(endpoint, compatibilityDigest, processHandle.pid)) {
           await this.#stopOwned();
@@ -539,20 +568,22 @@ export class OwnedHaxeWaitServer<Result> {
     } catch {
       // Continue to the bounded exit wait and escalation.
     }
-    let exited = await Promise.race([
+    let exited = await raceTimeout(
       processHandle.exit.then(() => true),
-      sleep(this.#shutdownTimeoutMs).then(() => false),
-    ]);
+      this.#shutdownTimeoutMs,
+      false,
+    );
     if (!exited) {
       try {
         processHandle.signal("SIGKILL");
       } catch {
         // Cleanup remains bounded even when signaling itself fails.
       }
-      exited = await Promise.race([
+      exited = await raceTimeout(
         processHandle.exit.then(() => true),
-        sleep(this.#shutdownTimeoutMs).then(() => false),
-      ]);
+        this.#shutdownTimeoutMs,
+        false,
+      );
     }
     if (exited) {
       this.#cleanupLease();

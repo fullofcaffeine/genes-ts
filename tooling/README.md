@@ -1672,8 +1672,8 @@ error to the host.
 
 Native filesystem notifications can be coalesced or lost. A generated-code
 host must therefore treat them as a latency hint, not as the record of truth.
-`watchReconciledInputs` combines nonrecursive native subscriptions with a
-deterministic polling snapshot:
+`watchReconciledInputs` combines native subscriptions with a deterministic
+polling snapshot:
 
 ```ts
 import { watchReconciledInputs } from "@genes-ts/tooling/watch";
@@ -1699,6 +1699,15 @@ The initial snapshot is taken before subscriptions; an immediate second
 snapshot closes the registration gap. Polling independently detects edits,
 new or removed inputs, and directory changes. Tree traversal never follows a
 symbolic link. Causes and their merge rule belong to the caller.
+
+On macOS and Windows, one recursive native subscription covers each existing
+tree root, and events are filtered to the folders that the tree traversal
+visits. This keeps `close()` fast: on macOS, closing each subscription
+restarts the shared FSEvents stream and blocks the event loop, so one
+subscription per folder made closing a watch over 95 folders take 7-10 s.
+Linux keeps one nonrecursive subscription per folder, because Node emulates
+recursive watching there with an inotify watch for every subfolder, ignored
+ones included.
 
 ## Serialized dirty runs
 
