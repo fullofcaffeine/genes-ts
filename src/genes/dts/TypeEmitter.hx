@@ -713,9 +713,11 @@ class TypeEmitter {
             final fieldType = fieldNullish.emittedType;
             final fieldTypeOverride = typeOverrideFromMeta(field.meta);
             final cachedFieldSourceType = fieldTypeOverride == null
-              && Context.defined('genes.ts') ? genes.ts.SignatureCache.getAnonFieldSourceType(field.pos) : null;
+              && Context.defined('genes.ts') ? genes.ts.SignatureCache.getAnonFieldSourceType(field.pos,
+                null, field.name) : null;
             final cachedFieldType = fieldTypeOverride == null
-              && Context.defined('genes.ts') ? genes.ts.SignatureCache.getAnonFieldTsType(field.pos) : null;
+              && Context.defined('genes.ts') ? genes.ts.SignatureCache.getAnonFieldTsType(field.pos,
+                null, field.name) : null;
             final fieldWriter = field.params.length > 0 ? scopedTypeWriterForAnonymousField(writer,
               field, fieldType, cachedFieldSourceType) : writer;
             final fieldParamTypes = field.params.length > 0 ? [
@@ -738,14 +740,16 @@ class TypeEmitter {
               // `<U>((...) => ...) | null`.
               emitNullishProjection(fieldWriter, fieldNullish, () -> {
                 if (cachedFieldSourceType != null)
-                  emitGenericAnonymousFieldType(fieldWriter, fieldParamTypes,
-                    cachedFieldSourceType, true);
+                  genes.ts.SignatureCache.readingAnonField(field.name,
+                    () -> emitGenericAnonymousFieldType(fieldWriter,
+                      fieldParamTypes, cachedFieldSourceType, true));
                 else if (cachedFieldType != null) {
                   emitParams(fieldWriter, fieldParamTypes, true);
                   fieldWriter.write(cachedFieldType);
                 } else
-                  emitGenericAnonymousFieldType(fieldWriter, fieldParamTypes,
-                    fieldType, false);
+                  genes.ts.SignatureCache.readingAnonField(field.name,
+                    () -> emitGenericAnonymousFieldType(fieldWriter,
+                      fieldParamTypes, fieldType, false));
               }, true);
               continue;
             }
@@ -757,11 +761,14 @@ class TypeEmitter {
             // for a singleton/top-level literal projection.
             emitNullishProjection(writer, fieldNullish, () -> {
               if (cachedFieldSourceType != null)
-                emitCapturedSourceType(writer, cachedFieldSourceType, false);
+                genes.ts.SignatureCache.readingAnonField(field.name,
+                  () -> emitCapturedSourceType(writer, cachedFieldSourceType,
+                    false));
               else if (cachedFieldType != null)
                 write(cachedFieldType);
               else
-                emitType(writer, fieldType, false);
+                genes.ts.SignatureCache.readingAnonField(field.name,
+                  () -> emitType(writer, fieldType, false));
             }, cachedFieldSourceType != null || cachedFieldType != null);
           }
           writer.decreaseIndent();

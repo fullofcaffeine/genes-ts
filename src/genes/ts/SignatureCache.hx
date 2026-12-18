@@ -214,6 +214,13 @@ class SignatureCache {
   static var readingTypedef: Null<String> = null;
 
   /**
+   * Dot-joined Haxe field path inside `readingTypedef` while a printer or
+   * dependency collector descends through nested anonymous structures
+   * (`readingAnonField`), or empty at the typedef's top level (genes-f8vc.14.42).
+   */
+  static var readingFieldPath: String = '';
+
+  /**
    * Request-local answers to "does the own body of this abstract or typedef
    * contain an enum abstract?".
    *
@@ -646,20 +653,24 @@ class SignatureCache {
    * declaration used by every other type argument.
    */
   static function captureAnonFieldTypes(type: Type, owner: AnonOwner,
-      depth = 0): Void {
+      path = '', depth = 0): Void {
     if (depth > 64)
       return;
     switch unlazy(type) {
       case TAbstract(_.get() => {pack: [], name: "Null"}, [inner]) |
         TType(_.get() => {pack: [], name: "Null"}, [inner]):
-        captureAnonFieldTypes(inner, owner, depth + 1);
+        captureAnonFieldTypes(inner, owner, path, depth + 1);
       case TAnonymous(_.get() => anon):
         for (field in anon.fields) {
+          final fieldPath = path.length == 0 ? field.name : path
+            + '.'
+            + field.name;
           for (param in field.params)
             switch param.t {
               case TInst(_.get() => {kind: KTypeParameter(constraints)}, _):
                 for (constraint in constraints)
-                  captureAnonFieldTypes(constraint, owner, depth + 1);
+                  captureAnonFieldTypes(constraint, owner, fieldPath,
+                    depth + 1);
               default:
             }
           // `@:ts.optional` means TS callers see omission/undefined, not null.
@@ -670,15 +681,18 @@ class SignatureCache {
           final tsType = literalUnionAfterWalk(fieldType, sourceType);
           // A field that this typedef copies from another structure
           // (`{> Frame<Tone>, ...}`) keeps the position of its declaration.
-          // Its facts name the copy, so that they never change how the
-          // declaration prints (genes-f8vc.14.31).
+          // Its facts name the copy and its field path inside `owner`, so two
+          // copies of the same field inside one typedef keep distinct facts
+          // and never change how the declaration prints (genes-f8vc.14.31,
+          // genes-f8vc.14.42).
           final key = declares(owner,
-            field.pos) ? posKey(field.pos) : copyKey(field.pos, owner.key);
+            field.pos) ? posKey(field.pos) : copyKey(field.pos, owner.key,
+              fieldPath);
           if (tsType != null)
             put(AnonFieldTsType(key, tsType));
           if (sourceType != null)
             put(AnonFieldSourceType(key, sourceType));
-          captureAnonFieldTypes(field.type, owner, depth + 1);
+          captureAnonFieldTypes(field.type, owner, fieldPath, depth + 1);
         }
       case TInst(_, params) | TEnum(_, params) | TAbstract(_, params) |
         TType(_, params):
@@ -686,15 +700,15 @@ class SignatureCache {
         // would overwrite its generic declaration fields with one concrete use
         // (for example, turning `Envelope<Value>` into `Envelope<Phase>`).
         for (param in params)
-          captureAnonFieldTypes(param, owner, depth + 1);
+          captureAnonFieldTypes(param, owner, path, depth + 1);
       case TFun(args, ret):
         for (arg in args)
-          captureAnonFieldTypes(arg.t, owner, depth + 1);
-        captureAnonFieldTypes(ret, owner, depth + 1);
+          captureAnonFieldTypes(arg.t, owner, path, depth + 1);
+        captureAnonFieldTypes(ret, owner, path, depth + 1);
       case TDynamic(inner) if (inner != null):
-        captureAnonFieldTypes(inner, owner, depth + 1);
+        captureAnonFieldTypes(inner, owner, path, depth + 1);
       case TMono(reference) if (reference.get() != null):
-        captureAnonFieldTypes(reference.get(), owner, depth + 1);
+        captureAnonFieldTypes(reference.get(), owner, path, depth + 1);
       default:
     }
   }
@@ -729,22 +743,35 @@ class SignatureCache {
 
   /**
    * Returns the key of the facts of a field that the typedef `owner` (a
-   * `typedefKey`) copies: `<file>:<min>:<max>@<owner>`. The position part
-   * names the declaration of the field, and `@<owner>` the copy.
+   * `typedefKey`) copies at `fieldPath` inside `owner`:
+   * `<file>:<min>:<max>@<owner>/<fieldPath>` (or `<file>:<min>:<max>@<owner>`
+   * when `fieldPath` is absent). The position part names the declaration of the
+   * field, and `@<owner>/<fieldPath>` names the specific copy (genes-f8vc.14.31,
+   * genes-f8vc.14.42).
    */
-  static inline function copyKey(pos: Position, owner: String): String
-    return posKey(pos) + COPY_MARK + owner;
+  static inline function copyKey(pos: Position, owner: String,
+      fieldPath: Null<String> = null): String {
+    return fieldPath == null
+      || fieldPath.length == 0 ? posKey(pos) + COPY_MARK + owner : posKey(pos)
+        + COPY_MARK
+        + owner
+        + COPY_PATH_MARK
+        + fieldPath;
+  }
 
-  /** The separator of a `copyKey`; a `typedefKey` holds no `@` and no `:`. */
+  /** The separator of a `copyKey`; a `typedefKey` and Haxe field path hold no `@` and no `:`. */
   static inline final COPY_MARK = '@';
+
+  /** The separator between `typedefKey` and the dot-joined Haxe field path in `copyKey`. */
+  static inline final COPY_PATH_MARK = '/';
 
   /**
    * Returns the index of the `@` that starts the typedef part of a fact key
    * (`copyKey`), or -1 for a position key (`posKey`). Only an `@` after the
    * last `:` counts: a file path can hold `@` (`node_modules/@scope`, a
    * pnpm `name@version` folder, an e-mail home folder), but a typedef key
-   * holds neither `@` nor `:`. Every reader of a key splits it with this
-   * function (review of genes-ts #276).
+   * and Haxe field path hold neither `@` nor `:`. Every reader of a key splits
+   * it with this function (review of genes-ts #276).
    */
   public static function copyMarkIndex(key: String): Int {
     final mark = key.lastIndexOf(COPY_MARK);
@@ -754,38 +781,78 @@ class SignatureCache {
   /**
    * Reads the body of the typedef `definition` with `read` and returns its
    * result. Meanwhile an anonymous-field fact first takes the fact of a
-   * field that `definition` copies, then the fact of the field's own
-   * declaration (`anonFact`). The printer of a typedef declaration and the
-   * dependency plan of its module call it (genes-f8vc.14.31).
+   * field that `definition` copies at the active field path, then the fact of
+   * the field's own declaration (`anonFact`). The printer of a typedef
+   * declaration and the dependency plan of its module call it
+   * (genes-f8vc.14.31, genes-f8vc.14.42).
    *
    * Why: a typedef that copies the fields of a generic typedef
    * (`typedef Writer = {> S<Tone>, w: Int}`) has facts that hold `Tone`.
    * Under the position of the field alone they replaced the facts of the
    * declaration, so `typedef S<X> = {value: X}` printed `value: "cold" |
    * "warm"`, and with two copies of different arguments the output depended
-   * on the order of the modules.
+   * on the order of the modules. Including the field path keeps two copies of
+   * the same field inside one typedef (`a: {> S<Tone>}`, `b: {> S<Mode>}`)
+   * separate too.
    */
   public static function readingTypedefBody<T>(definition: DefType,
       read: Void->T): T {
-    final before = readingTypedef;
+    final beforeTypedef = readingTypedef;
+    final beforePath = readingFieldPath;
     readingTypedef = typedefKey(definition);
+    readingFieldPath = '';
     final result = try read() catch (error:haxe.Exception) {
-      readingTypedef = before;
+      readingTypedef = beforeTypedef;
+      readingFieldPath = beforePath;
       throw error;
     }
-    readingTypedef = before;
+    readingTypedef = beforeTypedef;
+    readingFieldPath = beforePath;
+    return result;
+  }
+
+  /**
+   * Descends into the anonymous field `fieldName` while reading a typedef body
+   * (`readingTypedefBody`), extending the active field path so copied fields
+   * inside nested structures resolve their own copy key (genes-f8vc.14.42).
+   * Outside `readingTypedefBody` this calls `read` directly.
+   */
+  public static function readingAnonField<T>(fieldName: String,
+      read: Void->T): T {
+    if (readingTypedef == null)
+      return read();
+    final before = readingFieldPath;
+    readingFieldPath = before.length == 0 ? fieldName : before
+      + '.'
+      + fieldName;
+    final result = try read() catch (error:haxe.Exception) {
+      readingFieldPath = before;
+      throw error;
+    }
+    readingFieldPath = before;
     return result;
   }
 
   /**
    * Returns the key under which a reader looks up the facts of the field at
-   * `pos`: `copyKey` with the typedef `owner`, or else with the typedef
-   * whose body is read now (`readingTypedefBody`), or else the position
-   * alone.
+   * `pos`: `copyKey` with the typedef `owner` and `fieldPath`, or else with the
+   * typedef whose body is read now (`readingTypedefBody`) and the active field
+   * path plus `fieldPath`, or else the position alone.
    */
-  static function anonReadKey(pos: Position, owner: Null<DefType>): String {
-    final copy = owner != null ? typedefKey(owner) : readingTypedef;
-    return copy == null ? posKey(pos) : copyKey(pos, copy);
+  static function anonReadKey(pos: Position, owner: Null<DefType>,
+      fieldPath: Null<String>): String {
+    if (owner != null)
+      return copyKey(pos, typedefKey(owner), fieldPath);
+    if (readingTypedef == null)
+      return posKey(pos);
+    final path = if (fieldPath == null || fieldPath.length == 0) {
+      readingFieldPath;
+    } else if (readingFieldPath.length == 0) {
+      fieldPath;
+    } else {
+      readingFieldPath + '.' + fieldPath;
+    };
+    return copyKey(pos, readingTypedef, path);
   }
 
   /**
@@ -1505,6 +1572,7 @@ class SignatureCache {
     foreignAnonFacts = new Map();
     anonWriter = null;
     readingTypedef = null;
+    readingFieldPath = '';
 
     // `onAfterTyping` runs before the JS generator rewrites types (e.g. by
     // following abstracts). Capture declared signatures for TS emission.
@@ -1568,12 +1636,14 @@ class SignatureCache {
    * Returns the literal TypeScript spelling captured for the field of an
    * anonymous structure at `pos`, or `null`. `owner` is the typedef whose
    * copy of the field the caller reads, when it knows it (for example the
-   * typedef type of a field access's receiver); without it the typedef of
-   * `readingTypedefBody` counts (genes-f8vc.14.31).
+   * typedef type of a field access's receiver), with `fieldPath` as the
+   * dot-joined Haxe field path inside `owner`; without `owner`, the typedef of
+   * `readingTypedefBody` and active `readingAnonField` path plus `fieldPath`
+   * count (genes-f8vc.14.31, genes-f8vc.14.42).
    */
-  public static function getAnonFieldTsType(pos: Position,
-      ?owner: DefType): Null<String> {
-    final key = anonReadKey(pos, owner);
+  public static function getAnonFieldTsType(pos: Position, ?owner: DefType,
+      ?fieldPath: String): Null<String> {
+    final key = anonReadKey(pos, owner, fieldPath);
     final answer = anonFact(facts.anonFieldTsTypes, key);
     final check = comparison;
     if (check != null)
@@ -1600,8 +1670,8 @@ class SignatureCache {
 
   /** As `getAnonFieldTsType`, for the captured source type of the field. */
   public static function getAnonFieldSourceType(pos: Position,
-      ?owner: DefType): Null<Type> {
-    final key = anonReadKey(pos, owner);
+      ?owner: DefType, ?fieldPath: String): Null<Type> {
+    final key = anonReadKey(pos, owner, fieldPath);
     final answer = anonFact(facts.anonFieldSourceTypes, key);
     final check = comparison;
     if (check != null)

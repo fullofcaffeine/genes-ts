@@ -1061,15 +1061,30 @@ edits move no field position of the module's own file.
 `anon-at-path` and `anon-at-path-dce-full` (review of genes-ts #276, row of
 Fable): `kit.Kit` lies on the class path `lib@v1`, as a file under
 `node_modules/@scope` or a pnpm `name@version` folder does. A fact key is
-`<file>:<min>:<max>` or `<file>:<min>:<max>@<typedef>`. On dcb0fd15 three
+`<file>:<min>:<max>` or `<file>:<min>:<max>@<typedef>/<fieldPath>`. On dcb0fd15 three
 readers split a key at its first `@`, so the literal edit of `kit.Kit` was
 refused (`foreign-facts-changed`, its own fact listed as foreign), while
 the same edit of `mr.Plain` under `src` previewed. Now
 `SignatureCache.copyMarkIndex` splits at the `@` after the last `:` (a
-typedef key holds neither), and both edits preview, equal to cold. On
-906e4b35, which has no copy keys, both previewed. The third step requires
-that `kit/Kit.ts` prints the values of `Mood`; the review predicted a loss
-there under `-dce full`, but dcb0fd15 printed them too.
+typedef key and Haxe field path hold neither), and both edits preview, equal
+to cold. On 906e4b35, which has no copy keys, both previewed. The third step
+requires that `kit/Kit.ts` prints the values of `Mood`; the review predicted
+a loss there under `-dce full`, but dcb0fd15 printed them too.
+
+`anon-double-copy` (genes-f8vc.14.42): a typedef that copies the same field
+twice (`typedef DualShape = {a: {> Slot<Tone>, x: Int}, b: {> Slot<Mode>, y:
+Int}}` and `typedef MixedShape<X> = {a: {> Slot<X>, x: Int}, b: {> Slot<Tone>,
+y: Int}}`) previously collided on `<position>@<typedef>`, so the second copy
+overwrote the first and printed one copy's type for both (and overwrote `X` in
+`MixedShape<X>.a.value`). Now `SignatureCache.copyKey` includes the dot-joined
+Haxe field path inside the typedef (`<position>@<typedef>/<fieldPath>`),
+`TypeEmitter` and `TypeReferenceCollector` descend with
+`SignatureCache.readingAnonField`, and `TsModuleEmitter.receiverTypedef`
+unwraps `Null` in alias chains (`typedef MaybeWriter = Null<Writer>`) while
+`receiverAnonOwner` resolves nested field-access paths (`d.a.value`,
+`d.b.value`). The row checks that `DualShape`, `MixedShape<X>`, `d.a.value`,
+`d.b.value`, and `m.value` each print their own type and that a literal edit
+of `mr.Dual` previews equal to cold.
 
 The two guards `foreign-facts-changed` and `foreign-fields-changed` stay.
 With the copy keys they are no longer needed by these rows: with both
@@ -1835,7 +1850,9 @@ yet (a new module) and that Haxe first parsed in a request that failed,
 then saved again in the same whole second without `server/invalidate`; a
 request that fails right after Genes lost its cache facts
 (`GENES-MODULE-REQUEST-004`), when a file is then saved back the same way; and a process that a macro of the
-server starts, which inherits the process token. A program with an `@:rtti` class
+server starts, which inherits the process token. A typedef copy key
+(`<file>:<min>:<max>@<typedef>/<fieldPath>`, `SignatureCache.copyMarkIndex`)
+assumes that a typedef key holds neither `@` nor `:`. A program with an `@:rtti` class
 adds no stamps and leaves the incremental path, so a module that Haxe keeps
 from its cache there is not checked. On APFS a replaced file also gets a new change
 time, so the inode check is a second guard there, not the only one. No group

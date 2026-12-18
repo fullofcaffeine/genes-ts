@@ -4377,7 +4377,66 @@ function anonFactGroups(): ReadonlyArray<Group> {
           apply: () => requireOutput("kit/Kit.ts", /mood: "calm" \| "loud"/,
             `KitShape prints the values of Mood (${dce})`) }
       ]
-    }))
+    })),
+    {
+      // genes-f8vc.14.42: a typedef that copies the same field twice must keep
+      // each copy's type separate via the field path in copyKey, both for two
+      // concrete copies (`Dual`) and for a generic plus concrete copy (`Mixed<X>`).
+      // Also covers `receiverTypedef` unwrapping `Null` in an alias chain
+      // (`MaybeWriter = Null<Writer>`) and nested field-access paths (`d.a.value`,
+      // `d.b.value`).
+      name: "anon-double-copy",
+      dce: "std",
+      files: {
+        "mr/Main.hx": mainWith([
+          "trace(mr.Dual.label());",
+          "trace(mr.Dual.readDual({a: {value: mr.Tone.Cold, x: 1}, b: {value: mr.Mode.Fast, y: 2}}));",
+          "trace(mr.Dual.readMixed({a: {value: 'plain', x: 1}, b: {value: mr.Tone.Warm, y: 2}}));",
+          "trace(mr.Dual.readMaybe({value: mr.Tone.Cold, w: 3}));"
+        ]),
+        "mr/Tone.hx": `package mr;\n\nenum abstract Tone(String) {\n  var Cold = 'cold';\n  var Warm = 'warm';\n}\n`,
+        "mr/Mode.hx": `package mr;\n\nenum abstract Mode(Int) {\n  var Slow = 1;\n  var Fast = 2;\n}\n`,
+        "mr/Slot.hx": `package mr;\n\ntypedef Slot<X> = {\n  value: X\n}\n`,
+        "mr/Dual.hx": `package mr;\n\n`
+          + `typedef DualShape = {\n  a: {\n    > Slot<Tone>,\n    x: Int\n  },\n  b: {\n    > Slot<Mode>,\n    y: Int\n  }\n}\n\n`
+          + `typedef MixedShape<X> = {\n  a: {\n    > Slot<X>,\n    x: Int\n  },\n  b: {\n    > Slot<Tone>,\n    y: Int\n  }\n}\n\n`
+          + `typedef Writer = {\n  > Slot<Tone>,\n  w: Int\n}\n\n`
+          + `typedef MaybeWriter = Null<Writer>\n\n`
+          + `class Dual {\n`
+          + `  public static function label(): String {\n    return 'dual ';\n  }\n\n`
+          + `  public static function readDual(d: DualShape): String {\n`
+          + `    final fromA = d.a.value;\n`
+          + `    final fromB = d.b.value;\n`
+          + `    return Std.string(fromA) + ':' + Std.string(fromB);\n`
+          + `  }\n\n`
+          + `  public static function readMixed<X>(m: MixedShape<X>): String {\n`
+          + `    return Std.string(m.a.value) + ':' + Std.string(m.b.value);\n`
+          + `  }\n\n`
+          + `  public static function readMaybe(m: MaybeWriter): String {\n`
+          + `    if (m == null)\n      return 'none';\n`
+          + `    final picked = m.value;\n`
+          + `    return 'maybe ' + Std.string(picked);\n`
+          + `  }\n`
+          + `}\n`
+      },
+      steps: [
+        { id: "anon: DualShape prints distinct enum types for a.value and b.value",
+          apply: () => requireOutput("mr/Dual.ts",
+            /export type DualShape = \{[\s\S]*a:\s*\{[^}]*value:\s*"cold" \| "warm"[^}]*\}[\s\S]*b:\s*\{[^}]*value:\s*1 \| 2[^}]*\}/,
+            "DualShape prints Tone for a.value and Mode for b.value") },
+        { id: "anon: MixedShape<X> keeps X for a.value and Tone for b.value",
+          apply: () => requireOutput("mr/Dual.ts",
+            /export type MixedShape<X> = \{[\s\S]*a:\s*\{[^}]*value:\s*X[^}]*\}[\s\S]*b:\s*\{[^}]*value:\s*"cold" \| "warm"[^}]*\}/,
+            "MixedShape<X> prints X for a.value and Tone for b.value") },
+        { id: "anon: field accesses on DualShape and MaybeWriter keep exact copy types",
+          apply: () => requireOutput("mr/Dual.ts",
+            /fromA:\s*"cold" \| "warm"[\s\S]*fromB:\s*1 \| 2[\s\S]*picked:\s*"cold" \| "warm"/,
+            "d.a.value, d.b.value, and Null-aliased m.value print exact copy types") },
+        { id: "anon: literal edit of mr.Dual previews cleanly",
+          apply: () => edit("Dual.hx", "'dual '", "'dual! '"),
+          module: "mr.Dual", expect: "preview" }
+      ]
+    }
   ];
 }
 
