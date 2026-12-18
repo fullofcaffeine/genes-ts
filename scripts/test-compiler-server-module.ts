@@ -4392,7 +4392,10 @@ function anonFactGroups(): ReadonlyArray<Group> {
           "trace(mr.Dual.label());",
           "trace(mr.Dual.readDual({a: {value: mr.Tone.Cold, x: 1}, b: {value: mr.Mode.Fast, y: 2}}));",
           "trace(mr.Dual.readMixed({a: {value: 'plain', x: 1}, b: {value: mr.Tone.Warm, y: 2}}));",
-          "trace(mr.Dual.readMaybe({value: mr.Tone.Cold, w: 3}));"
+          "trace(mr.Dual.readMaybe({value: mr.Tone.Cold, w: 3}));",
+          "trace(mr.Dual.readOverridden({a: {value: mr.Tone.Warm, x: 4}}));",
+          "trace(mr.Dual.readOverriddenLocal({a: {value: mr.Tone.Warm, x: 4}, b: {value: mr.Mode.Fast, y: 2}}));",
+          "trace(mr.Dual.readOpt({a: {value: mr.Tone.Cold, x: 5}, b: {value: mr.Mode.Slow, y: 6}}));"
         ]),
         "mr/Tone.hx": `package mr;\n\nenum abstract Tone(String) {\n  var Cold = 'cold';\n  var Warm = 'warm';\n}\n`,
         "mr/Mode.hx": `package mr;\n\nenum abstract Mode(Int) {\n  var Slow = 1;\n  var Fast = 2;\n}\n`,
@@ -4402,8 +4405,11 @@ function anonFactGroups(): ReadonlyArray<Group> {
           + `typedef MixedShape<X> = {\n  a: {\n    > Slot<X>,\n    x: Int\n  },\n  b: {\n    > Slot<Tone>,\n    y: Int\n  }\n}\n\n`
           + `typedef Writer = {\n  > Slot<Tone>,\n  w: Int\n}\n\n`
           + `typedef MaybeWriter = Null<Writer>\n\n`
+          + `typedef OverriddenShape = {\n  @:ts.type("{ value: string, x: number }")\n  var a: {\n    > Slot<Tone>,\n    x: Int\n  };\n}\n\n`
+          + `typedef OptDualShape = {\n  ?a: {\n    > Slot<Tone>,\n    x: Int\n  },\n  b: {\n    > Slot<Mode>,\n    y: Int\n  }\n}\n\n`
           + `class Dual {\n`
           + `  public static function label(): String {\n    return 'dual ';\n  }\n\n`
+          + `  static function acceptTone(t: Tone): String {\n    return Std.string(t);\n  }\n\n`
           + `  public static function readDual(d: DualShape): String {\n`
           + `    final fromA = d.a.value;\n`
           + `    final fromB = d.b.value;\n`
@@ -4416,6 +4422,19 @@ function anonFactGroups(): ReadonlyArray<Group> {
           + `    if (m == null)\n      return 'none';\n`
           + `    final picked = m.value;\n`
           + `    return 'maybe ' + Std.string(picked);\n`
+          + `  }\n\n`
+          + `  public static function readOverridden(o: OverriddenShape): String {\n`
+          + `    final narrowed: Tone = o.a.value;\n`
+          + `    return acceptTone(o.a.value) + ':' + Std.string(narrowed);\n`
+          + `  }\n\n`
+          + `  public static function readOverriddenLocal(@:ts.type("{ a: { value: string, x: number }, b: { value: 1 | 2, y: number } }") d: DualShape): String {\n`
+          + `    final narrowedLocal: Tone = d.a.value;\n`
+          + `    return acceptTone(d.a.value) + ':' + Std.string(narrowedLocal);\n`
+          + `  }\n\n`
+          + `  public static function readOpt(o: OptDualShape): String {\n`
+          + `    if (o.a == null)\n      return 'none';\n`
+          + `    final fromOptA = o.a.value;\n`
+          + `    return acceptTone(o.a.value) + ':' + Std.string(fromOptA);\n`
           + `  }\n`
           + `}\n`
       },
@@ -4432,6 +4451,18 @@ function anonFactGroups(): ReadonlyArray<Group> {
           apply: () => requireOutput("mr/Dual.ts",
             /fromA:\s*"cold" \| "warm"[\s\S]*fromB:\s*1 \| 2[\s\S]*picked:\s*"cold" \| "warm"/,
             "d.a.value, d.b.value, and Null-aliased m.value print exact copy types") },
+        { id: "anon: @:ts.type nested receiver fails closed and optional intermediate preserves copy type",
+          apply: () => {
+            requireOutput("mr/Dual.ts",
+              /const narrowed: "cold" \| "warm" = \(o\.a\.value as "cold" \| "warm"\);[\s\S]*Dual\.acceptTone\(\(o\.a\.value as "cold" \| "warm"\)\)/,
+              "@:ts.type intermediate field fails closed instead of assuming Tone");
+            requireOutput("mr/Dual.ts",
+              /const narrowedLocal: "cold" \| "warm" = \(d\.a\.value as "cold" \| "warm"\);[\s\S]*Dual\.acceptTone\(\(d\.a\.value as "cold" \| "warm"\)\)/,
+              "@:ts.type root parameter fails closed through nested FAnon access");
+            requireOutput("mr/Dual.ts",
+              /const fromOptA: "cold" \| "warm" = \(o\.a!\)\.value;[\s\S]*Dual\.acceptTone\(\(o\.a!\)\.value\)/,
+              "optional intermediate structure preserves copy type without redundant cast");
+          } },
         { id: "anon: literal edit of mr.Dual previews cleanly",
           apply: () => edit("Dual.hx", "'dual '", "'dual! '"),
           module: "mr.Dual", expect: "preview" }
