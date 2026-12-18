@@ -728,7 +728,9 @@ it.
 `cause: "differs"` means: no source change after the preview lacks a proof.
 Each later change was an admitted preview of another module, so the
 accepted generation must hold the previewed bytes, and it may change no
-other Genes file than the files of the previews that it settles. A change
+other Genes file than the files of the previews that it settles. With two
+clean previews and one extra changed file, both modules are counted and
+stopped because the session cannot tell which proof was wrong. A change
 of the module's own file, or a change that reached a build without a
 preview (a refusal, a change that is no module edit, a cancelled build),
 makes a later difference `newer-revision`.
