@@ -63,9 +63,8 @@ export interface PublicationJournal {
   readonly plan: PublicationPlan;
 }
 
-export interface PublicationLock {
+interface PublicationLockFields {
   readonly protocol: typeof ARTIFACT_LOCK_PROTOCOL;
-  readonly version: 1;
   readonly canonicalization: typeof CANONICALIZATION;
   readonly lockDigestAlgorithm: "sha256-rfc8785-without-lockDigest-v1";
   readonly lockDigest: Sha256;
@@ -74,6 +73,20 @@ export interface PublicationLock {
   readonly hostIdentity: Sha256;
   readonly pid: number;
   readonly nonce: Sha256;
+}
+
+/** The older lock without a start time. It is read, never written. */
+export interface PublicationLockV1 extends PublicationLockFields {
+  readonly version: 1;
+}
+
+export interface PublicationLock extends PublicationLockFields {
+  readonly version: 2;
+  /**
+   * When the writer started, as text to compare for equality. With `pid` it
+   * identifies one process. Null when the platform does not report it.
+   */
+  readonly processStartTime: string | null;
 }
 
 export type ArtifactFailureKind =

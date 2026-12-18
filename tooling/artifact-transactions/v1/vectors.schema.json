@@ -104,7 +104,7 @@
       "required": ["lock", "journal"],
       "properties": {
         "lock": {
-          "enum": ["none", "active-same-host", "dead-same-host", "foreign-host", "malformed", "orphan"]
+          "enum": ["none", "active-same-host", "active-same-host-lock-v1", "reused-pid-same-host", "dead-same-host", "foreign-host", "malformed", "orphan"]
         },
         "journal": {
           "enum": ["none", "prepared", "publishing", "published", "rolling-back", "committed", "malformed", "orphan", "authorization-mismatch", "plan-digest-mismatch"]

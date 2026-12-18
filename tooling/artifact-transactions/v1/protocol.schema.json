@@ -94,9 +94,18 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["protocol", "version", "canonicalization", "lockDigestAlgorithm", "lockDigest", "transactionId", "projectIdentity", "hostIdentity", "pid", "nonce"],
+      "oneOf": [
+        {
+          "properties": { "version": { "const": 1 }, "processStartTime": false }
+        },
+        {
+          "required": ["processStartTime"],
+          "properties": { "version": { "const": 2 } }
+        }
+      ],
       "properties": {
         "protocol": { "const": "genes.tooling.artifact-transition-lock" },
-        "version": { "const": 1 },
+        "version": { "enum": [1, 2] },
         "canonicalization": { "const": "rfc8785-jcs" },
         "lockDigestAlgorithm": { "const": "sha256-rfc8785-without-lockDigest-v1" },
         "lockDigest": { "$ref": "#/$defs/sha256" },
@@ -104,6 +113,7 @@
         "projectIdentity": { "$ref": "#/$defs/sha256" },
         "hostIdentity": { "$ref": "#/$defs/sha256" },
         "pid": { "type": "integer", "minimum": 1 },
+        "processStartTime": { "type": ["string", "null"], "minLength": 1 },
         "nonce": { "$ref": "#/$defs/sha256" }
       }
     },

@@ -1178,7 +1178,14 @@ Limits:
   same object. A symbolic link never counts as that proof. If a crash leaves
   the entry temporarily absent, restart with the original spelling.
   Haxe server leases and artifact locks are also exact; tooling never adopts
-  or kills an unowned process.
+  or kills an unowned process. After a crash, the next session replaces the
+  lock when its writer is gone. Session and artifact locks name the writer by
+  process ID and start time, so another process that got the same ID later does
+  not block the project. Locks from older tooling have no start time: if one
+  stays after a crash and its ID runs again, stop every session of the project
+  and delete the lock file. Containers that share a project folder must have
+  different hostnames: with the same one, a session cannot tell another live
+  container from a restarted one, and takes its lock.
 - HXML graph replacement is registration-gap safe: tooling confirms the
   inventory after the new watcher exists and rotates the owned compiler when
   compilation identity changes.

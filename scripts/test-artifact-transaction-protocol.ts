@@ -482,6 +482,8 @@ const REQUIRED_COVERAGE = [
   "symlink-journal",
   "active-writer",
   "dead-same-host-writer",
+  "reused-process-id",
+  "lock-v1-writer",
   "foreign-writer",
   "unauthenticated-lock",
   "orphan-lock",
@@ -617,7 +619,16 @@ function validateCorpus(value: Json): void {
     exact(control, ["lock", "journal"], `${subject}.control`);
     oneOf(
       control.lock,
-      ["none", "active-same-host", "dead-same-host", "foreign-host", "malformed", "orphan"],
+      [
+        "none",
+        "active-same-host",
+        "active-same-host-lock-v1",
+        "reused-pid-same-host",
+        "dead-same-host",
+        "foreign-host",
+        "malformed",
+        "orphan",
+      ],
       `${subject}.control.lock`,
     );
     oneOf(

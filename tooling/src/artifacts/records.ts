@@ -7,9 +7,11 @@ import {
   sha256Bytes,
   type CanonicalJson,
 } from "./canonical-json.js";
+import { processStartTime } from "./process-identity.js";
 import type {
   PublicationJournal,
   PublicationLock,
+  PublicationLockV1,
   PublicationPhase,
   PublicationPlan,
   Sha256,
@@ -75,13 +77,14 @@ export function createPublicationLock(
 ): PublicationLock {
   const withoutDigest = {
     protocol: ARTIFACT_LOCK_PROTOCOL,
-    version: 1 as const,
+    version: 2 as const,
     canonicalization: CANONICALIZATION,
     lockDigestAlgorithm: "sha256-rfc8785-without-lockDigest-v1" as const,
     transactionId,
     projectIdentity: plan.projectIdentity,
     hostIdentity: currentHostIdentity(),
     pid: process.pid,
+    processStartTime: processStartTime(process.pid),
     nonce: randomDigest(),
   };
   return {
@@ -133,6 +136,13 @@ function exactKeys(
 function digestValue(value: unknown, subject: string): Sha256 {
   if (typeof value !== "string" || !SHA256.test(value)) {
     malformed(subject);
+  }
+  return value;
+}
+
+function startTimeValue(value: unknown): string | null {
+  if (value !== null && (typeof value !== "string" || value === "")) {
+    artifactFailure("untrusted-lock", "$.lock.processStartTime");
   }
   return value;
 }
@@ -341,8 +351,11 @@ export function parsePublicationJournal(bytes: string): PublicationJournal {
   return journal;
 }
 
-export function parsePublicationLock(bytes: string): PublicationLock {
+export function parsePublicationLock(
+  bytes: string,
+): PublicationLock | PublicationLockV1 {
   const candidate = parseCanonicalObject(bytes, "$.lock");
+  const version = candidate.version;
   exactKeys(
     candidate,
     [
@@ -356,12 +369,13 @@ export function parsePublicationLock(bytes: string): PublicationLock {
       "hostIdentity",
       "pid",
       "nonce",
+      ...(version === 2 ? ["processStartTime"] : []),
     ],
     "$.lock",
   );
   if (
     candidate.protocol !== ARTIFACT_LOCK_PROTOCOL ||
-    candidate.version !== 1 ||
+    (version !== 1 && version !== 2) ||
     candidate.canonicalization !== CANONICALIZATION ||
     candidate.lockDigestAlgorithm !==
       "sha256-rfc8785-without-lockDigest-v1" ||
@@ -370,11 +384,10 @@ export function parsePublicationLock(bytes: string): PublicationLock {
   ) {
     artifactFailure("untrusted-lock", "$.lock");
   }
-  const lock: PublicationLock = {
+  const fields = {
     protocol: ARTIFACT_LOCK_PROTOCOL,
-    version: 1,
     canonicalization: CANONICALIZATION,
-    lockDigestAlgorithm: "sha256-rfc8785-without-lockDigest-v1",
+    lockDigestAlgorithm: "sha256-rfc8785-without-lockDigest-v1" as const,
     lockDigest: lockDigestValue(candidate.lockDigest, "$.lock.lockDigest"),
     transactionId: lockDigestValue(
       candidate.transactionId,
@@ -391,6 +404,14 @@ export function parsePublicationLock(bytes: string): PublicationLock {
     pid: candidate.pid as number,
     nonce: lockDigestValue(candidate.nonce, "$.lock.nonce"),
   };
+  const lock: PublicationLock | PublicationLockV1 =
+    version === 1
+      ? { ...fields, version }
+      : {
+          ...fields,
+          version,
+          processStartTime: startTimeValue(candidate.processStartTime),
+        };
   const { lockDigest, ...withoutDigest } = lock;
   if (canonicalDigest(asCanonical(withoutDigest)) !== lockDigest) {
     artifactFailure("untrusted-lock", "$.lock");

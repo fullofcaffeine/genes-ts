@@ -30,6 +30,7 @@ import {
   type ExpectedFileState,
   type PublicationJournal,
   type PublicationLock,
+  type PublicationLockV1,
   type PublicationPlan,
 } from "./index.js";
 import {
@@ -109,6 +110,8 @@ interface Vector {
     readonly lock:
       | "none"
       | "active-same-host"
+      | "active-same-host-lock-v1"
+      | "reused-pid-same-host"
       | "dead-same-host"
       | "foreign-host"
       | "malformed"
@@ -263,13 +266,28 @@ function withDigest<T extends object>(
 function lockRecord(
   plan: PublicationPlan,
   state: Vector["control"]["lock"],
-): PublicationLock {
+): PublicationLock | PublicationLockV1 {
   const base = createPublicationLock(plan, TRANSACTION_ID);
   const { lockDigest: _discard, ...withoutDigest } = base;
+  if (state === "active-same-host-lock-v1") {
+    const { processStartTime: _absentInV1, ...fields } = withoutDigest;
+    return withDigest({ ...fields, version: 1 as const }, "lockDigest");
+  }
+  // The parent process is alive, but it started at another time than the
+  // writer of this lock. This process is no use here: recovery accepts a lock
+  // of its own process without a check.
+  const reused = state === "reused-pid-same-host";
   return withDigest(
     {
       ...withoutDigest,
-      pid: state === "active-same-host" ? process.pid : 2_147_483_647,
+      pid: reused
+        ? process.ppid
+        : state === "active-same-host"
+          ? process.pid
+          : 2_147_483_647,
+      processStartTime: reused
+        ? "an earlier process"
+        : withoutDigest.processStartTime,
       hostIdentity:
         state === "foreign-host" ? OTHER_DIGEST : currentHostIdentity(),
     },
