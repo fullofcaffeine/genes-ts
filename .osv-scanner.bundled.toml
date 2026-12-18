@@ -3,9 +3,8 @@
 # This config applies ONLY to Pass 2 of scripts/osv-scan.ts, which enumerates
 # physical packages shipped inside installed bundleDependencies tarballs (such
 # as node_modules/npm/node_modules/**) that root lockfile scans cannot observe.
-# Root lockfiles (yarn.lock and tests/css-module-companions/provider/package-lock.json)
-# NEVER use this file; they use .osv-scanner.toml so bundled-only exceptions
-# cannot weaken lockfile-managed dependency checks.
+# The lockfiles that Git tracks NEVER use this file; they use .osv-scanner.toml
+# so bundled-only exceptions cannot weaken lockfile-managed dependency checks.
 #
 # Removal and re-evaluation owner for all bundled npm@11.21.3 exceptions below:
 # genes-x6hg, due before 2026-12-31.

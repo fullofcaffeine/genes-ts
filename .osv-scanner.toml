@@ -1,8 +1,8 @@
 # OSV-Scanner configuration for genes-ts lockfile scans.
 #
-# This config applies ONLY to Pass 1 of scripts/osv-scan.ts (yarn.lock and
-# tests/css-module-companions/provider/package-lock.json). Physical packages
-# bundled inside installed tarballs (such as node_modules/npm/node_modules/**)
+# This config applies ONLY to Pass 1 of scripts/osv-scan.ts, which scans every
+# lockfile that Git tracks. Physical packages bundled inside installed tarballs
+# (such as node_modules/npm/node_modules/**)
 # are NOT observed by lockfile-only scans; Pass 2 of scripts/osv-scan.ts
 # enumerates and scans them separately against .osv-scanner.bundled.toml.
 # A passing lockfile scan alone is not whole-installed-tree clearance.

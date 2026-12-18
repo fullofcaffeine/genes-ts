@@ -140,18 +140,63 @@ export async function ensureOsvScanner(): Promise<string> {
   return binPath;
 }
 
+const LOCKFILE_NAMES = [
+  "yarn.lock",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "pnpm-lock.yaml",
+  "bun.lock",
+  "bun.lockb",
+];
+
+/**
+ * The environment without Git's own variables.
+ *
+ * A Git hook sets `GIT_DIR` and others, and they win over the working
+ * directory. Without them, `cwd` alone selects the repository, so a test
+ * fixture cannot change the real one.
+ */
+export function environmentWithoutGit(): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))
+  );
+}
+
+/**
+ * Lists every dependency lockfile that Git tracks, relative to `root`.
+ *
+ * Git owns this list so that the lockfile of a new package is scanned as soon
+ * as it is added. It throws when it finds none, because a scan of nothing
+ * would pass, and when it finds Bun's binary format, which OSV-Scanner cannot
+ * read.
+ */
+export function trackedLockfiles(root: string): string[] {
+  const lockfiles = execFileSync(
+    "git",
+    ["ls-files", "-z", "--", ...LOCKFILE_NAMES.map((name) => `:(glob)**/${name}`)],
+    { cwd: root, encoding: "utf8", env: environmentWithoutGit() }
+  )
+    .split("\0")
+    .filter((file) => file !== "")
+    .sort();
+  if (lockfiles.length === 0) {
+    throw new Error(`no tracked lockfile found in ${root}; there is nothing to scan`);
+  }
+  const unreadable = lockfiles.filter((file) => path.basename(file) === "bun.lockb");
+  if (unreadable.length > 0) {
+    throw new Error(`OSV-Scanner cannot read ${unreadable.join(", ")}; track the text format, bun.lock`);
+  }
+  return lockfiles;
+}
+
 export async function runRepositoryOsvScan(): Promise<void> {
   const osvScanner = await ensureOsvScanner();
 
-  // 1. Scan lockfiles owned by the repository (root Yarn dependencies plus the
-  // focused CSS Modules tracer package-lock). Lockfile scans do NOT observe
-  // physical packages bundled inside tarballs (bundleDependencies), so those
-  // are enumerated and scanned in pass 2 with their own scoped config.
+  // 1. Scan every lockfile that the repository tracks. Lockfile scans do NOT
+  // observe physical packages bundled inside tarballs (bundleDependencies), so
+  // those are enumerated and scanned in pass 2 with their own scoped config.
   const configPath = path.join(repoRoot, ".osv-scanner.toml");
-  const lockfiles = [
-    "yarn.lock",
-    "tests/css-module-companions/provider/package-lock.json",
-  ];
+  const lockfiles = trackedLockfiles(repoRoot);
   console.log(`[osv-scan] Pass 1/2: lockfiles (${lockfiles.join(", ")})`);
   run(osvScanner, [
     "scan",
