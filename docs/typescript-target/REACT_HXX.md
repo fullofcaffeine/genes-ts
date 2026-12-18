@@ -1131,9 +1131,13 @@ typedef Details = {final note:Null<String>; final ratio:Float;}
 ```
 
 When the field does not accept `null`, the error points at that `null` and names
-the field. A cast `null` and a `Dynamic` value are still rejected. In a generic
-component, write the prop that fixes the type parameter before the prop with the
-`null`.
+the field. A cast `null` is still rejected. So is a plain `null` in the same
+object or list as a `Dynamic` value or a cast without a type.
+
+In a generic component, the `null` can have the component's type parameter as
+its type. Write the prop that fixes the type parameter before the prop with the
+`null`. When only the same object fixes it, or inside an `inline` function with
+type parameters of its own, put the object in a typed local variable.
 
 ### Style objects
 
