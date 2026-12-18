@@ -10,9 +10,9 @@ import genes.ts.Undefinable;
  * compiler correctness depend on a downstream package and version.
  *
  * What: these closed structures cover a practical, reviewed subset of common
- * HTML, SVG, style, event, and form properties. Missing valid ecosystem fields
- * should be added here or supplied by a custom provider, never accepted through
- * an unsafe catch-all.
+ * HTML, SVG, event, and form properties. Missing valid ecosystem fields should
+ * be added here or supplied by a custom provider, never accepted through an
+ * unsafe catch-all. `CSSProperties` is generated and covers React's full list.
  *
  * How: `@:genes.compilerInternal` keeps the schemas available through typing
  * and hides them from public output. `@:genes.semanticOnly` additionally says
@@ -65,51 +65,6 @@ typedef FormAction = js.html.FormData->FormActionResult;
 @:genes.compilerInternal
 @:genes.semanticOnly
 typedef FormActionValue = OneOf2<String, FormAction>;
-
-/** A deliberately structural subset of React's typed style object. */
-@:genes.compilerInternal
-@:genes.semanticOnly
-typedef CSSProperties = {
-  @:optional var color: String;
-  @:optional var background: String;
-  @:optional var backgroundColor: String;
-  @:optional var alignItems: String;
-  @:optional var border: String;
-  @:optional var borderBottom: String;
-  @:optional var borderColor: String;
-  @:optional var borderRadius: NumberLike;
-  @:optional var display: String;
-  @:optional var flex: String;
-  @:optional var flexDirection: String;
-  @:optional var fontFamily: String;
-  @:optional var fontSize: NumberLike;
-  @:optional var gap: NumberLike;
-  @:optional var gridTemplateColumns: String;
-  @:optional var height: NumberLike;
-  @:optional var justifyContent: String;
-  @:optional var listStyle: String;
-  @:optional var margin: NumberLike;
-  @:optional var marginTop: NumberLike;
-  @:optional var marginRight: NumberLike;
-  @:optional var marginBottom: NumberLike;
-  @:optional var marginLeft: NumberLike;
-  @:optional var maxWidth: NumberLike;
-  @:optional var minHeight: NumberLike;
-  @:optional var opacity: Float;
-  @:optional var overflow: String;
-  @:optional var padding: NumberLike;
-  @:optional var paddingTop: NumberLike;
-  @:optional var paddingRight: NumberLike;
-  @:optional var paddingBottom: NumberLike;
-  @:optional var paddingLeft: NumberLike;
-  @:optional var position: String;
-  @:optional var textAlign: String;
-  @:optional var textDecoration: String;
-  @:optional var transform: String;
-  @:optional var transition: String;
-  @:optional var width: NumberLike;
-  @:optional var zIndex: Int;
-}
 
 @:genes.compilerInternal
 @:genes.semanticOnly
