@@ -165,7 +165,12 @@ private typedef JsxLiteralParts = {
   /** Each plain `null` without a type, with the type that the prop declares. */
   final nulls: Array<{label: String, value: TypedExpr, expected: Type}>;
 
-  /** Each value that is not itself an inline object or list, or a `null`. */
+  /**
+   * Each value that is not an inline object, an inline list or a `null`. Also
+   * each value, of any form, whose declared type is an open type parameter:
+   * the visit stops there. A `null` that Haxe has already typed is in neither
+   * list.
+   */
   final others: Array<{value: TypedExpr, expected: Type}>;
 }
 
@@ -1031,8 +1036,10 @@ class JsxTypeChecker {
    *
    * `null` says nothing about a type parameter. Where it fits only if it also
    * decides one, its type stays open, and the check of the whole prop rejects
-   * it. This covers a parameter of the component that no earlier prop has
-   * decided, and a parameter of the function around the HXX.
+   * it. This covers a value of type `T` while no earlier prop has decided that
+   * parameter of the component, and a parameter of the function around the HXX.
+   * A `null` fits `Null<T>` without a decision. There it takes that type, which
+   * can still be open.
    */
   function typeNestedNull(label: String, value: TypedExpr, expected: Type,
       bindings: Map<String, Type>): Void {
