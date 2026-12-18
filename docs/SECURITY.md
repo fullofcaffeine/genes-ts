@@ -82,8 +82,11 @@ version):
 
 The command runs two distinct OSV scans plus native dependency checks:
 
-1. **Lockfile scan (`.osv-scanner.toml`)**: scans both the repository's main
-   `yarn.lock` and `tests/css-module-companions/provider/package-lock.json`.
+1. **Lockfile scan (`.osv-scanner.toml`)**: scans every dependency lockfile
+   that Git tracks. Today these are the main `yarn.lock`,
+   `tooling/package-lock.json` and
+   `tests/css-module-companions/provider/package-lock.json`. The scan asks Git
+   for the list, so a new lockfile is scanned as soon as it is added.
    The CSS Modules tracer uses a separate package only to run a real pinned CSS
    processor and loader in tests; keeping its lockfile in the same
    vulnerability check prevents that test-only dependency tree from becoming an
@@ -144,7 +147,7 @@ these selections. The two expired advisory exceptions are removed.
 
 The fork uses an exact Git URL and commit. OSV-Scanner 2.7.0 identifies this
 source as a Git dependency; 2.3.2 incorrectly queried its Yarn alias as an
-upstream npm release. The scanner checks both existing lockfiles, with no
+upstream npm release. The scanner checks every tracked lockfile, with no
 advisory suppression. Its downloaded and cached executable must match the
 pinned official release SHA-256. Git-source advisory coverage can be incomplete,
 so the fork's native checks remain a required part of `yarn test:vulns`.
