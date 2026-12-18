@@ -1,5 +1,6 @@
 package genes;
 
+import haxe.ds.ReadOnlyArray;
 import haxe.DynamicAccess;
 import js.lib.Object;
 import js.Syntax;
@@ -180,9 +181,9 @@ class Register {
    * keeping the unsafety confined to the runtime boundary.
    */
   @:keep @:ts.returnType("any")
-  public static function iterator<T>(@:ts.type("Array<T> | { iterator: () => Iterator<T> } | { keys: () => Iterator<any>; get: (k: any) => T | null }") a: Dynamic): Void->
+  public static function iterator<T>(@:ts.type("ReadonlyArray<T> | { iterator: () => Iterator<T> } | { keys: () => Iterator<any>; get: (k: any) => T | null }") a: Dynamic): Void->
     Iterator<T> {
-    return if (!(Syntax.code("Array.isArray({0})", a) : Bool)) {
+    return if (!isArray(a)) {
       if ((Syntax.code('\"iterator\" in {0}', a) : Bool)) {
         js.Syntax.code('typeof {0}.iterator === \"function\" ? {0}.iterator.bind({0}) : {0}.iterator',
           a);
@@ -197,12 +198,12 @@ class Register {
         }
       }
     } else {
-      mkIter.bind((cast a : Array<T>));
+      mkIter.bind((cast a : ReadOnlyArray<T>));
     }
   }
 
-  @:keep public static function getIterator<T>(@:ts.type("Array<T> | { iterator: () => Iterator<T> } | { keys: () => Iterator<any>; get: (k: any) => T | null }") a: Dynamic): Iterator<T> {
-    return if (!(Syntax.code("Array.isArray({0})", a) : Bool)) {
+  @:keep public static function getIterator<T>(@:ts.type("ReadonlyArray<T> | { iterator: () => Iterator<T> } | { keys: () => Iterator<any>; get: (k: any) => T | null }") a: Dynamic): Iterator<T> {
+    return if (!isArray(a)) {
       if ((Syntax.code('\"iterator\" in {0}', a) : Bool)) {
         js.Syntax.code('{0}.iterator()', a);
       } else {
@@ -213,11 +214,22 @@ class Register {
         }
       }
     } else {
-      mkIter((cast a : Array<T>));
+      mkIter((cast a : ReadOnlyArray<T>));
     }
   }
 
-  @:keep static function mkIter<T>(a: Array<T>): Iterator<T> {
+  /**
+   * `Array.isArray`, written so that TypeScript also recognizes `readonly T[]`.
+   *
+   * TypeScript declares `Array.isArray(value): value is any[]`. A read-only
+   * array is not an `any[]`, so the plain call leaves it in the "not an array"
+   * branch. The assertion has no runtime effect.
+   */
+  extern static inline function isArray(value: Dynamic): Bool
+    return #if genes.ts Syntax.code("(Array.isArray as (value: unknown) => value is ReadonlyArray<unknown>)({0})",
+      value) #else Syntax.code("Array.isArray({0})", value) #end;
+
+  @:keep static function mkIter<T>(a: ReadOnlyArray<T>): Iterator<T> {
     return new ArrayIterator(a);
   }
 
@@ -415,10 +427,10 @@ typedef HxEnumInfo = Dynamic;
 typedef HxEnums = DynamicAccess<Dynamic>;
 
 private class ArrayIterator<T> {
-  final array: Array<T>;
+  final array: ReadOnlyArray<T>;
   var current: Int = 0;
 
-  public function new(array: Array<T>) {
+  public function new(array: ReadOnlyArray<T>) {
     this.array = array;
   }
 

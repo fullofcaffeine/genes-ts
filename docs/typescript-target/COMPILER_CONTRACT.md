@@ -266,6 +266,23 @@ without `as`, a runtime wrapper, or a widened `string` intermediary. Generic
 type declarations retain their own parameters;
 one concrete use must never specialize a shared declaration.
 
+## Read-only arrays
+
+`haxe.ds.ReadOnlyArray<T>` is emitted as `readonly T[]`, in TypeScript output
+and in classic `.d.ts` files. The rule applies at every depth:
+`ReadOnlyArray<ReadOnlyArray<Int>>` is `readonly (readonly number[])[]`. An
+ordinary `Array<T>` stays `T[]`. TypeScript callers can pass a read-only list
+to a Haxe function that only reads it, and they cannot change a list that Haxe
+declares as read-only.
+
+Haxe inlines loops and methods of `ReadOnlyArray` onto the plain `Array` that it
+wraps. TypeScript output prints that typed cast as an assertion, for example
+`const _g1: number[] = (values as number[]);`. The assertion has no runtime
+effect, and `TsBoundaryPlan` records it before imports are chosen. A read that
+`readonly T[]` also offers, such as `values.length`, needs no assertion.
+The `tests/genes-ts/repros/read-only-arrays` fixture proves these types with
+strict consumers of both output profiles.
+
 ## Runtime profiles
 
 ### Default profile: Haxe runtime compatibility
