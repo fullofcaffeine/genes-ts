@@ -154,6 +154,21 @@ private typedef JsxUnsafeWalk = {
   var reaches: Int;
 }
 
+/**
+ * What `JsxTypeChecker.checkLiteral` found in one inline object or list.
+ *
+ * Haxe gives values in the same position, such as the items of a list, one
+ * shared type. A type for a `null` is therefore a type for its neighbours too,
+ * so both are needed before any `null` gets a type.
+ */
+private typedef JsxLiteralParts = {
+  /** Each plain `null`, with the type that the prop declares there. */
+  final nulls: Array<{label: String, value: TypedExpr, expected: Type}>;
+
+  /** Each value that is not itself an inline object or list, or a `null`. */
+  final others: Array<{value: TypedExpr, expected: Type}>;
+}
+
 private typedef JsxFunctionArgument = {
   var name: String;
   var opt: Bool;
@@ -916,34 +931,57 @@ class JsxTypeChecker {
    * - Nothing tells Haxe the type of a `null` inside the value. That type stays
    *   open, and an open type is rejected, although the prop declares the type.
    *
-   * How: this visits each object field and list item once. A name that the
-   * prop does not declare is an error. A plain `null` takes its type from the
-   * prop; see `typeNestedNull`. A type parameter is skipped, because its type
-   * comes from the literal itself.
+   * How: `visitLiteral` visits each object field and list item once. A name that
+   * the prop does not declare is an error. Then each plain `null` takes its type
+   * from the prop; see `typeNestedNull`.
    *
-   * `typeNulls` is false inside a cast. There the author has already given the
-   * value a type.
+   * A `null` gets no type when another value in the literal has none of its
+   * own, such as a `Dynamic` value or a cast without a type. In `[null, value]`
+   * Haxe shares one open type between both items, so a type for the `null`
+   * would hide the weak `value`. The check of the whole prop then rejects the
+   * literal.
    */
   function checkLiteral(label: String, value: TypedExpr, expected: Type,
-      bindings: Map<String, Type>, typeNulls = true): Void {
+      bindings: Map<String, Type>): Void {
+    final parts: JsxLiteralParts = {nulls: [], others: []};
+    visitLiteral(label, value, expected, parts);
+    if (parts.nulls.length == 0
+      || Lambda.exists(parts.others,
+        other -> hasObservableUnsafeType(other.value.t, other.expected, 0)))
+      return;
+    for (part in parts.nulls)
+      typeNestedNull(part.label, part.value, part.expected, bindings);
+  }
+
+  /**
+   * Checks the names in one inline value and collects its parts.
+   *
+   * `parts` is null inside a cast. There the author has already given the value
+   * a type. A type parameter is skipped, because its type comes from the
+   * literal itself.
+   */
+  function visitLiteral(label: String, value: TypedExpr, expected: Type,
+      parts: Null<JsxLiteralParts>): Void {
     final present = withoutAbsence(expected);
     if (present.match(TMono(_)))
       return;
     switch value.expr {
       case TParenthesis(inner) | TMeta(_, inner):
-        checkLiteral(label, inner, present, bindings, typeNulls);
+        visitLiteral(label, inner, present, parts);
       case TCast(inner, null):
-        checkLiteral(label, inner, present, bindings, false);
+        if (parts != null)
+          parts.others.push({value: value, expected: present});
+        visitLiteral(label, inner, present, null);
       case TIf(_, whenTrue, whenFalse):
-        checkLiteral(label, whenTrue, present, bindings, typeNulls);
+        visitLiteral(label, whenTrue, present, parts);
         if (whenFalse != null)
-          checkLiteral(label, whenFalse, present, bindings, typeNulls);
+          visitLiteral(label, whenFalse, present, parts);
       case TArrayDecl(items):
         final element = listElement(present);
         if (element != null)
           for (index => item in items)
-            checkLiteralPart('$label item ' + (index + 1), item, element,
-              bindings, typeNulls);
+            visitLiteralPart('$label item ' + (index + 1), item, element,
+              parts);
       case TObjectDecl(fields):
         final declared = declaredFields(present, 0);
         // `{}` declares no names, and it accepts every object.
@@ -961,20 +999,22 @@ class JsxTypeChecker {
                 '$label has the field `' + field.name + '`, ' + reason,
                 field.expr.pos);
             }
-            checkLiteralPart('$label field `' + field.name + '`', field.expr,
-              target.allowsUndefined ? target.presentType : target.type,
-              bindings, typeNulls);
+            visitLiteralPart('$label field `' + field.name + '`', field.expr,
+              target.allowsUndefined ? target.presentType : target.type, parts);
           }
+      case TConst(TNull):
       default:
+        if (parts != null)
+          parts.others.push({value: value, expected: present});
     }
   }
 
-  function checkLiteralPart(label: String, value: TypedExpr, expected: Type,
-      bindings: Map<String, Type>, typeNulls: Bool): Void {
-    if (typeNulls && value.expr.match(TConst(TNull)))
-      typeNestedNull(label, value, expected, bindings);
+  function visitLiteralPart(label: String, value: TypedExpr, expected: Type,
+      parts: Null<JsxLiteralParts>): Void {
+    if (parts != null && value.expr.match(TConst(TNull)))
+      parts.nulls.push({label: label, value: value, expected: expected});
     else
-      checkLiteral(label, value, expected, bindings, typeNulls);
+      visitLiteral(label, value, expected, parts);
   }
 
   /**
@@ -982,16 +1022,14 @@ class JsxTypeChecker {
    *
    * It follows the rule for a `null` that is the whole prop value. Where the
    * prop accepts it, the open type becomes the declared one. Where it does not,
-   * the error names the field or item. A cast `null`, a `Dynamic` value and any
-   * other open type do not come here, so they are still rejected.
+   * the error names the field or item.
    *
-   * A type parameter that no earlier prop has fixed is left alone, because
-   * `null` says nothing about it.
+   * Haxe leaves a type parameter of the component open until another prop
+   * decides it. `null` says nothing about it, so the type stays open here too,
+   * and the check of the whole prop rejects it.
    */
   function typeNestedNull(label: String, value: TypedExpr, expected: Type,
       bindings: Map<String, Type>): Void {
-    if (hasUnboundTypeParameter(expected, bindings))
-      return;
     final declared = substitute(expected, bindings);
     if (!isAssignable(value.t, declared, bindings, 0, false, true))
       fail('GTS-HXX-PROP-002',

@@ -18,15 +18,20 @@ a `null` that is the whole prop value, so a field that does not accept `null`
 is an error, and the error points at that `null`.
 
 `src/NestedNull.hx` covers objects, objects inside objects, lists, conditional
-values, a React node, and a generic component. `check.mjs` builds TSX and classic
-JavaScript, checks the TSX with each supported TypeScript version, and compares
-the HTML of both outputs.
+values, a React node, a generic component, and a generic function that uses one.
+`check.mjs` builds TSX and classic JavaScript, checks the TSX with each supported
+TypeScript version, and compares the HTML of both outputs.
 
 The rejected cases are in `tests/genes-ts/snapshot/react/negative/Negative.hx`
 under `hxx_negative_nested_null_*` and `hxx_negative_style_null`.
 
-## Limit
+## Limits
 
-Props are checked in the order in which they are written. In a generic
-component, a `null` whose type is the type parameter is still rejected when the
-prop that fixes the parameter comes later.
+The type of a `null` can be the type parameter of a generic component. That
+`null` is still rejected in three cases. A typed local variable works in each.
+
+- The prop that fixes the type parameter comes later. Props are checked in the
+  order in which they are written.
+- Only the same object fixes it, as in `pair={{value: null, item: "a"}}`.
+- The HXX is in an `inline` function with type parameters of its own. Haxe copies
+  the HXX into the caller, where those parameters have other types.

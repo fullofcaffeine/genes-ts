@@ -46,10 +46,17 @@ class NestedNull {
   public static function list(): Element
     return <List rows={[{tip: null, count: 1}]} names={[null]} />;
 
+  public static function mixedList(): Element
+    return <List rows={[{tip: null, count: 1}, {tip: "tip", count: 2}]} names={[null, "a", null]} />;
+
   public static function slot(): Element
     return <Slot slot={{icon: null, label: "label"}} />;
 
   /** `first` comes first, so it fixes the type parameter for `box`. */
   public static function generic(): Element
     return <Generic first={"a"} box={{value: null, size: 1}} />;
+
+  /** Here the type parameter of this function is the type of the `null`. */
+  public static function genericAround<T>(item: T): Element
+    return <Generic first={item} box={{value: null, size: 1}} />;
 }

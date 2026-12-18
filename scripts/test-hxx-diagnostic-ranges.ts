@@ -120,7 +120,7 @@ const cases: ReadonlyArray<DiagnosticRangeCase> = [
     define: "hxx_negative_nested_null_required",
     diagnostic: "GTS-HXX-PROP-002",
     sourceFile: "tests/genes-ts/snapshot/react/negative/Negative.hx",
-    lineMarker: "final value = <NestedNullTarget details={{note: null, rows: []}} />;",
+    lineMarker: "final value = <NestedNullTarget details={{note: null, rows: [{id: 1}]}} />;",
     rangeMarker: "null"
   },
   {
