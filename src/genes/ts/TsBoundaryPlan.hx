@@ -45,6 +45,20 @@ enum abstract TsBoundarySite(String) to String {
   var EnumConstructorArgument = "enum-constructor-argument";
   var EnumPayloadRead = "enum-payload-read";
   var RuntimeGuardedBinding = "runtime-guarded-binding";
+  var WritableArrayCast = "writable-array-cast";
+}
+
+/**
+ * How the output states a cast that makes a read-only array writable.
+ *
+ * `Direct` prints `(values as string[])`. TypeScript accepts it when one type
+ * fits the other, as `string[]` fits `readonly string[]`. `ThroughUnknown`
+ * prints `(page as unknown as WritablePage)`, which TypeScript always accepts.
+ * Both forms disappear from the JavaScript.
+ */
+enum TsWritableArrayCast {
+  Direct;
+  ThroughUnknown;
 }
 
 /**
@@ -393,6 +407,8 @@ class TsBoundaryPlan {
   final runtimeByteCacheReads: ObjectMap<TypedExpr, TsRuntimeByteCacheRead>;
   final runtimeByteCacheReadDecisions: Array<TsRuntimeByteCacheRead>;
   final retaggedLocalReads: ObjectMap<TypedExpr, Bool>;
+  final writableArrayCasts: ObjectMap<TypedExpr, TsWritableArrayCast>;
+  final writableArrayCastDecisions: Array<TypedExpr>;
   final valueBridges: Array<TsValueBridge>;
 
   public static function build(module: Module): TsBoundaryPlan {
@@ -472,6 +488,8 @@ class TsBoundaryPlan {
       runtimeByteCacheReads: ObjectMap<TypedExpr, TsRuntimeByteCacheRead>,
       runtimeByteCacheReadDecisions: Array<TsRuntimeByteCacheRead>,
       retaggedLocalReads: ObjectMap<TypedExpr, Bool>,
+      writableArrayCasts: ObjectMap<TypedExpr, TsWritableArrayCast>,
+      writableArrayCastDecisions: Array<TypedExpr>,
       valueBridges: Array<TsValueBridge>) {
     this.enumCalls = enumCalls;
     this.enumDecisions = enumDecisions.copy();
@@ -492,6 +510,8 @@ class TsBoundaryPlan {
     this.runtimeByteCacheReads = runtimeByteCacheReads;
     this.runtimeByteCacheReadDecisions = runtimeByteCacheReadDecisions.copy();
     this.retaggedLocalReads = retaggedLocalReads;
+    this.writableArrayCasts = writableArrayCasts;
+    this.writableArrayCastDecisions = writableArrayCastDecisions.copy();
     this.valueBridges = valueBridges.copy();
   }
 
@@ -560,6 +580,20 @@ class TsBoundaryPlan {
     return retaggedLocalReads.exists(expression);
   }
 
+  /**
+   * How to print this exact cast when it makes a read-only array writable, or
+   * `null` for any other cast.
+   *
+   * Haxe adds such a cast when it inlines a `ReadOnlyArray` method or loop onto
+   * the plain `Array` that the abstract wraps. An author can also write one.
+   * The value is the same array, but TypeScript does not convert
+   * `readonly T[]` to `T[]` without an assertion. The receiver of a read that
+   * `readonly T[]` also offers, such as `values.length`, has no decision here.
+   */
+  public function writableArrayCast(expression: TypedExpr): Null<TsWritableArrayCast> {
+    return writableArrayCasts.get(expression);
+  }
+
   /** Every planned type reference, in deterministic source order. */
   public function referencedTypes(): Array<TsBoundaryReference> {
     final result = new Array<TsBoundaryReference>();
@@ -603,6 +637,12 @@ class TsBoundaryPlan {
         pos: bridge.pos,
         rule: bridge.site
       });
+    for (conversion in writableArrayCastDecisions)
+      result.push({
+        type: conversion.t,
+        pos: conversion.pos,
+        rule: WritableArrayCast
+      });
     for (bridge in runtimeGuardDecisions)
       result.push({
         type: bridge.target,
@@ -628,8 +668,17 @@ class TsBoundaryPlan {
   }
 }
 
+/** Two types to compare: what a cast must give, and what it gets. */
+private typedef TsTypePair = {
+  final expected: Type;
+  final actual: Type;
+}
+
 private class TsBoundaryPlanBuilder {
   static inline final MAX_TYPE_DEPTH = 64;
+
+  /** The largest number of type pairs that `findsReadOnlyDrop` compares. */
+  static inline final MAX_COMPARED_PAIRS = 5000;
 
   final enumCalls = new ObjectMap<TypedExpr, TsEnumCallDecision>();
   final enumDecisions = new Array<TsEnumCallDecision>();
@@ -652,6 +701,12 @@ private class TsBoundaryPlanBuilder {
     TsRuntimeByteCacheRead>();
   final runtimeByteCacheReadDecisions = new Array<TsRuntimeByteCacheRead>();
   final retaggedLocalReads = new ObjectMap<TypedExpr, Bool>();
+  final writableArrayCasts = new ObjectMap<TypedExpr, TsWritableArrayCast>();
+  final writableArrayCastDecisions = new Array<TypedExpr>();
+
+  /** Answers of `dropsReadOnlyArray`, by `typePair`. */
+  final readOnlyDrops = new Map<String, Bool>();
+
   final prototypeBackedLocals = new Map<Int, Type>();
   // Haxe lowering can clone TVar wrapper objects. The compiler-assigned id is
   // the stable, function-local identity also used by Genes' name/flow plans.
@@ -713,7 +768,8 @@ private class TsBoundaryPlanBuilder {
       calls, callDecisions, constructors, constructorDecisions, returnBridges,
       initializerBridges, assignmentBridges, hostCallbackBridges,
       runtimeGuardBridges, runtimeGuardDecisions, runtimeByteCacheReads,
-      runtimeByteCacheReadDecisions, retaggedLocalReads, valueBridges);
+      runtimeByteCacheReadDecisions, retaggedLocalReads, writableArrayCasts,
+      writableArrayCastDecisions, valueBridges);
   }
 
   /**
@@ -763,11 +819,18 @@ private class TsBoundaryPlanBuilder {
         if (!planHostCallbackBridge(expression, left, right))
           planValueBridge(expression, AssignmentRhs, right, left.t,
             assignmentBridges);
-        visit(left, null, currentReturn, sourceReturn);
+        visitWriteTarget(left, currentReturn, sourceReturn);
         visit(right, left.t, currentReturn, sourceReturn);
       case TBinop(OpAssignOp(_), left, right):
-        visit(left, null, currentReturn, sourceReturn);
+        visitWriteTarget(left, currentReturn, sourceReturn);
         visit(right, left.t, currentReturn, sourceReturn);
+      case TBinop(OpEq | OpNotEq, left, right)
+        if (isNullConstant(left) || isNullConstant(right)):
+        genes.incremental.RequestMeasure.plannerNode();
+        // A null check writes nothing, and an assertion in it would stop
+        // TypeScript from narrowing the checked value.
+        visit(erasedCastSource(left), null, currentReturn, sourceReturn);
+        visit(erasedCastSource(right), null, currentReturn, sourceReturn);
       case TCall(callee, arguments):
         if (!planEnumCall(expression, callee, arguments, expected,
           sourceExpected))
@@ -820,18 +883,106 @@ private class TsBoundaryPlanBuilder {
       case TParenthesis(inner) | TMeta(_, inner):
         visit(inner, expected, currentReturn, sourceReturn, sourceExpected);
       case TCast(inner, null):
+        if (dropsReadOnlyArray(expression.t, inner.t)) {
+          writableArrayCasts.set(expression,
+            isPlainListCast(expression.t,
+              printedSource(inner).t) ? Direct : ThroughUnknown);
+          writableArrayCastDecisions.push(expression);
+        }
         visit(inner, expected, currentReturn, sourceReturn, sourceExpected);
       case TArrayDecl(values):
         final element = arrayElement(expected);
         for (value in values)
           visit(value, element, currentReturn, sourceReturn);
+      case TUnop(OpIncrement | OpDecrement, _, target):
+        genes.incremental.RequestMeasure.plannerNode();
+        visitWriteTarget(target, currentReturn, sourceReturn);
+      case TArray(receiver, index):
+        genes.incremental.RequestMeasure.plannerNode();
+        visit(readReceiver(receiver), null, currentReturn, sourceReturn);
+        visit(index, null, currentReturn, sourceReturn);
       case TField(receiver, field):
         planRuntimeByteCacheRead(expression, receiver, field, expected);
-        visit(receiver, null, currentReturn, sourceReturn);
+        visit(isReadOnlyArrayMember(TypeUtil.fieldName(field)) ? readReceiver(receiver) : receiver,
+          null, currentReturn, sourceReturn);
       default:
         genes.incremental.RequestMeasure.plannerNode();
         expression.iter(child -> visit(child, null, currentReturn,
           sourceReturn));
+    }
+  }
+
+  /**
+   * Returns the receiver of a read as it prints.
+   *
+   * A read such as `values[0]` or `values.length` works on a read-only array
+   * too, so a cast that only makes the list itself writable is left out. The
+   * cast stays when it also changes the items, for example from
+   * `ReadOnlyArray<ReadOnlyArray<T>>` to `Array<Array<T>>`, because the result
+   * of the read then has another type. It also stays on an object, whose own
+   * fields can have names such as `length`.
+   */
+  function readReceiver(receiver: TypedExpr): TypedExpr {
+    final source = erasedCastSource(receiver);
+    final target = listElement(receiver.t);
+    final actual = listElement(source.t);
+    return target != null && actual != null
+      && !dropsReadOnlyArray(target, actual) ? source : receiver;
+  }
+
+  static function isNullConstant(expression: TypedExpr): Bool {
+    return erasedCastSource(expression).expr.match(TConst(TNull));
+  }
+
+  /**
+   * Returns the part of a cast's source that decides its TypeScript type.
+   *
+   * Casts inside the source do not print, except for one that makes a read-only
+   * array writable.
+   */
+  function printedSource(expression: TypedExpr): TypedExpr {
+    return switch expression.expr {
+      case TParenthesis(inner) | TMeta(_, inner):
+        printedSource(inner);
+      case TCast(inner, null):
+        dropsReadOnlyArray(expression.t,
+          inner.t) ? expression : printedSource(inner);
+      default:
+        expression;
+    }
+  }
+
+  /**
+   * Visits the left side of an assignment or update.
+   *
+   * `values[0] = value` and `values.length = 1` write through the receiver, so
+   * a cast there that makes a read-only array writable needs its assertion.
+   * The same access as a read does not.
+   */
+  function visitWriteTarget(target: TypedExpr, currentReturn: Null<Type>,
+      ?sourceReturn: Type): Void {
+    switch erasedCastSource(target).expr {
+      case TArray(receiver, index):
+        genes.incremental.RequestMeasure.plannerNode();
+        visit(receiver, null, currentReturn, sourceReturn);
+        visit(index, null, currentReturn, sourceReturn);
+      case TField(receiver, field):
+        planRuntimeByteCacheRead(erasedCastSource(target), receiver, field,
+          null);
+        visit(receiver, null, currentReturn, sourceReturn);
+      default:
+        visit(target, null, currentReturn, sourceReturn);
+    }
+  }
+
+  /** Array members that TypeScript also declares on `ReadonlyArray<T>`. */
+  static function isReadOnlyArrayMember(name: String): Bool {
+    return switch name {
+      case 'length' | 'concat' | 'filter' | 'includes' | 'indexOf' | 'join' |
+        'lastIndexOf' | 'map' | 'slice' | 'toString':
+        true;
+      default:
+        false;
     }
   }
 
@@ -2001,6 +2152,231 @@ private class TsBoundaryPlanBuilder {
       if (!compareExactTypes(expected[index], actual[index], depth + 1))
         return false;
     return true;
+  }
+
+  /**
+   * Finds `ReadOnlyArray<T>` in `actual` where `expected` has `Array<T>`.
+   *
+   * `compareBoundaryTypes` follows `ReadOnlyArray` to the array that it wraps,
+   * so it reports the two as identical. Here the difference is the question.
+   * It counts at any depth: inside a list, an object, a function, an
+   * `EitherType` or a type argument, such as `Map<String, ReadOnlyArray<T>>`.
+   *
+   * Every cast of the program comes here, so each answer is kept.
+   */
+  function dropsReadOnlyArray(expected: Type, actual: Type): Bool {
+    final pair = typePair(expected, actual);
+    if (!readOnlyDrops.exists(pair))
+      readOnlyDrops.set(pair, findsReadOnlyDrop(expected, actual));
+    return readOnlyDrops.get(pair);
+  }
+
+  /**
+   * Compares the two types, then their parts, then the parts of those.
+   *
+   * Each pair is compared once. Without that, a type with two fields of its own
+   * type, such as the two branches of a tree, would double the work at each
+   * level. The two limits are for a type whose own type arguments grow, such as
+   * `typedef G<T> = {left: G<Array<T>>, right: G<Null<T>>}`. It has no end, and
+   * every pair is new. The search goes level by level, so the limits only drop
+   * the parts that are farthest away. A difference there prints no assertion,
+   * and TypeScript reports it.
+   */
+  static function findsReadOnlyDrop(expected: Type, actual: Type): Bool {
+    final seen = new Map<String, Bool>();
+    var compared = 0;
+    var level: Array<TsTypePair> = [{expected: expected, actual: actual}];
+    for (_ in 0...MAX_TYPE_DEPTH) {
+      final nextLevel = new Array<TsTypePair>();
+      for (pair in level) {
+        final key = typePair(pair.expected, pair.actual);
+        if (seen.exists(key))
+          continue;
+        if (compared++ == MAX_COMPARED_PAIRS)
+          return false;
+        seen.set(key, true);
+        final target = arrayShell(pair.expected);
+        final source = arrayShell(pair.actual);
+        if (target == null || source == null)
+          continue;
+        if (isReadOnlyArray(source) && arrayElement(target) != null)
+          return true;
+        for (part in matchingParts(target, source))
+          nextLevel.push(part);
+      }
+      level = nextLevel;
+    }
+    return false;
+  }
+
+  /** Pairs the parts of two types: fields, arguments, results, type arguments. */
+  static function matchingParts(target: Type, source: Type): Array<TsTypePair> {
+    return switch [target, source] {
+      case [TAnonymous(_.get() => expectedObject), TAnonymous(_.get() =>
+        actualObject)]:
+        final actualFields = [
+          for (field in actualObject.fields)
+            field.name => field.type
+        ];
+        [
+          for (field in expectedObject.fields)
+            if (actualFields.exists(field.name)) {
+              expected: field.type,
+              actual: actualFields.get(field.name)
+            }
+        ];
+      case [TFun(expectedArguments,
+        expectedResult), TFun(actualArguments, actualResult)]:
+        // A function receives its arguments, so their direction is reversed.
+        final parts: Array<TsTypePair> = [
+          for (index => argument in expectedArguments)
+            if (index < actualArguments.length)
+              {expected: actualArguments[index].t, actual: argument.t}
+        ];
+        parts.concat([{expected: expectedResult, actual: actualResult}]);
+      case [_, TAbstract(_, members)]
+        if (isEitherType(source) && !isEitherType(target)):
+        [for (member in members) {expected: target, actual: member}];
+      case [TAbstract(_, members), _]
+        if (isEitherType(target) && !isEitherType(source)):
+        [for (member in members) {expected: member, actual: source}];
+      default:
+        final actualParameters = sameContainer(target,
+          source) ? typeParameters(source) : [];
+          [
+            for (index => parameter in typeParameters(target))
+              if (index < actualParameters.length) {
+                expected: parameter,
+                actual: actualParameters[index]
+              }
+          ];
+    }
+  }
+
+  /** Whether two types are one class, enum or abstract, or both are lists. */
+  static function sameContainer(left: Type, right: Type): Bool {
+    return switch [left, right] {
+      case [TInst(leftRef, _), TInst(rightRef, _)]:
+        sameClassIdentity(leftRef, rightRef);
+      case [TEnum(leftRef, _), TEnum(rightRef, _)]:
+        sameBaseIdentity(leftRef.get(), rightRef.get());
+      case [TAbstract(leftRef, _), TAbstract(rightRef, _)]:
+        sameBaseIdentity(leftRef.get(), rightRef.get());
+      default: listElement(left) != null && listElement(right) != null;
+    }
+  }
+
+  static function typePair(expected: Type, actual: Type): String {
+    return typeKey(expected) + ' from ' + typeKey(actual);
+  }
+
+  /**
+   * Names a type so that two different types have different names.
+   *
+   * `TypeTools.toString` is almost that. But it prints only the name of a type
+   * parameter, and two nested functions can both have a `T`.
+   */
+  static function typeKey(type: Type): String {
+    var key = TypeTools.toString(type);
+    function addParameters(part: Type): Void {
+      switch part {
+        case null: // `Dynamic` names no type for its fields.
+        case TInst(_.get().kind => KTypeParameter(_), _):
+          key += ' ' + typeParameterIdentity(part);
+        default:
+          TypeTools.iter(part, addParameters);
+      }
+    }
+    addParameters(type);
+    return key;
+  }
+
+  /**
+   * Whether `expected` is `actual` with writable lists for read-only ones, and
+   * with no other difference.
+   *
+   * Then `expected` fits `actual`, so TypeScript accepts a direct assertion. A
+   * list does not fit a type parameter, even when it fits the bound.
+   */
+  static function isPlainListCast(expected: Type, actual: Type,
+      depth = 0): Bool {
+    final target = listElement(expected);
+    final source = isTypeParameter(actual) ? null : listElement(actual);
+    if (target == null || source == null)
+      return depth > 0 && typeKey(expected) == typeKey(actual);
+    return (arrayElement(arrayShell(expected)) != null
+      || isReadOnlyArray(arrayShell(actual)))
+      && isPlainListCast(target, source, depth + 1);
+  }
+
+  /** Returns the item type of `Array<T>` or `ReadOnlyArray<T>`. */
+  static function listElement(type: Type): Null<Type> {
+    final shell = arrayShell(type);
+    return
+      shell == null ? null : isReadOnlyArray(shell) ? typeParameters(shell)[0] : arrayElement(shell);
+  }
+
+  static function typeParameters(type: Type): Array<Type> {
+    return switch type {
+      case TInst(_, parameters) | TEnum(_, parameters) |
+        TAbstract(_, parameters):
+        parameters;
+      default:
+        [];
+    }
+  }
+
+  /**
+   * Follows a type to the form that decides how its arrays print.
+   *
+   * Typedefs, `Null<T>` and ordinary abstracts print as the type behind them. A
+   * type parameter such as `T:ReadOnlyArray<Int>` has the arrays of its bound.
+   * `ReadOnlyArray`, `EitherType`, core types and abstracts that name their own
+   * TypeScript type print by themselves.
+   */
+  static function arrayShell(type: Type): Null<Type> {
+    final resolved = resolve(type);
+    if (resolved == null)
+      return null;
+    final inner = nullableInner(resolved);
+    if (inner != null)
+      return arrayShell(inner);
+    return switch resolved {
+      case TAbstract(_.get() => ab, parameters)
+        if (!isReadOnlyArray(resolved) && !isEitherType(resolved)
+          && !ab.meta.has(':coreType') && !ab.meta.has(':multiType')
+          && !ab.meta.has(':ts.type') && !ab.meta.has(':genes.type')):
+        arrayShell(TypeTools.applyTypeParameters(ab.type, ab.params,
+          parameters));
+      case TInst(_.get().kind => KTypeParameter([bound]), []):
+        arrayShell(bound);
+      default:
+        resolved;
+    }
+  }
+
+  static function isTypeParameter(type: Type): Bool {
+    return switch resolve(type) {
+      case null: false;
+      case TInst(_.get().kind => KTypeParameter(_), _): true;
+      case resolved: final inner = nullableInner(resolved); inner != null && isTypeParameter(inner);
+    }
+  }
+
+  static function isReadOnlyArray(type: Type): Bool {
+    return switch type {
+      case TAbstract(_.get() => {pack: ["haxe", "ds"], name: "ReadOnlyArray"},
+        _): true;
+      default: false;
+    }
+  }
+
+  static function isEitherType(type: Type): Bool {
+    return switch type {
+      case TAbstract(_.get() => {pack: ["haxe", "extern"], name: "EitherType"},
+        _): true;
+      default: false;
+    }
   }
 
   static function compareParameters(expected: Array<Type>,

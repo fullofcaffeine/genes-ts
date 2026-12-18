@@ -117,8 +117,8 @@ export class Register {
 	 * Returning `any` preserves Genes semantics for dynamic field access while
 	 * keeping the unsafety confined to the runtime boundary.
 	 */
-	static iterator<T>(a: Array<T> | { iterator: () => Iterator<T> } | { keys: () => Iterator<any>; get: (k: any) => T | null }): any {
-		if (!Array.isArray(a)) {
+	static iterator<T>(a: ReadonlyArray<T> | { iterator: () => Iterator<T> } | { keys: () => Iterator<any>; get: (k: any) => T | null }): any {
+		if (!(Array.isArray as (value: unknown) => value is ReadonlyArray<unknown>)(a)) {
 			if ("iterator" in a) {
 				return typeof a.iterator === "function" ? a.iterator.bind(a) : a.iterator;
 			} else {
@@ -132,14 +132,14 @@ export class Register {
 				};
 			};
 		} else {
-			const a1: T[] = a;
+			const a1: readonly T[] = a;
 			return function () {
 				return Register.mkIter(a1);
 			};
 		};
 	}
-	static getIterator<T>(a: Array<T> | { iterator: () => Iterator<T> } | { keys: () => Iterator<any>; get: (k: any) => T | null }): Iterator<T> {
-		if (!Array.isArray(a)) {
+	static getIterator<T>(a: ReadonlyArray<T> | { iterator: () => Iterator<T> } | { keys: () => Iterator<any>; get: (k: any) => T | null }): Iterator<T> {
+		if (!(Array.isArray as (value: unknown) => value is ReadonlyArray<unknown>)(a)) {
 			if ("iterator" in a) {
 				return a.iterator();
 			} else {
@@ -154,7 +154,7 @@ export class Register {
 			return Register.mkIter(a);
 		};
 	}
-	static mkIter<T>(a: T[]): Iterator<T> {
+	static mkIter<T>(a: readonly T[]): Iterator<T> {
 		return new ArrayIterator<T>(a);
 	}
 
@@ -337,13 +337,13 @@ export type HxEnumInfo = { __constructs__: Array<{ _hx_name: string }> }
 export type HxEnums = {[key: string]: HxEnumInfo}
 
 export class ArrayIterator<T> extends Register.inherits() {
-	constructor(array: T[]) {
+	constructor(array: readonly T[]) {
 		super(array);
 	}
-	declare array: T[];
+	declare array: readonly T[];
 	declare current: number;
 	[Register.new](...args: never[]): void;
-	[Register.new](array: T[]): void {
+	[Register.new](array: readonly T[]): void {
 		this.current = 0;
 		this.array = array;
 	}

@@ -277,13 +277,18 @@ class TypeEmitter {
    * Why: TypeScript parses `A | B[]` as `A | (B[])`, not `(A | B)[]`.
    * Haxe abstracts such as `genes.ts.JsonValue` may emit a TS union through
    * `@:ts.type`, so array element rendering must account for raw type
-   * overrides as well as ordinary `Null`/`EitherType` unions.
+   * overrides as well as ordinary `Null`/`EitherType` unions. `readonly` binds
+   * in the same way: `readonly string[][]` is a read-only list of writable
+   * lists. An ordinary abstract prints as the type behind it, so that type
+   * decides.
    */
   static function arrayElementNeedsParens(t: Type): Bool {
     return switch t {
       case TAbstract(_.get() => {pack: [], name: "Null"}, _) |
         TType(_.get() => {pack: [], name: "Null"}, _) |
-        TAbstract(_.get() => {pack: ["haxe", "extern"], name: "EitherType"}, _):
+        TAbstract(_.get() => {pack: ["haxe", "extern"], name: "EitherType"},
+          _) |
+        TAbstract(_.get() => {pack: ["haxe", "ds"], name: "ReadOnlyArray"}, _):
         true;
       case TAbstract(_.get() => ab, _) if (ab.meta.has(':enum')):
         final values = enumAbstractLiteralUnion(ab);
@@ -296,7 +301,11 @@ class TypeEmitter {
           ;
         }
       case TInst(_.get().meta => meta, _) |
-        TAbstract(_.get().meta => meta, _) | TType(_.get().meta => meta, _): final overrideType = typeOverrideFromMeta(meta); overrideType != null && overrideType.indexOf('|') != -1;
+        TAbstract(_.get().meta => meta, _) | TType(_.get().meta => meta, _)
+        if (meta.has(':ts.type') || meta.has(':genes.type')): final overrideType = typeOverrideFromMeta(meta); overrideType.indexOf('|') != -1 || StringTools.startsWith(overrideType,
+          'readonly ');
+      case TAbstract(_.get() => ab, params) if (!ab.meta.has(':coreType')):
+        arrayElementNeedsParens(ab.type.applyTypeParameters(ab.params, params));
       case TLazy(f):
         arrayElementNeedsParens(f());
       default:
@@ -660,6 +669,16 @@ class TypeEmitter {
               write(')');
             } else
               emitType(writer, t);
+            write('[]');
+          case [{pack: ["haxe", "ds"], name: "ReadOnlyArray"}, [elemT]]:
+            emitPos(ab.pos);
+            write('readonly ');
+            if (arrayElementNeedsParens(elemT)) {
+              write('(');
+              emitType(writer, elemT);
+              write(')');
+            } else
+              emitType(writer, elemT);
             write('[]');
           case [{pack: ["haxe", "extern"], name: "EitherType"}, [aT, bT]]:
             emitPos(ab.pos);

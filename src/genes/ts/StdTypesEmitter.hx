@@ -52,7 +52,7 @@ class StdTypesEmitter {
     // In genes-ts we also treat `haxe.Constraints.IMap`-like shapes as iterable
     // over values (via `keys()` + `get()`), even when DCE removes an explicit
     // `iterator()` method.
-    writer.write('export type Iterable<T> = { iterator(): Iterator<T> } | { keys(): Iterator<HxMapKey>; get(k: HxMapKey): T | null } | Array<T>;\n');
+    writer.write('export type Iterable<T> = { iterator(): Iterator<T> } | { keys(): Iterator<HxMapKey>; get(k: HxMapKey): T | null } | ReadonlyArray<T>;\n');
     writer.write('export type KeyValueIterator<K, V> = Iterator<{ key: K; value: V }>;\n');
     writer.write('export type KeyValueIterable<K, V> = { keyValueIterator(): KeyValueIterator<K, V> };\n');
     writer.write('export interface ArrayAccess<T> {}\n');

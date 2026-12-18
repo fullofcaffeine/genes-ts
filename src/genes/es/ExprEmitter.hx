@@ -946,10 +946,10 @@ class ExprEmitter extends Emitter {
           case TConst(_) | TLocal(_):
             write(runtimeTypeAccessor(registerType));
             write('.bind(');
-            emitValue(receiver);
+            emitBoundReceiver(x, receiver);
             write(', ');
 
-            emitValue(receiver);
+            emitBoundReceiver(x, receiver);
             emitField(name);
             write(')');
           case _:
@@ -2283,6 +2283,16 @@ class ExprEmitter extends Emitter {
 
   static function isComputedMemberName(name: String): Bool {
     return StringTools.startsWith(name, "[") && StringTools.endsWith(name, "]");
+  }
+
+  /**
+   * Prints the receiver of a method value such as `values.join`.
+   *
+   * `receiver` is `authored` without its casts. The TypeScript target uses the
+   * casts of `authored` when the method needs them.
+   */
+  function emitBoundReceiver(authored: TypedExpr, receiver: TypedExpr): Void {
+    emitValue(receiver);
   }
 
   function simpleBindReceiver(e: TypedExpr): TypedExpr {

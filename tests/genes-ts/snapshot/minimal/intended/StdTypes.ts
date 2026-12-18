@@ -1,7 +1,7 @@
 export type Iterator<T> = { hasNext(): boolean; next(): T };
 export type HxRuntimeName = string | boolean;
 export type HxMapKey = string | number | boolean | symbol | object | null;
-export type Iterable<T> = { iterator(): Iterator<T> } | { keys(): Iterator<HxMapKey>; get(k: HxMapKey): T | null } | Array<T>;
+export type Iterable<T> = { iterator(): Iterator<T> } | { keys(): Iterator<HxMapKey>; get(k: HxMapKey): T | null } | ReadonlyArray<T>;
 export type KeyValueIterator<K, V> = Iterator<{ key: K; value: V }>;
 export type KeyValueIterable<K, V> = { keyValueIterator(): KeyValueIterator<K, V> };
 export interface ArrayAccess<T> {}

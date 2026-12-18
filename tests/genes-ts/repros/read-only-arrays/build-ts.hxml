@@ -1,0 +1,5 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/read-only-arrays/src
+-main ReadOnlyArrays
+-D genes.ts
+-js tests/genes-ts/repros/read-only-arrays/out/typescript/index.ts
