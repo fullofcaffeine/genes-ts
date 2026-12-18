@@ -30,5 +30,7 @@ for (const output of ["runtime", "classic"]) {
   assert.equal(html(NestedNull.slot()), "<p>label</p>", output);
   assert.equal(html(NestedNull.generic()), "<p>empty</p>", output);
   assert.equal(html(NestedNull.genericAround(1)), "<p>empty</p>", output);
+  assert.equal(html(NestedNull.genericList()), "<p>2</p>", output);
+  assert.equal(html(NestedNull.genericListAround(1)), "<p>2</p>", output);
 }
 console.log("HXX nested null: both outputs, strict TypeScript and rendered HTML passed.");

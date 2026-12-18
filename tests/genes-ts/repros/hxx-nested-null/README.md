@@ -13,9 +13,12 @@ valid code failed:
 The author had to write a typed local variable, although the prop already
 declares the type.
 
-HXX now takes the type of a nested `null` from the prop. The rule is the one for
-a `null` that is the whole prop value, so a field that does not accept `null`
-is an error, and the error points at that `null`.
+HXX now takes the type of such a `null` from the prop. The rule is the one for a
+`null` that is the whole prop value, so a field that does not accept `null` is
+an error, and the error points at that `null`.
+
+In `["a", null]` the type of the `null` is not open, because Haxe takes it from
+the neighbour. HXX leaves such a `null` alone, as before.
 
 `src/NestedNull.hx` covers objects, objects inside objects, lists, conditional
 values, a React node, a generic component, and a generic function that uses one.
@@ -27,8 +30,8 @@ under `hxx_negative_nested_null_*` and `hxx_negative_style_null`.
 
 ## Limits
 
-The type of a `null` can be the type parameter of a generic component. That
-`null` is still rejected in three cases. A typed local variable works in each.
+The type of a `null` can be `Null<T>`, where `T` is the type parameter of a
+generic component. That `null` is still rejected in three cases. A typed local variable works in each.
 
 - The prop that fixes the type parameter comes later. Props are checked in the
   order in which they are written.

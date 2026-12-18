@@ -15,6 +15,7 @@ typedef PanelProps = {final details: Null<Details>;}
 typedef ListProps = {final rows: ReadOnlyArray<Row>; final names: Array<Null<String>>;}
 typedef SlotProps = {final slot: {final icon: Node; final label: String;};}
 typedef GenericProps<T> = {final first: T; final box: Boxed<T>;}
+typedef GenericListProps<T> = {final first: T; final items: Array<T>; final last: T;}
 
 /** Each prop object below has a `null` that takes its type from the prop. */
 @:keep
@@ -33,6 +34,9 @@ class NestedNull {
 
   static function Generic<T>(props: GenericProps<T>): Element
     return <p>{props.box.value == null ? "empty" : "full"}</p>;
+
+  static function GenericList<T>(props: GenericListProps<T>): Element
+    return <p>{props.items.length}</p>;
 
   public static function object(): Element
     return <Panel details={{note: null, ratio: 1.5}} />;
@@ -59,4 +63,14 @@ class NestedNull {
   /** Here the type parameter of this function is the type of the `null`. */
   public static function genericAround<T>(item: T): Element
     return <Generic first={item} box={{value: null, size: 1}} />;
+
+  /**
+   * Haxe gives this `null` the type of its neighbour, so HXX leaves it alone.
+   * It must not change what `T` means for `last`.
+   */
+  public static function genericList(): Element
+    return <GenericList first={"a"} items={[null, "b"]} last={"c"} />;
+
+  public static function genericListAround<T>(item: T): Element
+    return <GenericList first={item} items={[null, item]} last={item} />;
 }

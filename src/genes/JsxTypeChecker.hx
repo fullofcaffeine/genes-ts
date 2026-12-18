@@ -162,7 +162,7 @@ private typedef JsxUnsafeWalk = {
  * so both are needed before any `null` gets a type.
  */
 private typedef JsxLiteralParts = {
-  /** Each plain `null`, with the type that the prop declares there. */
+  /** Each plain `null` without a type, with the type that the prop declares. */
   final nulls: Array<{label: String, value: TypedExpr, expected: Type}>;
 
   /** Each value that is not itself an inline object or list, or a `null`. */
@@ -932,8 +932,10 @@ class JsxTypeChecker {
    *   open, and an open type is rejected, although the prop declares the type.
    *
    * How: `visitLiteral` visits each object field and list item once. A name that
-   * the prop does not declare is an error. Then each plain `null` takes its type
-   * from the prop; see `typeNestedNull`.
+   * the prop does not declare is an error. Then each plain `null` whose type is
+   * still open takes it from the prop; see `typeNestedNull`. In `["a", null]`
+   * Haxe has already given the `null` the type of its neighbour. Such a `null`
+   * is left alone, and only the check of the whole prop sees it.
    *
    * A `null` gets no type when another value in the literal has none of its
    * own, such as a `Dynamic` value or a cast without a type. In `[null, value]`
@@ -957,14 +959,17 @@ class JsxTypeChecker {
    * Checks the names in one inline value and collects its parts.
    *
    * `parts` is null inside a cast. There the author has already given the value
-   * a type. A type parameter is skipped, because its type comes from the
-   * literal itself.
+   * a type. Nothing is checked inside a value whose type is a type parameter,
+   * because the parameter can take its type from that value.
    */
   function visitLiteral(label: String, value: TypedExpr, expected: Type,
       parts: Null<JsxLiteralParts>): Void {
     final present = withoutAbsence(expected);
-    if (present.match(TMono(_)))
+    if (present.match(TMono(_))) {
+      if (parts != null)
+        parts.others.push({value: value, expected: present});
       return;
+    }
     switch value.expr {
       case TParenthesis(inner) | TMeta(_, inner):
         visitLiteral(label, inner, present, parts);
@@ -1011,10 +1016,10 @@ class JsxTypeChecker {
 
   function visitLiteralPart(label: String, value: TypedExpr, expected: Type,
       parts: Null<JsxLiteralParts>): Void {
-    if (parts != null && value.expr.match(TConst(TNull)))
-      parts.nulls.push({label: label, value: value, expected: expected});
-    else
+    if (!value.expr.match(TConst(TNull)))
       visitLiteral(label, value, expected, parts);
+    else if (parts != null && isUnsafe(value.t))
+      parts.nulls.push({label: label, value: value, expected: expected});
   }
 
   /**
@@ -1024,14 +1029,21 @@ class JsxTypeChecker {
    * prop accepts it, the open type becomes the declared one. Where it does not,
    * the error names the field or item.
    *
-   * Haxe leaves a type parameter of the component open until another prop
-   * decides it. `null` says nothing about it, so the type stays open here too,
-   * and the check of the whole prop rejects it.
+   * `null` says nothing about a type parameter. Where it fits only if it also
+   * decides one, its type stays open, and the check of the whole prop rejects
+   * it. This covers a parameter of the component that no earlier prop has
+   * decided, and a parameter of the function around the HXX.
    */
   function typeNestedNull(label: String, value: TypedExpr, expected: Type,
       bindings: Map<String, Type>): Void {
     final declared = substitute(expected, bindings);
-    if (!isAssignable(value.t, declared, bindings, 0, false, true))
+    if (resolveAliases(declared).match(TMono(_)))
+      return;
+    final decided = bindings.copy();
+    final fits = isAssignable(value.t, declared, decided, 0, false, true);
+    if (Lambda.count(decided) > Lambda.count(bindings))
+      return;
+    if (!fits)
       fail('GTS-HXX-PROP-002',
         '$label expects `' + typeName(declared) + '` but received `null`',
         value.pos);
