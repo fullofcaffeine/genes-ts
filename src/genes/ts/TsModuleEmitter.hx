@@ -3134,8 +3134,10 @@ class TsModuleEmitter extends JsModuleEmitter {
         // nominal source leaf; use the frozen enum values before falling back
         // to a declaration-position lookup.
         final explicit = explicitFieldTsType(field);
+        final anonOwner = receiverAnonOwner(receiver, field.name);
         final cached = SignatureCache.getAnonFieldTsType(field.pos,
-          receiverTypedef(receiver.t));
+          anonOwner != null ? anonOwner.owner : null,
+          anonOwner != null ? anonOwner.fieldPath : field.name);
         final direct = SignatureCache.enumAbstractLiteralUnionTsType(field.type);
         if (explicit != null) explicit; else
           if (receiverHasEmittedTypeOverride(receiver)) null; else
@@ -3152,14 +3154,56 @@ class TsModuleEmitter extends JsModuleEmitter {
   }
 
   /**
+   * Resolves the owning typedef and dot-joined Haxe field path for an
+   * anonymous field access chain (`t.a.value` -> owner `T`, fieldPath
+   * `"a.value"`; `writer.value` -> owner `Writer`, fieldPath `"value"`), so
+   * `SignatureCache.getAnonFieldTsType` looks up the exact copy key
+   * (genes-f8vc.14.42).
+   */
+  static function receiverAnonOwner(receiver: TypedExpr,
+      fieldName: String): Null<{
+      owner: DefType,
+      fieldPath: String
+    }> {
+    final path = [fieldName];
+    var current = receiver;
+    var depth = 0;
+    while (depth < 32) {
+      depth++;
+      while (true) {
+        switch current.expr {
+          case TParenthesis(inner) | TMeta(_, inner):
+            current = inner;
+          default:
+            break;
+        }
+      }
+      final owner = receiverTypedef(current.t);
+      if (owner != null) {
+        path.reverse();
+        return {owner: owner, fieldPath: path.join('.')};
+      }
+      switch current.expr {
+        case TField(next, FAnon(_.get() => parentField)):
+          path.push(parentField.name);
+          current = next;
+        default:
+          return null;
+      }
+    }
+    return null;
+    }
+
+  /**
    * Returns the typedef of a field access's receiver type (through `Null`,
-   * lazy types and aliases), or `null` when the receiver has no typedef
-   * type. Its copy of an anonymous field has its own facts
-   * (genes-f8vc.14.31). Example: for `writer.value` with `writer: Writer`
-   * and `typedef Writer = {> S<Tone>, w: Int}`, the facts of `Writer`'s copy
-   * of `S.value`. An alias (`typedef A = Writer`) leads to the first typedef
-   * whose body is not another typedef, so `a.value` reads the same facts
-   * (review of genes-ts #276).
+   * lazy types and aliases, including aliases to `Null<OtherTypedef>`), or
+   * `null` when the receiver has no typedef type. Its copy of an anonymous
+   * field has its own facts (genes-f8vc.14.31, genes-f8vc.14.42). Example:
+   * for `writer.value` with `writer: Writer` and `typedef Writer = {> S<Tone>,
+   * w: Int}`, the facts of `Writer`'s copy of `S.value`. An alias (`typedef A
+   * = Writer` or `typedef MaybeWriter = Null<Writer>`) leads to the first
+   * typedef whose unwrapped body is not another typedef, so `a.value` reads
+   * the same facts (review of genes-ts #276).
    */
   static function receiverTypedef(type: Type, depth = 0): Null<DefType> {
     if (depth > 32)
@@ -3173,8 +3217,10 @@ class TsModuleEmitter extends JsModuleEmitter {
       case TType(reference, _):
         final definition = reference.get();
         switch definition.type {
-          case TType(_.get() => {pack: [], name: "Null"}, _):
-            definition;
+          case TAbstract(_.get() => {pack: [], name: "Null"}, [inner]) |
+            TType(_.get() => {pack: [], name: "Null"}, [inner]):
+            final next = receiverTypedef(inner, depth + 1);
+            next == null ? definition : next;
           case TType(_, _) | TLazy(_):
             final next = receiverTypedef(definition.type, depth + 1);
             next == null ? definition : next;

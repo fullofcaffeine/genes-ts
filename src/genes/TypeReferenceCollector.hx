@@ -128,10 +128,12 @@ class TypeReferenceCollector {
               '$fieldRule.type-override', field.pos);
             continue;
           }
-          final cachedFieldType = Context.defined('genes.ts') ? genes.ts.SignatureCache.getAnonFieldTsType(field.pos) : null;
+          final cachedFieldType = Context.defined('genes.ts') ? genes.ts.SignatureCache.getAnonFieldTsType(field.pos,
+            null, field.name) : null;
           if (cachedFieldType == null)
-            collect(NullishContract.forField(field).emittedType,
-              '$fieldRule.value', field.pos);
+            genes.ts.SignatureCache.readingAnonField(field.name,
+              () -> collect(NullishContract.forField(field).emittedType,
+                '$fieldRule.value', field.pos));
         }
 
       case TType(ref = _.get() => definition, params):
