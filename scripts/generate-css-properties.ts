@@ -18,7 +18,8 @@ const reactTypes = path.join(repoRoot, "node_modules/@types/react/index.d.ts");
  * What: every property of `React.CSSProperties` becomes one optional Haxe field,
  * the deprecated ones too, because TypeScript accepts them. A property that
  * accepts any number is `NumberLike` (text or a number). Each other property is
- * `String`.
+ * `String`. `@:ts.optional` records that React accepts a missing property but
+ * not `null`.
  *
  * How: the TypeScript checker reads the installed `@types/react`, so the list
  * cannot drift from the declarations that check the generated code. The result
@@ -60,7 +61,7 @@ function generate(): string {
         throw new Error(`Style property ${property.name} accepts no text; add a rule for it`);
       }
       const haxeType = acceptsAny(type, ts.TypeFlags.Number) ? "NumberLike" : "String";
-      return `  @:optional var ${property.name}: ${haxeType};`;
+      return `  @:ts.optional @:optional var ${property.name}: ${haxeType};`;
     })
     .sort();
 

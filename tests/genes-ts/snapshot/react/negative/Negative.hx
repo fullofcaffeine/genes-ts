@@ -100,6 +100,10 @@ typedef StyledProps = {
   @:optional final meta: {@:optional @:native("data-id") final dataId: String;};
 }
 
+typedef NestedNullProps = {
+  final details: {final note: String; final rows: Array<{final id: Int;}>;};
+}
+
 typedef ToneProps = {
   final tone: ButtonTone;
 }
@@ -206,6 +210,10 @@ class Negative {
 
   static function Styled(props: StyledProps): Element {
     return <span style={props.style ?? {}}>styled</span>;
+  }
+
+  static function NestedNullTarget(props: NestedNullProps): Element {
+    return <span>{props.details.note}</span>;
   }
 
   static function ToneButton(props: ToneProps): Element {
@@ -352,6 +360,14 @@ class Negative {
     final value = <div style={on ? {top: 1} : {"--accent": "red"}} />;
     #elseif hxx_negative_native_field_name
     final value = <Styled meta={{dataId: "1"}} />;
+    #elseif hxx_negative_style_null
+    final value = <div style={{color: null}} />;
+    #elseif hxx_negative_nested_null_required
+    final value = <NestedNullTarget details={{note: null, rows: []}} />;
+    #elseif hxx_negative_nested_null_item
+    final value = <NestedNullTarget details={{note: "n", rows: [null]}} />;
+    #elseif hxx_negative_nested_null_cast
+    final value = <NestedNullTarget details={{note: cast null, rows: []}} />;
     #elseif hxx_negative_details_open_type
     final value = <details open="yes">Invalid details</details>;
     #elseif hxx_negative_div_open
