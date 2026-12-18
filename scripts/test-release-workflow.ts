@@ -248,7 +248,7 @@ for (const [name, version] of Object.entries({
   "conventional-changelog-conventionalcommits": "9.3.1",
   "semantic-release": "25.0.6",
   fflate: "0.8.3",
-  semver: "7.8.5",
+  semver: "7.8.6",
 })) {
   assert.equal(
     packageJson.devDependencies[name],
