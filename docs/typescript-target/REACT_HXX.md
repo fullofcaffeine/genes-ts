@@ -1120,6 +1120,21 @@ prop/child mutation, including mutation through a marker-bound alias, with
 coverage is explicit and extensible; it is not a claim that every third-party
 JSX namespace is built in.
 
+### `null` inside a prop object
+
+A `null` inside an inline object or list takes its type from the prop:
+
+```haxe
+typedef Details = {final note:Null<String>; final ratio:Float;}
+
+<Panel details={{note: null, ratio: 1.0}} />
+```
+
+When the field does not accept `null`, the error points at that `null` and names
+the field. A cast `null` and a `Dynamic` value are still rejected. In a generic
+component, write the prop that fixes the type parameter before the prop with the
+`null`.
+
 ### Style objects
 
 `style` takes every property of React's own `CSSProperties` type, with vendor

@@ -344,8 +344,8 @@ class JsxTypeChecker {
                 typeName(value.t) + '`',
                 value.pos);
           } else if (field != null) {
-            rejectUndeclaredFields('$label property `$name`', value,
-              field.type);
+            checkLiteral('$label property `$name`', value, field.type,
+              bindings);
             requireAssignable(value.t, field.type, bindings,
               'GTS-HXX-PROP-002',
               '$label property `$name` expects `'
@@ -904,34 +904,46 @@ class JsxTypeChecker {
   }
 
   /**
-   * Rejects a name in an object literal that the type of the prop lacks.
+   * Compares an inline object or list with the type of its prop, part by part.
    *
-   * Why: Haxe accepts `{"--accent": "red"}`, but it leaves a field out of the
-   * object's type when the name is not a Haxe identifier. The comparison of
-   * types cannot see such a field. It would pass here and fail later in
-   * TypeScript, or not at all in classic JavaScript.
+   * Why: Haxe types `details={{note: null}}` before HXX compares it with the
+   * prop, so the type of the whole value does not say everything:
    *
-   * How: the names in the literal are compared with the declared names, also in
-   * objects and lists inside the literal. A type parameter declares no names,
-   * because its type comes from the literal itself, so it is skipped.
+   * - Haxe leaves a field out of the object's type when the name is not a Haxe
+   *   identifier, such as `{"--accent": "red"}`. The comparison of types cannot
+   *   see such a field. It would pass here and fail later in TypeScript, or not
+   *   at all in classic JavaScript.
+   * - Nothing tells Haxe the type of a `null` inside the value. That type stays
+   *   open, and an open type is rejected, although the prop declares the type.
+   *
+   * How: this visits each object field and list item once. A name that the
+   * prop does not declare is an error. A plain `null` takes its type from the
+   * prop; see `typeNestedNull`. A type parameter is skipped, because its type
+   * comes from the literal itself.
+   *
+   * `typeNulls` is false inside a cast. There the author has already given the
+   * value a type.
    */
-  function rejectUndeclaredFields(label: String, value: TypedExpr,
-      expected: Type): Void {
+  function checkLiteral(label: String, value: TypedExpr, expected: Type,
+      bindings: Map<String, Type>, typeNulls = true): Void {
     final present = withoutAbsence(expected);
     if (present.match(TMono(_)))
       return;
     switch value.expr {
-      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
-        rejectUndeclaredFields(label, inner, present);
+      case TParenthesis(inner) | TMeta(_, inner):
+        checkLiteral(label, inner, present, bindings, typeNulls);
+      case TCast(inner, null):
+        checkLiteral(label, inner, present, bindings, false);
       case TIf(_, whenTrue, whenFalse):
-        rejectUndeclaredFields(label, whenTrue, present);
+        checkLiteral(label, whenTrue, present, bindings, typeNulls);
         if (whenFalse != null)
-          rejectUndeclaredFields(label, whenFalse, present);
+          checkLiteral(label, whenFalse, present, bindings, typeNulls);
       case TArrayDecl(items):
         final element = listElement(present);
         if (element != null)
           for (index => item in items)
-            rejectUndeclaredFields('$label item ' + (index + 1), item, element);
+            checkLiteralPart('$label item ' + (index + 1), item, element,
+              bindings, typeNulls);
       case TObjectDecl(fields):
         final declared = declaredFields(present, 0);
         // `{}` declares no names, and it accepts every object.
@@ -949,11 +961,45 @@ class JsxTypeChecker {
                 '$label has the field `' + field.name + '`, ' + reason,
                 field.expr.pos);
             }
-            rejectUndeclaredFields('$label field `' + field.name + '`',
-              field.expr, target.type);
+            checkLiteralPart('$label field `' + field.name + '`', field.expr,
+              target.allowsUndefined ? target.presentType : target.type,
+              bindings, typeNulls);
           }
       default:
     }
+  }
+
+  function checkLiteralPart(label: String, value: TypedExpr, expected: Type,
+      bindings: Map<String, Type>, typeNulls: Bool): Void {
+    if (typeNulls && value.expr.match(TConst(TNull)))
+      typeNestedNull(label, value, expected, bindings);
+    else
+      checkLiteral(label, value, expected, bindings, typeNulls);
+  }
+
+  /**
+   * Gives a plain `null` inside an inline object or list its type.
+   *
+   * It follows the rule for a `null` that is the whole prop value. Where the
+   * prop accepts it, the open type becomes the declared one. Where it does not,
+   * the error names the field or item. A cast `null`, a `Dynamic` value and any
+   * other open type do not come here, so they are still rejected.
+   *
+   * A type parameter that no earlier prop has fixed is left alone, because
+   * `null` says nothing about it.
+   */
+  function typeNestedNull(label: String, value: TypedExpr, expected: Type,
+      bindings: Map<String, Type>): Void {
+    if (hasUnboundTypeParameter(expected, bindings))
+      return;
+    final declared = substitute(expected, bindings);
+    if (!isAssignable(value.t, declared, bindings, 0, false, true))
+      fail('GTS-HXX-PROP-002',
+        '$label expects `' + typeName(declared) + '` but received `null`',
+        value.pos);
+    // This fills the open type. If it cannot, the type stays open and the
+    // check of the whole prop rejects it.
+    Context.unify(value.t, declared);
   }
 
   /**
