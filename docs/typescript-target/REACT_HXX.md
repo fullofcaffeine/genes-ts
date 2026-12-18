@@ -1183,6 +1183,16 @@ static function Card(props: CardProps): Element
   return <div {...props}>card</div>;
 ```
 
+A component can also take the style properties as props of its own, with a type
+that extends `CSSProperties`. Such a prop can be missing, but it cannot be
+`null`. Convert a `Null<String>` first:
+
+```haxe
+typedef BoxProps = {> CSSProperties, @:optional final label: String;}
+
+<Box color={Undefinable.fromNullable(color)} />
+```
+
 Write a style object inside markup. Elsewhere, a value of the type
 `CSSProperties` takes the text-only properties, but Haxe rejects text or a number
 for a property that takes both, such as `width` (genes-qnps).
