@@ -3038,15 +3038,25 @@ class TsModuleEmitter extends JsModuleEmitter {
     }
   }
 
-  /** Whether target metadata replaced the receiver's emitted local type. */
-  function receiverHasEmittedTypeOverride(expr: TypedExpr): Bool {
+  /** Whether target metadata replaced the receiver's emitted type or an intermediate field's type. */
+  function receiverHasEmittedTypeOverride(expr: TypedExpr, depth = 0): Bool {
+    if (depth > 32)
+      return true;
     return switch expr.expr {
       case TLocal(variable):
         localTsTypeOverrides.exists(variable.id);
+      case TField(next, FAnon(_.get() => parentField)) |
+        TField(next, FInstance(_, _, _.get() => parentField)): explicitFieldTsType(parentField) != null || receiverHasEmittedTypeOverride(next,
+          depth
+          + 1);
+      case TField(_, FStatic(_, _.get() => parentField)):
+        explicitFieldTsType(parentField) != null;
       case TParenthesis(inner) | TMeta(_, inner):
-        receiverHasEmittedTypeOverride(inner);
+        receiverHasEmittedTypeOverride(inner, depth + 1);
       case TCast(inner, null) if (!shouldPreserveImplicitCast(expr)):
-        receiverHasEmittedTypeOverride(inner);
+        receiverHasEmittedTypeOverride(inner, depth + 1);
+      case TCast(inner, t) if (t != null):
+        receiverHasEmittedTypeOverride(inner, depth + 1);
       default:
         false;
     }
@@ -3158,7 +3168,9 @@ class TsModuleEmitter extends JsModuleEmitter {
    * anonymous field access chain (`t.a.value` -> owner `T`, fieldPath
    * `"a.value"`; `writer.value` -> owner `Writer`, fieldPath `"value"`), so
    * `SignatureCache.getAnonFieldTsType` looks up the exact copy key
-   * (genes-f8vc.14.42).
+   * (genes-f8vc.14.42). Unwraps nullability-only `TCast(inner, null)` wrappers
+   * inserted by Haxe for optional/nullable intermediate structure fields after
+   * null checks while preserving explicit cast receiver types on `current.t`.
    */
   static function receiverAnonOwner(receiver: TypedExpr,
       fieldName: String): Null<{
@@ -3184,6 +3196,8 @@ class TsModuleEmitter extends JsModuleEmitter {
         return {owner: owner, fieldPath: path.join('.')};
       }
       switch current.expr {
+        case TCast(inner, null) if (isNullabilityOnlyCast(current.t, inner.t)):
+          current = inner;
         case TField(next, FAnon(_.get() => parentField)):
           path.push(parentField.name);
           current = next;
@@ -3193,6 +3207,69 @@ class TsModuleEmitter extends JsModuleEmitter {
     }
     return null;
     }
+
+  /**
+   * True when an unsafe-form `TCast(inner, null)` only narrows or widens Haxe
+   * `Null<...>` wrappers around the same underlying type, including anonymous
+   * structures (which `TsBoundaryPlan.compareTypes` intentionally fails closed
+   * on).
+   */
+  static function isNullabilityOnlyCast(target: Type, source: Type,
+      depth = 0): Bool {
+    if (depth > 32)
+      return false;
+    if (TsBoundaryPlan.compareTypes(target, source) != Incompatible)
+      return true;
+    final unwrappedTarget = unwrapNullAndLazy(target);
+    final unwrappedSource = unwrapNullAndLazy(source);
+    return switch [unwrappedTarget, unwrappedSource] {
+      case [TAnonymous(targetRef), TAnonymous(sourceRef)]:
+        if (targetRef == sourceRef) true; else {
+          final targetFields = targetRef.get().fields;
+          final sourceFields = sourceRef.get().fields;
+          if (targetFields.length != sourceFields.length)
+            false;
+          else {
+            var same = true;
+            for (index in 0...targetFields.length) {
+              final left = targetFields[index];
+              final right = sourceFields[index];
+              if (left.name != right.name) {
+                same = false;
+                break;
+              }
+              final leftPos = haxe.macro.Context.getPosInfos(left.pos);
+              final rightPos = haxe.macro.Context.getPosInfos(right.pos);
+              if (leftPos.file != rightPos.file
+                || leftPos.min != rightPos.min
+                || leftPos.max != rightPos.max
+                || !isNullabilityOnlyCast(left.type, right.type, depth + 1)) {
+                same = false;
+                break;
+              }
+            }
+            same;
+          }
+        }
+      default:
+        false;
+    };
+  }
+
+  /** Strips outer `TLazy` and `Null<...>` wrappers for structural cast comparisons. */
+  static function unwrapNullAndLazy(type: Type, depth = 0): Type {
+    if (depth > 32)
+      return type;
+    return switch type {
+      case TLazy(resolve):
+        unwrapNullAndLazy(resolve(), depth + 1);
+      case TAbstract(_.get() => {pack: [], name: "Null"}, [inner]) |
+        TType(_.get() => {pack: [], name: "Null"}, [inner]):
+        unwrapNullAndLazy(inner, depth + 1);
+      default:
+        type;
+    };
+  }
 
   /**
    * Returns the typedef of a field access's receiver type (through `Null`,
