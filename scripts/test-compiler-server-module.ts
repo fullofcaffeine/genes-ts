@@ -5233,6 +5233,21 @@ function sharedHolderGroups(): ReadonlyArray<Group> {
  *   `other-modules-typed` for `First` (also on b39e32c9): Genes makes the
  *   next request type each module that a module request typed
  *   (`retypeLater`), so Haxe makes the holder again with its definer.
+ * - `probe9l-extern-only-module-leaves` (`-dce std`, genes-f8vc.14.46):
+ *   `First` drops its only use of the hand-written extern-only module
+ *   `mr.reach.PathExtern`. On 5fa1a48f the preview was accepted with stale
+ *   records that still held `PathExtern`; now a literal edit still previews
+ *   and dropping the only use is `module-may-leave` naming
+ *   `mr.reach.PathExtern`.
+ * - `probe9l-full-drops-holder-definer-dead`,
+ *   `probe9l-full-drops-holder-definer-import`, and
+ *   `probe9l-full-drops-extern-only` (`-dce full`, genes-f8vc.14.46): under
+ *   `-dce full`, `First` stops loading a module with a `genes.ts.Imports`
+ *   holder (via a dead private function or an unused `import` line) or a
+ *   hand-written extern-only module in a dead private function. On 5fa1a48f
+ *   the previews were accepted with stale records; now literal edits still
+ *   preview and dropping the last load is `module-may-leave` naming the
+ *   leaving module.
  */
 function holderReviewGroups(): ReadonlyArray<Group> {
   const importJoin = "genes.ts.Imports.namedImport('node:path', 'join')";
@@ -5405,6 +5420,83 @@ function holderReviewGroups(): ReadonlyArray<Group> {
         { id: "probe9k: then a literal edit of Second, which loads First and its holder (other-modules-typed)",
           apply: () => editSource("mr/reach/Second.hx", "'second '", "'secand '"),
           module: "mr.reach.Second", expect: "other-modules-typed" }
+      ]
+    },
+    {
+      name: "probe9l-extern-only-module-leaves",
+      dce: "std",
+      files: {
+        "mr/Main.hx": mainWith(["trace(a.reach.First.text());"]),
+        "mr/reach/PathExtern.hx": "package mr.reach;\n\n@:jsRequire('node:path')\n"
+          + "extern class PathExtern {\n  static function join(a: String, b: String): String;\n}\n",
+        "a/reach/First.hx": firstWith("  public static function text(): String {\n"
+          + "    return 'first ' + mr.reach.PathExtern.join('a', 'b');\n  }\n")
+      },
+      steps: [
+        { id: "probe9l: literal edit of First while still using PathExtern (preview)",
+          apply: () => editSource("a/reach/First.hx", "'first '", "'firzt '"),
+          module: "a.reach.First", expect: "preview" },
+        { id: "probe9l: First drops its only use of an extern-only module (module-may-leave)",
+          apply: () => editSource("a/reach/First.hx", "mr.reach.PathExtern.join('a', 'b')", "'a/b'"),
+          module: "a.reach.First", expect: "module-may-leave", check: reasonNames("mr.reach.PathExtern") }
+      ]
+    },
+    {
+      name: "probe9l-full-drops-holder-definer-dead",
+      files: {
+        "mr/Main.hx": mainWith(["trace(a.reach.First.text());"]),
+        "mr/reach/HolderMaker.hx": "package mr.reach;\n\nclass HolderMaker {\n"
+          + joinFunction("public static", "helper", "helper") + "}\n",
+        "a/reach/First.hx": firstWith("  public static function text(): String {\n"
+          + "    return 'first';\n  }\n\n"
+          + "  static function unused(): String {\n"
+          + "    return mr.reach.HolderMaker.helper();\n  }\n")
+      },
+      steps: [
+        { id: "probe9l-full-dead: literal edit of First while unused() still loads HolderMaker (preview)",
+          apply: () => editSource("a/reach/First.hx", "'first'", "'firzt'"),
+          module: "a.reach.First", expect: "preview" },
+        { id: "probe9l-full-dead: unused() drops HolderMaker under -dce full (module-may-leave)",
+          apply: () => editSource("a/reach/First.hx", "mr.reach.HolderMaker.helper()", "'local'"),
+          module: "a.reach.First", expect: "module-may-leave", check: reasonNames("mr.reach.HolderMaker") }
+      ]
+    },
+    {
+      name: "probe9l-full-drops-holder-definer-import",
+      files: {
+        "mr/Main.hx": mainWith(["trace(a.reach.First.text());"]),
+        "mr/reach/HolderMaker.hx": "package mr.reach;\n\nclass HolderMaker {\n"
+          + `  public static final JOIN: (String, String) -> String = ${importJoin};\n}\n`,
+        "a/reach/First.hx": "package a.reach;\n\nimport mr.reach.HolderMaker;\n\nclass First {\n"
+          + "  public static function text(): String {\n    return 'first';\n  }\n}\n"
+      },
+      steps: [
+        { id: "probe9l-full-import: literal edit of First while import keeps HolderMaker loaded (preview)",
+          apply: () => editSource("a/reach/First.hx", "'first'", "'firzt'"),
+          module: "a.reach.First", expect: "preview" },
+        { id: "probe9l-full-import: First drops unused import of HolderMaker under -dce full (module-may-leave)",
+          apply: () => editSource("a/reach/First.hx", "import mr.reach.HolderMaker;", "// dropped unused import...."),
+          module: "a.reach.First", expect: "module-may-leave", check: reasonNames("mr.reach.HolderMaker") }
+      ]
+    },
+    {
+      name: "probe9l-full-drops-extern-only",
+      files: {
+        "mr/Main.hx": mainWith(["trace(a.reach.First.text());"]),
+        "mr/reach/PathExtern.hx": "package mr.reach;\n\n@:jsRequire('node:path')\n"
+          + "extern class PathExtern {\n  static function join(a: String, b: String): String;\n}\n",
+        "a/reach/First.hx": firstWith("  public static function text(): String {\n"
+          + "    return 'first';\n  }\n\n"
+          + "  static function unused(): String {\n"
+          + "    return mr.reach.PathExtern.join('a', 'b');\n  }\n")
+      },
+      steps: [
+        { id: "probe9l-full-extern: literal edit of First while unused() still loads PathExtern (preview)",
+          apply: () => editSource("a/reach/First.hx", "'first'", "'firzt'"),
+          module: "a.reach.First", expect: "preview" },
+        { id: "probe9l-full-extern: unused() drops PathExtern under -dce full (module-may-leave)",
+          apply: () => editSource("a/reach/First.hx", "mr.reach.PathExtern.join('a', 'b')", "'a/b'"),
+          module: "a.reach.First", expect: "module-may-leave", check: reasonNames("mr.reach.PathExtern") }
       ]
     }
   ];

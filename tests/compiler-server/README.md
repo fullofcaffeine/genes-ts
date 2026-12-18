@@ -1397,10 +1397,10 @@ whose module no longer makes one of its stored holders is refused
 module and the import, for example `a.reach.First no longer imports join
 from "node:path" (with genes.ts.Imports or a helper that uses it)`. This
 check needs no walk over typed bodies, and it covers only the requested
-module's own holders. A holder also leaves when its definer leaves the
-program: under `-dce std`, `modulesThatMayLeave` covers that, because a
-definer has an output file there; under `-dce full` no rule covers it (see
-the limit below). `mr.Main` names `a.reach.First`
+module's own holders. A holder also leaves when its definer leaves the program: under every `-dce`
+profile, `modulesThatMayLeave` covers both definers and any other stored module
+(including hand-written extern-only modules) that the requested module stops
+loading (genes-f8vc.14.46). `mr.Main` names `a.reach.First`
 before `mr.reach.Second`, so a cold build types `First` first:
 
 - `probe9b-holder-maker-drops-import`: `First` and `Second` both call
@@ -1481,21 +1481,23 @@ before `mr.reach.Second`, so a cold build types `First` first:
   (also on b39e32c9): Genes makes the next request type each module that a
   module request typed (`retypeLater`), so Haxe makes `First`'s holder
   again with it, and a holder with a newer stamp than the stored one never
-  meets an unchanged definer.
-
-Limits (no row in the gate; genes-f8vc.14.46):
-
-- a hand-written module that has no output file, such as an extern class
-  with `@:jsRequire` alone in its file, is not a candidate of
-  `modulesThatMayLeave`. Under `-dce std`, when the requested module drops
-  its only use of such a module, the preview is accepted with records that
-  still hold it (red on b39e32c9 and on fa51ca57; the holder rule of
-  genes-f8vc.14.44 does not cover it);
-- under `-dce full`, no rule covers a module with holders that the
-  requested module stops loading, for example through an unused `import`
-  line or a function that nothing calls. A preview can then be accepted
-  with records that still hold that module and its holders. This is
-  predicted from the code, not shown by a row.
+  meets an unchanged definer;
+- `probe9l-extern-only-module-leaves` (`-dce std`, genes-f8vc.14.46):
+  `First` uses a hand-written extern-only module `mr.reach.PathExtern`
+  (`@:jsRequire('node:path')`). A literal edit still previews; when `First`
+  drops its only use of `PathExtern`, 5fa1a48f accepted a preview whose
+  records still held `PathExtern`, while now it is refused
+  (`module-may-leave` naming `mr.reach.PathExtern`);
+- `probe9l-full-drops-holder-definer-dead`,
+  `probe9l-full-drops-holder-definer-import`, and
+  `probe9l-full-drops-extern-only` (`-dce full`, genes-f8vc.14.46): under
+  `-dce full`, `First` stops loading a module with a `genes.ts.Imports`
+  holder (from a dead private function or an unused `import` line) or a
+  hand-written extern-only module in a dead private function. Literal edits
+  still preview; dropping the last load is refused (`module-may-leave`
+  naming `mr.reach.HolderMaker` or `mr.reach.PathExtern`), because
+  `modulesThatMayLeave` now tracks stored module dependencies and holder
+  definers across every `-dce` profile.
 
 `yarn test` checks the reader of Haxe's list, also its Windows form
 (`tests/haxedependencies/HaxeDependenciesProbe.hx`).

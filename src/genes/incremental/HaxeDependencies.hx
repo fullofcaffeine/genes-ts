@@ -280,8 +280,9 @@ class HaxeDependencies {
 
   /**
    * Makes Haxe write its dependency lists for this request when `wanted`
-   * (a `-dce std` full request with module records, or a `-dce std` module
-   * request), and deletes Genes' own lists of an earlier request.
+   * (a full request with module records or a module request, under every
+   * `-dce` profile; genes-f8vc.14.26, genes-f8vc.14.46), and deletes Genes'
+   * own lists of an earlier request.
    * `ModuleRequest.begin` calls it in every request with the incremental
    * define, before Genes reads the defines (`ModuleRequest.definesKey`).
    *

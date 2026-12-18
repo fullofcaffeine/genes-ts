@@ -488,11 +488,12 @@ and `--macro include(...)` lines with literal arguments. Every other macro
 that adds modules to the program must stay in the module request. See
 `genes.incremental.ProgramRoots` and `tooling/README.md`.
 
-Under `-dce std` a preview is refused when a full build may drop a module's
-file (`module-may-leave`). To know which modules stay, Genes also reads
-Haxe's own list of the modules that each module loads, because the typed
-code no longer names the class of an inline function, an inline constant or
-a macro that it calls. Haxe writes these lists when `-D dump-dependencies`
+Under every `-dce` mode a preview is refused when a full build may drop a
+stored module's file or records (`module-may-leave`), including hand-written
+extern-only modules and modules that define `genes.ts.Imports` holders. To know
+which modules stay, Genes also reads Haxe's own list of the modules that each
+module loads, because the typed code no longer names the class of an inline
+function, an inline constant or a macro that it calls. Haxe writes these lists when `-D dump-dependencies`
 is set, and Genes sets it in the requests that need them. The development
 session gives `-D dump-path=<request folder>/haxe-dependencies`, so Haxe
 writes both lists, the program's and its macro context's, into that folder,

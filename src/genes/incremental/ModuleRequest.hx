@@ -1267,12 +1267,17 @@ class ModuleRequest {
   /**
    * The `-dce std` facts of the stored full request (genes-f8vc.14.7), each
    * read in `afterSave`, before dead-code elimination, and kept when the
-   * full request commits. Empty under any other profile.
+   * full request commits. Except `storedDependencies`, `storedProjectExterns`
+   * and `storedDeclarationFacts` (which are kept under every `-dce` profile),
+   * these are empty outside `-dce std`.
    *
    * - `storedUses`: `DceStdUses.usesOf` of each module that Haxe keeps
    *   whole;
-   * - `storedDependencies`: `DceStdUses.dependenciesOf` of every module of
-   *   the program;
+   * - `storedDependencies`: `DceStdUses.dependenciesOf` plus
+   *   `HaxeDependencies.edges` of every module of the program (under every
+   *   `-dce` profile, genes-f8vc.14.46);
+   * - `storedProjectExterns`: non-standard, non-Genes, non-holder extern-only
+   *   modules of the stored program (genes-f8vc.14.46);
    * - `storedListeners`: for each feature, the kept lines of the fields that
    *   listen to it (`@:ifFeature`, `DceStdUses.listenersOf`);
    * - `storedOpaqueMacros`: the modules with a macro function that is not
@@ -1284,6 +1289,11 @@ class ModuleRequest {
 
   @:persistent static var storedDependencies: Map<String,
     Array<String>> = new Map();
+  @:persistent static var storedProjectExterns: Map<String, Bool> = new Map();
+  @:persistent static var dependencyCache: Map<String, {
+    epochs: String,
+    dependencies: Array<String>
+  }> = new Map();
   @:persistent static var storedListeners: Map<String,
     Array<String>> = new Map();
   @:persistent static var storedOpaqueMacros: Map<String, Bool> = new Map();
@@ -1455,6 +1465,12 @@ class ModuleRequest {
   /** The `-dce std` facts of each module of this request (see `storedUses`). */
   static var requestProfiles: Map<String, ModuleProfile> = new Map();
 
+  /** Module dependencies of this request outside `-dce std` (genes-f8vc.14.46). */
+  static var requestDependencies: Map<String, Array<String>> = new Map();
+
+  /** Non-transparent, non-holder extern-only modules of this request (genes-f8vc.14.46). */
+  static var requestProjectExterns: Map<String, Bool> = new Map();
+
   /**
    * `keptLines` of the requested module's declarations before dead-code
    * elimination, read in `afterSave`: what a module that Haxe keeps whole
@@ -1541,6 +1557,8 @@ class ModuleRequest {
     requestHolders = new Map();
     requestDeclarationFacts = new Map();
     requestProfiles = new Map();
+    requestDependencies = new Map();
+    requestProjectExterns = new Map();
     requestMacroModules = [];
     requestDeclared = null;
     requestPrivateStructure = false;
@@ -1577,10 +1595,10 @@ class ModuleRequest {
     if (!Context.defined(IncrementalRequest.DEFINE))
       return;
     // Before any define is read (`definesKey`): Haxe's own dependency list
-    // for the `module-may-leave` rule, which only `-dce std` has
-    // (genes-f8vc.14.26).
+    // for the `module-may-leave` rule across every `-dce` profile
+    // (genes-f8vc.14.26, genes-f8vc.14.46).
     final listed = IncrementalRequest.descriptor();
-    HaxeDependencies.prepare(Context.definedValue(IncrementalRequest.DEFINE), listed != null && DceStdUses.stdProfile() && (listed.moduleRecords == true
+    HaxeDependencies.prepare(Context.definedValue(IncrementalRequest.DEFINE), listed != null && (listed.moduleRecords == true
       || listed.kind.match(Module(_))));
     // Every request with the define that is not a module request fires the
     // mark of the modules that module requests typed alone, also a request
@@ -3116,14 +3134,12 @@ class ModuleRequest {
           moduleFiles.set(module, Context.getPosInfos(pos).file);
           targetTextsByModule.set(module, []);
           declTextsByModule.set(module, []);
-          if (stdProfile) {
-            typeNamesByModule.set(module, []);
-            final epochs = GenerationChangeSet.epochs(module);
-            macroEpochs.set(module, epochs);
-            final cached = HaxeDependencies.cachedMacroFunction(module, epochs);
-            if (cached != null)
-              macroCached.set(module, cached);
-          }
+          typeNamesByModule.set(module, []);
+          final epochs = GenerationChangeSet.epochs(module);
+          macroEpochs.set(module, epochs);
+          final cached = HaxeDependencies.cachedMacroFunction(module, epochs);
+          if (cached != null)
+            macroCached.set(module, cached);
         } else {
           list.push(type);
           if (!isExternCls)
@@ -3154,18 +3170,15 @@ class ModuleRequest {
             final definer = HaxeDependencies.holderDefiner(cls);
             if (definer != null) {
               requestHolders.set(module, holderFromClass(cls, definer));
-              if (stdProfile)
-                holdersByDefiner.set(definer,
-                  (holdersByDefiner.get(definer) ?? 0) + 1);
+              holdersByDefiner.set(definer,
+                (holdersByDefiner.get(definer) ?? 0) + 1);
             }
-            if (stdProfile) {
-              final names = typeNamesByModule.get(module);
-              if (names != null)
-                names.push(cls.pack.concat([cls.name]).join('.'));
-              if (!macroCached.exists(module) && !macroFound.exists(module)
-                && HaxeDependencies.partsHaveMacroField(parts))
-                macroFound.set(module, true);
-            }
+            final names = typeNamesByModule.get(module);
+            if (names != null)
+              names.push(cls.pack.concat([cls.name]).join('.'));
+            if (!macroCached.exists(module) && !macroFound.exists(module)
+              && HaxeDependencies.partsHaveMacroField(parts))
+              macroFound.set(module, true);
           case TEnum(reference, _):
             final enm = reference.get();
             final module = enm.module;
@@ -3183,11 +3196,9 @@ class ModuleRequest {
             final declTexts = declTextsByModule.get(module);
             if (declTexts != null)
               declTexts.push(walkText);
-            if (stdProfile) {
-              final names = typeNamesByModule.get(module);
-              if (names != null)
-                names.push(enm.pack.concat([enm.name]).join('.'));
-            }
+            final names = typeNamesByModule.get(module);
+            if (names != null)
+              names.push(enm.pack.concat([enm.name]).join('.'));
           case TType(reference, _):
             final def = reference.get();
             final module = def.module;
@@ -3222,8 +3233,7 @@ class ModuleRequest {
             final declTexts = declTextsByModule.get(module);
             if (declTexts != null)
               declTexts.push(walkText);
-            if (stdProfile && !macroCached.exists(module)
-              && !macroFound.exists(module)) {
+            if (!macroCached.exists(module) && !macroFound.exists(module)) {
               final impl = abs.impl;
               if (impl != null) {
                 final impls = abstractImpls.get(module);
@@ -3257,29 +3267,30 @@ class ModuleRequest {
           declTexts.sort(compareStrings);
         requestDeclarationFacts.set(module,
           Context.signature(declTexts.length == 1 ? declTexts[0] : declTexts.join('\n')));
-        if (stdProfile) {
-          final cached = macroCached.get(module);
-          final has = if (cached != null) cached else {
-            var found = macroFound.exists(module);
-            if (!found) {
-              final impls = abstractImpls.get(module);
-              if (impls != null)
-                for (impl in impls)
-                  if (HaxeDependencies.classHasMacroField(impl.get())) {
-                    found = true;
-                    break;
-                  }
-            }
-            HaxeDependencies.rememberMacroFunction(module,
-              macroEpochs.get(module) ?? '', found);
-            found;
+        final cached = macroCached.get(module);
+        final has = if (cached != null) cached else {
+          var found = macroFound.exists(module);
+          if (!found) {
+            final impls = abstractImpls.get(module);
+            if (impls != null)
+              for (impl in impls)
+                if (HaxeDependencies.classHasMacroField(impl.get())) {
+                  found = true;
+                  break;
+                }
           }
-          macroByModule.set(module, has);
+          HaxeDependencies.rememberMacroFunction(module,
+            macroEpochs.get(module) ?? '', found);
+          found;
         }
+        macroByModule.set(module, has);
+        if (externOnlyModules.get(module) == true
+          && !requestHolders.exists(module)
+          && !transparentFile(moduleFiles.get(module)))
+          requestProjectExterns.set(module, true);
       }
-      if (stdProfile)
-        HaxeDependencies.notePreparedModules(moduleFiles, typeNamesByModule,
-          holdersByDefiner, macroByModule);
+      HaxeDependencies.notePreparedModules(moduleFiles, typeNamesByModule,
+        holdersByDefiner, macroByModule);
       factsSeconds += haxe.Timer.stamp() - factsStart;
     }
     // Haxe can load a module from its cache before `beginRequest` made it
@@ -3346,6 +3357,12 @@ class ModuleRequest {
             }
           }
           profileSeconds += haxe.Timer.stamp() - profileStart;
+        } else if (!shapeRefusalBeforePrivateStructure(requestShape, record)) {
+          final profileStart = haxe.Timer.stamp();
+          final deps = DceStdUses.dependenciesOf(module, own,
+            DceStdUses.sourceText(moduleFiles.get(module)));
+          requestDependencies.set(module, deps);
+          profileSeconds += haxe.Timer.stamp() - profileStart;
         }
         final rootStart = haxe.Timer.stamp();
         collectSameBytesCandidates(module, grouped);
@@ -3390,8 +3407,10 @@ class ModuleRequest {
         // never get an output file and are left out.
         final sameKey = storedKey != null
           && storedKey == GenerationChangeSet.sessionKey();
-        if (!sameKey)
+        if (!sameKey) {
           shapeCache = new Map();
+          dependencyCache = new Map();
+        }
         for (module => list in grouped) {
           final epochs = GenerationChangeSet.epochs(module);
           final cached = shapeCache.get(module);
@@ -3424,6 +3443,22 @@ class ModuleRequest {
               continue;
             }
             requestProfiles.set(module, profileOf(module, list, epochs));
+          }
+          profileSeconds += haxe.Timer.stamp() - profileStart;
+        } else {
+          final profileStart = haxe.Timer.stamp();
+          for (module => list in grouped) {
+            final epochs = GenerationChangeSet.epochs(module);
+            final cached = sameKey ? dependencyCache.get(module) : null;
+            if (cached != null && epochs.length > 0 && cached.epochs == epochs) {
+              requestDependencies.set(module, cached.dependencies);
+              continue;
+            }
+            final deps = DceStdUses.dependenciesOf(module, list,
+              DceStdUses.sourceText(moduleFiles.get(module)));
+            requestDependencies.set(module, deps);
+            if (epochs.length > 0)
+              dependencyCache.set(module, {epochs: epochs, dependencies: deps});
           }
           profileSeconds += haxe.Timer.stamp() - profileStart;
         }
@@ -4389,6 +4424,7 @@ class ModuleRequest {
     }
     storedEpochs = seen;
     storedHolders = requestHolders.copy();
+    storedProjectExterns = requestProjectExterns.copy();
     storedTargetFacts = facts;
     final declarationFacts = new Map<String, String>();
     for (module in seen.keys()) {
@@ -4407,6 +4443,8 @@ class ModuleRequest {
     // again with the same code (genes-f8vc.14.8).
     addHaxeDependencies(null);
     profileCache = requestProfiles.copy();
+    if (!DceStdUses.stdProfile())
+      storedDependencies = requestDependencies.copy();
     final nextClassFacts = new Map<String, ModuleClassFacts>();
     final uncachedTypes: Array<Type> = [];
     for (module => own in grouped) {
@@ -4595,6 +4633,7 @@ class ModuleRequest {
     final file = moduleFiles.get(module);
     final content = file == null ? null : typedDigests.get(file);
     final profile = requestProfiles.get(module);
+    final deps = requestDependencies.get(module);
     final shape = requestShape;
     final proven = content != null && content.digest != UNKNOWN_DIGEST
       && content.digest != MISSING_DIGEST;
@@ -4608,6 +4647,8 @@ class ModuleRequest {
       why = 'the shape of $module is not known';
     else if (DceStdUses.stdProfile() && profile == null)
       why = 'the -dce std facts of $module are not known';
+    else if (!DceStdUses.stdProfile() && deps == null)
+      why = 'the dependency facts of $module are not known';
     else if (!GenerationCache.advance(module, entry))
       why = 'the generation cache cannot take the entry of $module';
     if (why != null
@@ -4650,6 +4691,10 @@ class ModuleRequest {
     shapeCache.set(module, {epochs: epochs, shape: shape});
     if (profile != null && DceStdUses.stdProfile())
       profileCache.set(module, profile);
+    else if (deps != null && !DceStdUses.stdProfile()) {
+      storedDependencies.set(module, deps);
+      dependencyCache.remove(module);
+    }
     final classes = classFactsOf(facts.types).get(module);
     if (classes == null)
       storedClassFacts.remove(module);
@@ -5481,7 +5526,8 @@ class ModuleRequest {
         }
       }
     storedUses = uses;
-    storedDependencies = dependencies;
+    if (DceStdUses.stdProfile())
+      storedDependencies = dependencies;
     storedListeners = listeners;
     storedOpaqueMacros = opaque;
     final bases = new Map<String, Bool>();
@@ -5644,6 +5690,8 @@ class ModuleRequest {
     shapeCache = new Map();
     storedUses = new Map();
     storedDependencies = new Map();
+    storedProjectExterns = new Map();
+    dependencyCache = new Map();
     storedListeners = new Map();
     storedOpaqueMacros = new Map();
     storedDeclarationFacts = new Map();
@@ -6019,12 +6067,24 @@ class ModuleRequest {
       if (profile == null || !storedDependencies.exists(module))
         return stop('no-record', 'the -dce std facts of $module are not known');
       final leaving = modulesThatMayLeave(module, profile.dependencies,
-        rootModule);
+        rootModule, true);
       if (leaving.length > 0)
         return stop('module-may-leave',
           'no module that stays in the program is known to load ' +
           leaving.slice(0, 5)
-          .join(', ') + ', so a full build may drop its file');
+          .join(', ') + ', so a full build may drop its file or records');
+    } else {
+      addHaxeDependencies(module);
+      final deps = requestDependencies.get(module);
+      if (deps == null || !storedDependencies.exists(module))
+        return stop('no-record',
+          'the dependency facts of $module are not known');
+      final leaving = modulesThatMayLeave(module, deps, rootModule, false);
+      if (leaving.length > 0)
+        return stop('module-may-leave',
+          'no module that stays in the program is known to load ' +
+          leaving.slice(0, 5)
+          .join(', ') + ', so a full build may drop its records');
     }
     final sameSignature = signatureOf(shape) == signatureOf(record.shape);
     final applies = structuralRuleApplies(module);
@@ -6578,6 +6638,34 @@ class ModuleRequest {
    */
   static function addHaxeDependencies(only: Null<String>): Void {
     final listed = HaxeDependencies.edges(only);
+    if (!DceStdUses.stdProfile()) {
+      final updatedDeps = new Map<String, Array<String>>();
+      for (module => deps in requestDependencies) {
+        if (only != null && module != only)
+          continue;
+        final extra = listed.edges.get(module);
+        if (extra == null || extra.length == 0)
+          continue;
+        final known = new Map<String, Bool>();
+        for (dependency in deps)
+          known.set(dependency, true);
+        final extraDeps = [];
+        for (dependency in extra) {
+          if (known.exists(dependency))
+            continue;
+          known.set(dependency, true);
+          extraDeps.push(dependency);
+        }
+        if (extraDeps.length > 0) {
+          final merged = deps.concat(extraDeps);
+          merged.sort(compareStrings);
+          updatedDeps.set(module, merged);
+        }
+      }
+      for (module => merged in updatedDeps)
+        requestDependencies.set(module, merged);
+      return;
+    }
     final newcomers = [];
     final updated = new Map<String, ModuleProfile>();
     for (module => profile in requestProfiles) {
@@ -6708,9 +6796,9 @@ class ModuleRequest {
   }
 
   /**
-   * Returns the stored modules with an output file that a full build after
-   * the edit may no longer load, sorted: those that no chain of
-   * `DceStdUses.dependenciesOf` reaches from a module that surely stays.
+   * Returns the stored modules that a full build after the edit may no longer
+   * load, sorted: those that no chain of dependencies reaches from a module
+   * that surely stays.
    *
    * What surely stays: every module of this request (its program is a part
    * of the full program), the module of the stored `--main` class, and the
@@ -6720,24 +6808,24 @@ class ModuleRequest {
    * chains use the stored dependencies of every other module and
    * `newDependencies` of the requested one.
    *
-   * Why it is safe: each dependency is a module that Haxe loads with its
-   * dependent, so every module that a chain reaches is loaded. A module that
-   * Haxe loads only for a reason that the list does not hold (an init macro
-   * that loads it by name, which Haxe's own list gives no dependent) is not
-   * reached, and the edit is refused. A module that only an inline call, an
-   * inline constant or a macro call names is reached through Haxe's own list
-   * (`addHaxeDependencies`, genes-f8vc.14.26).
+   * Candidates:
+   * - Under `-dce std` (`checkAllEmitted == true`): every stored emitted
+   *   module (`GenerationCache.storedModules()`) and every stored
+   *   non-transparent, non-holder extern-only module (`storedProjectExterns`,
+   *   genes-f8vc.14.46).
+   * - Under every `-dce` profile: every non-holder module in `storedEpochs`
+   *   that `module` previously reached through `storedDependencies` (including
+   *   hand-written extern-only modules, unemitted typedef or dead modules, and
+   *   modules that define `genes.ts.Imports` holders), plus the definer of any
+   *   stored `genes.ts.Imports` holder (`storedHolders`, genes-f8vc.14.46).
    *
-   * Example: `mr.Card` drops `import mr.OnlyHere;` and nothing else loads
-   * `mr.OnlyHere`: it is returned, because a full build drops
-   * `mr/OnlyHere.ts`.
-   *
-   * A `genes.ts.Imports` holder has no output file and is not a candidate
-   * here: whether it leaves follows from the module that made it
-   * (`droppedHolders`, under every `-dce` profile).
+   * A `genes.ts.Imports` holder itself is not a direct candidate here: whether
+   * it leaves follows from `droppedHolders(module)` when `module` is its
+   * definer, and from its definer staying otherwise.
    */
   static function modulesThatMayLeave(module: String,
-      newDependencies: Array<String>, rootModule: String): Array<String> {
+      newDependencies: Array<String>, rootModule: String,
+      checkAllEmitted: Bool): Array<String> {
     final reached = new Map<String, Bool>();
     final queue: Array<String> = [];
     function visit(name: String): Void {
@@ -6761,10 +6849,48 @@ class ModuleRequest {
         for (edge in edges)
           visit(edge);
     }
-    return [
+    final leaving = new Map<String, Bool>();
+    if (checkAllEmitted) {
       for (name in GenerationCache.storedModules())
-        if (name != rootModule && !reached.exists(name)) name
-    ];
+        if (name != rootModule && !reached.exists(name))
+          leaving.set(name, true);
+      for (name in storedProjectExterns.keys())
+        if (name != rootModule && !reached.exists(name))
+          leaving.set(name, true);
+    }
+    final oldDeps = storedDependencies.get(module);
+    if (oldDeps != null && oldDeps.length > 0) {
+      final oldReached = new Map<String, Bool>();
+      final oldQueue: Array<String> = [];
+      for (edge in oldDeps)
+        if (edge != module && !oldReached.exists(edge)) {
+          oldReached.set(edge, true);
+          oldQueue.push(edge);
+        }
+      var oldIndex = 0;
+      while (oldIndex < oldQueue.length) {
+        final name = oldQueue[oldIndex++];
+        final edges = storedDependencies.get(name);
+        if (edges != null)
+          for (edge in edges)
+            if (edge != module && !oldReached.exists(edge)) {
+              oldReached.set(edge, true);
+              oldQueue.push(edge);
+            }
+      }
+      for (name in oldReached.keys())
+        if (name != rootModule
+          && storedEpochs.exists(name)
+          && !storedHolders.exists(name)
+          && !reached.exists(name))
+          leaving.set(name, true);
+    }
+    for (holder in storedHolders)
+      if (holder.definer != rootModule && !reached.exists(holder.definer))
+        leaving.set(holder.definer, true);
+    final result = [for (name in leaving.keys()) name];
+    result.sort(compareStrings);
+    return result;
   }
 
   /**
@@ -7672,6 +7798,9 @@ class ModuleRequest {
       buffer.add('index dependencies $name '
         + sortedCopy(storedDependencies.get(name) ?? []).join(' ')
         + '\n');
+    buffer.add('index project-externs '
+      + sortedKeys(storedProjectExterns).join(' ')
+      + '\n');
     for (name in sortedKeys([for (key in storedListeners.keys()) key => true]))
       buffer.add('index listeners $name '
         + sortedCopy(storedListeners.get(name) ?? []).join(' | ')
