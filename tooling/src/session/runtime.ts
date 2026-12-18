@@ -403,6 +403,8 @@ interface PendingPreview {
    * when this preview was made. Genes proved the preview against the records
    * of that request, so then the accepted generation of the same sources
    * may change no other Genes file than the files of the settled previews.
+   * Cleared by `#onReplayAuditDifference` when a replay-audit repair may
+   * replace a stale replayed file that was already in the published tree.
    */
   extraCheck: boolean;
 }
@@ -3160,9 +3162,12 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
 
   /**
    * Handles a build whose candidate the Genes rolling replay audit found
-   * stale: reports a `replay-audit` event and builds the same revision again
-   * at once, on the same server (Genes dropped its generation cache, so the
-   * rebuild prints every module). The caller has discarded the candidate.
+   * stale: clears `PendingPreview.extraCheck` (the repair build may replace a
+   * stale replayed file already in the published tree, which is a replay
+   * defect rather than a preview defect), reports a `replay-audit` event, and
+   * builds the same revision again at once, on the same server (Genes dropped
+   * its generation cache, so the rebuild prints every module). The caller has
+   * discarded the candidate.
    *
    * When a module of this difference was also in the last one, with no clean
    * audit of it in between, the defect stays. The session then reports
@@ -3170,6 +3175,7 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
    * so that the defect cannot make every later build run twice.
    */
   #onReplayAuditDifference(revision: number, modules: readonly string[]): void {
+    for (const pending of this.#pendingPreviews.values()) pending.extraCheck = false;
     const repeated = modules.some((module) => this.#auditSuspects.has(module));
     if (repeated) {
       this.#reuseActive = false;
@@ -3235,6 +3241,7 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
    */
   #requestRepair(freshCache: boolean): void {
     if (this.#closing !== null) return;
+    this.#publishedIsLastProgram = false;
     this.#loop.request(
       Object.freeze({
         revision: this.#newestRevision,

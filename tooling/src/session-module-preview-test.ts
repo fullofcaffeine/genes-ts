@@ -117,6 +117,11 @@ interface ProgramStep {
   readonly started?: Deferred<void>;
   /** The request waits for this, or for its abort signal. */
   readonly hold?: Deferred<void>;
+  /** Optional replay-audit outcome written to the generation report. */
+  readonly replayAudit?: {
+    readonly audited?: readonly string[];
+    readonly differing?: readonly string[];
+  };
 }
 
 /** One module request of the controlled compiler. */
@@ -261,6 +266,18 @@ class PreviewCompiler implements SessionCompiler {
         [path.basename(invocation.candidateOutputFile)]: "export const entry = true;\n",
         ...(step.files ?? this.tree),
       });
+      if (step.replayAudit !== undefined) {
+        writeFileSync(
+          `${this.#descriptorPath(invocation)}.report.json`,
+          JSON.stringify({
+            audit: {
+              audited: step.replayAudit.audited ?? [],
+              mismatches: (step.replayAudit.differing ?? []).map((module) => ({ module })),
+            },
+          }),
+          "utf8",
+        );
+      }
       return this.process === null ? { mode: "connected" } : { mode: "connected", process: this.process };
     } finally {
       this.#end(invocation, started);
@@ -972,6 +989,97 @@ await withHarness("other-file-changed", async (harness) => {
     readonly otherChangedPaths: readonly string[];
   };
   assert.deepEqual(record.otherChangedPaths, ["src-gen/ui/Card.ts"]);
+});
+
+// --- A replay-audit repair with a clean pending preview (genes-f8vc.14.15) --
+// Generation 1 published a stale replayed file (`ui/Card.ts`). Revision 2
+// previews `ui.Button` cleanly, then its program candidate hits a replay-audit
+// difference on `ui.Card`. The automatic repair rebuild changes `ui/Card.ts`
+// to the repaired bytes: that change comes from replay, not from `ui.Button`'s
+// preview, so `ui.Button` must settle as `preview-confirmed`, not `differs`.
+await withHarness("replay-audit-repair-preserves-clean-preview", async (harness) => {
+  harness.compiler.tree = {
+    "ui/Button.ts": "export const button = 23;\n",
+    "ui/Card.ts": "export const card = 'repaired';\n",
+  };
+  harness.compiler.moduleSteps.push({
+    kind: "preview",
+    files: { "ui/Button.ts": "export const button = 23;\n" },
+  });
+  harness.compiler.programSteps.push(
+    {
+      files: {
+        "ui/Button.ts": "export const button = 23;\n",
+        "ui/Card.ts": "export const card = 1;\n",
+      },
+      replayAudit: { audited: ["ui.Card"], differing: ["ui.Card"] },
+    },
+    {
+      files: {
+        "ui/Button.ts": "export const button = 23;\n",
+        "ui/Card.ts": "export const card = 'repaired';\n",
+      },
+    },
+  );
+  harness.save(BUTTON, "package ui;\nclass Button { static var v = 23; }\n");
+  await harness.session.waitForIdle();
+  assert.deepEqual(
+    bodies(harness, "output-check").map((event) => event.outputCheck),
+    [{ check: "replay-audit", revision: 2, result: "differs", modules: ["ui.Card"] }],
+  );
+  assert.deepEqual(bodies(harness, "preview-confirmed"), [{
+    kind: "preview-confirmed", revision: 2, module: "ui.Button", generation: 2,
+    paths: ["src-gen/ui/Button.ts"],
+  }]);
+  assert.deepEqual(bodies(harness, "preview-corrected"), []);
+  assert.deepEqual(harness.session.inspect().modulePreview, { differences: 0, stoppedModules: [] });
+  assert.equal(existsSync(path.join(harness.root, ".genes/dev/preview-evidence")), false);
+  assert.equal(
+    readFileSync(path.join(harness.root, "src-gen/ui/Card.ts"), "utf8"),
+    "export const card = 'repaired';\n",
+  );
+});
+
+// Clearing `extraCheck` on replay-audit repair must still detect when the
+// pending preview's own file differs from the accepted repair result, without
+// blaming the unrelated repaired file in `paths` or `otherChangedPaths`.
+await withHarness("replay-audit-repair-still-catches-own-preview-difference", async (harness) => {
+  harness.compiler.tree = {
+    "ui/Button.ts": "export const button = 24;\n",
+    "ui/Card.ts": "export const card = 'repaired';\n",
+  };
+  harness.compiler.moduleSteps.push({
+    kind: "preview",
+    files: { "ui/Button.ts": "export const button = 'wrong';\n" },
+  });
+  harness.compiler.programSteps.push(
+    {
+      files: {
+        "ui/Button.ts": "export const button = 24;\n",
+        "ui/Card.ts": "export const card = 1;\n",
+      },
+      replayAudit: { audited: ["ui.Card"], differing: ["ui.Card"] },
+    },
+    {
+      files: {
+        "ui/Button.ts": "export const button = 24;\n",
+        "ui/Card.ts": "export const card = 'repaired';\n",
+      },
+    },
+  );
+  harness.save(BUTTON, "package ui;\nclass Button { static var v = 24; }\n");
+  await harness.session.waitForIdle();
+  assert.deepEqual(bodies(harness, "preview-confirmed"), []);
+  assert.deepEqual(bodies(harness, "preview-corrected"), [{
+    kind: "preview-corrected", revision: 2, module: "ui.Button", generation: 2,
+    paths: ["src-gen/ui/Button.ts"], cause: "differs",
+  }]);
+  assert.deepEqual(harness.session.inspect().modulePreview, { differences: 1, stoppedModules: ["ui.Button"] });
+  const evidence = path.join(harness.root, ".genes/dev/preview-evidence");
+  const record = JSON.parse(readFileSync(path.join(evidence, readdirSync(evidence)[0]!, "evidence.json"), "utf8")) as {
+    readonly otherChangedPaths: readonly string[];
+  };
+  assert.deepEqual(record.otherChangedPaths, []);
 });
 
 // --- A late preview: a save while the module request runs ------------------
