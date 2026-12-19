@@ -4339,7 +4339,7 @@ class TsModuleEmitter extends JsModuleEmitter {
     }
     if (expected != null
       && !typeAllowsNull(expected)
-      && typeAllowsNull(expr.t)
+      && typeAllowsNull(numberSource(expr).t)
       && !isNarrowedNonNull(expr)) {
       // Haxe is not null-safe by default and can intentionally place a nullable
       // value into a non-null anonymous field. Preserve the runtime value while
@@ -4350,6 +4350,21 @@ class TsModuleEmitter extends JsModuleEmitter {
       return;
     }
     emitValueWithExpectedType(expected, expr);
+  }
+
+  /**
+   * Returns the number that Haxe turns into a `Float` for its destination.
+   *
+   * Haxe does this with a cast of type `Float`, even when the `Int` can be null.
+   */
+  static function numberSource(expr: TypedExpr): TypedExpr {
+    return switch expr.expr {
+      case TCast(inner, null)
+        if (isNumberLike(expr.t) && isNumberLike(inner.t)):
+        inner;
+      default:
+        expr;
+    }
   }
 
   static function typeUsesTypeParameter(type: Type): Bool {

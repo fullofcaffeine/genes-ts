@@ -28,17 +28,20 @@ color(((props.plain ?? null))!);
 
 The `!` changes nothing at runtime. It removes only the null, so TypeScript
 still compares the two types and reports any other difference. The folder
-`src-rejected` has two such values: a structure whose TypeScript type allows
-fewer numbers, and a string that a `cast` passes as a number.
+`src-rejected` has such values: a structure whose TypeScript type allows fewer
+numbers, and a string that a `cast` passes as a number.
+
+A field of an object literal already had this `!`, but not when the field is a
+`Float` and the value an optional `Int`.
 
 A value gets no assertion when it cannot be null, when a condition has already
 excluded `null`, when the destination accepts `null`, or when its type is
 `Dynamic`.
 
-An optional `Int` for a `Float` still fails in a field of an object literal and
-for a type parameter `T: Float`. Other types that differ also keep their error,
-for example `Null<Int>` for `EitherType<Int, String>`. TypeScript can accept null for such a type although
-the Haxe type does not say so, as it does for a React node.
+A nullable value still fails for a type parameter with a constraint, such as
+`T: Float`. Other types that differ also keep their error, for example
+`Null<Int>` for `EitherType<Int, String>`. TypeScript can accept null for such a
+type although the Haxe type does not say so, as it does for a React node.
 
 Run `node tests/genes-ts/repros/nullable-structure/check.mjs` with the
 repository Haxe toolchain on `PATH`. The main TypeScript acceptance harness

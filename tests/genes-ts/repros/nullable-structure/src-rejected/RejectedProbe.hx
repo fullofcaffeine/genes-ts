@@ -3,6 +3,7 @@
 typedef Strict = {@:optional final width: Int;}
 
 typedef Loose = {@:optional final width: Int;}
+typedef Size = {final value: Float;}
 
 typedef Props = {
   @:optional final loose: Loose;
@@ -17,9 +18,13 @@ class RejectedProbe {
   static function half(value: Float): Float
     return value / 2;
 
+  static function width(size: Size): Float
+    return size.value;
+
   static function main() {
     final props: Props = {loose: {width: 4}, name: "four"};
     trace(strict(props.loose));
     trace(half(cast props.name));
+    trace(width({value: cast props.name}));
   }
 }

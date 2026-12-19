@@ -15,6 +15,9 @@ class Named {
     this.color = color;
 }
 
+typedef Sizes = {final width: Float; final steps: Int;}
+typedef Card = {final shown: Shown;}
+
 typedef Props = {
   @:optional final named: Named;
   @:optional final plain: Plain;
@@ -103,6 +106,9 @@ class NullableStructureProbe {
   static function built(props: Props): Holder
     return new Holder(props.count, props.plain);
 
+  static function fields(props: Props): Sizes
+    return {width: props.count, steps: props.count};
+
   // Both sides have the same named type, so the assertion names it.
 
   static function sameReturned(props: Props): Named
@@ -135,8 +141,17 @@ class NullableStructureProbe {
   static function wider(value: Int): Float
     return half(value);
 
+  static function presentField(value: Int): Sizes
+    return {width: value, steps: value};
+
   static function shown(props: Props): String
     return show(props.count);
+
+  static function shownField(props: Props): Card
+    return {shown: props.count};
+
+  static function opaqueField(value: Dynamic): Sizes
+    return {width: value, steps: 1};
 
   static function opaque(value: Dynamic): String
     return color(value) + half(value.size);
@@ -168,6 +183,7 @@ class NullableStructureProbe {
       Std.string(generic(props.count)),
       Std.string(holder.size),
       color(holder.plain),
+      Std.string(fields(props).width),
       sameReturned(props).color,
       sameInitial(props),
       sameAssigned(props),
@@ -175,7 +191,10 @@ class NullableStructureProbe {
       color(nullable(props)),
       present({}),
       Std.string(wider(3)),
+      Std.string(presentField(8).width),
       shown(props),
+      show(shownField(props).shown),
+      Std.string(opaqueField(7).width),
       opaque({
         color: "grey",
         size: 6
