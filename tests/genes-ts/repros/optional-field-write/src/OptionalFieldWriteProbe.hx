@@ -55,6 +55,14 @@ class OptionalFieldWriteProbe {
   static function literal(options: Options): Void
     options.color = "red";
 
+  static function guarded(options: Options, name: Null<String>): Void
+    if (name != null)
+      options.color = name;
+
+  static function guardedLine(options: Options, line: Null<String>): Void
+    if (line != null)
+      options.line = line;
+
   static function present(options: Options, name: String): Void
     options.color = name;
 
@@ -97,6 +105,9 @@ class OptionalFieldWriteProbe {
       stored(other),
       after(options -> inCallback(options, ["one", null])),
       after(literal),
+      after(options -> guarded(options, null)),
+      after(options -> guarded(options, "new")),
+      after(options -> guardedLine(options, "thin")),
       after(options -> present(options, "new")),
       after(options -> plainField(options, null))
     ];

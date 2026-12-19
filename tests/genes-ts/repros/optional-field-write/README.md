@@ -28,7 +28,8 @@ An assignment now follows the rule of an object literal:
 options.color = (name ?? undefined);
 ```
 
-A value that cannot be null stays as it is. So does a field without
+A value that cannot be null stays as it is, also after a check such as
+`if (name != null) options.color = name`. So does a field without
 `@:ts.optional`, because its TypeScript type has `null`.
 
 An assignment that is itself used as a value, such as

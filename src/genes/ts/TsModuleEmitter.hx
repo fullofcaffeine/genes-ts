@@ -3807,7 +3807,7 @@ class TsModuleEmitter extends JsModuleEmitter {
           write(')');
         }
       case TBinop(op = OpAssign, lhs, rhs)
-        if (storesUndefined(lhs) && mayEmitNull(rhs)):
+        if (storesUndefined(lhs) && mayEmitNull(rhs) && !isNarrowedNonNull(rhs)):
         emitAssignmentTargetForOperation(e, lhs);
         writeSpace();
         writeBinop(op);
@@ -4380,7 +4380,7 @@ class TsModuleEmitter extends JsModuleEmitter {
   }
 
   function emitAssignedValue(target: TypedExpr, value: TypedExpr): Void {
-    if (storesUndefined(target))
+    if (storesUndefined(target) && !isNarrowedNonNull(value))
       emitNullAsUndefined(target.t, value);
     else
       emitValueWithExpectedType(target.t, value);
