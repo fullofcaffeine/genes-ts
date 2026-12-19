@@ -71,23 +71,23 @@ class ProviderSchemaProbe {
     final one = new JsxTypeChecker(catalog);
     final two = new JsxTypeChecker(catalog);
     if (one.intrinsics.get("x-closed")
-      .schema != two.intrinsics.get("x-closed")
-      .schema)
+      .schema() != two.intrinsics.get("x-closed")
+      .schema())
       throw "A closed typedef must be validated once per generation";
     Sys.println("Provider schema probe: closed typedef shared");
     if (one.intrinsics.get("x-open")
-      .schema == two.intrinsics.get("x-open")
-      .schema)
+      .schema() == two.intrinsics.get("x-open")
+      .schema())
       throw "A typedef with an inference variable must not be shared";
     Sys.println("Provider schema probe: open typedef rebuilt");
     final alone = new JsxTypeChecker();
     if (alone.intrinsics.get("x-closed")
-      .schema == one.intrinsics.get("x-closed")
-      .schema)
+      .schema() == one.intrinsics.get("x-closed")
+      .schema())
       throw "A checker without a catalog must build its own schemas";
     Sys.println("Provider schema probe: no catalog, nothing shared");
-    final plain = hintType(one.intrinsics.get("x-closed").schema.fields);
-    final policy = hintType(one.intrinsics.get("x-policy").schema.fields);
+    final plain = hintType(one.intrinsics.get("x-closed").schema().fields);
+    final policy = hintType(one.intrinsics.get("x-policy").schema().fields);
     if (plain != "Null<String>" || policy != "String")
       throw 'Optional-value policy must keep its own schema; received $plain and $policy';
     Sys.println("Provider schema probe: policy schema kept separate");

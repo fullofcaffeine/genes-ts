@@ -36,7 +36,10 @@ private typedef JsxPrefixContract = {
 
 private typedef JsxIntrinsicContract = {
   var name: String;
-  var schema: JsxPropSchema;
+
+  /** Returns the checked property schema; the first call builds it. */
+  var schema: () -> JsxPropSchema;
+
   var prefixes: Array<JsxPrefixContract>;
   var pos: Position;
 }
@@ -246,8 +249,8 @@ class JsxTypeChecker {
                 'Add it to a typed intrinsic provider or correct the tag name',
                 expression.pos);
             final nestedChildrenSupplyRequiredProperty = validateProps('<$name>',
-              contract.schema, contract.prefixes, props, children,
-              [], expression.pos);
+              contract.schema(), contract.prefixes, props,
+              children, [], expression.pos);
             {
               componentPropsType: null,
               nestedChildrenSupplyRequiredProperty: nestedChildrenSupplyRequiredProperty
@@ -1037,11 +1040,18 @@ class JsxTypeChecker {
       if (path.length == 0)
         fail('GTS-HXX-SCHEMA-001', 'Intrinsic provider paths cannot be empty',
           Context.currentPos());
-      loadIntrinsicProvider(path);
+      loadIntrinsicProvider(path, configured != null);
     }
   }
 
-  function loadIntrinsicProvider(path: String): Void {
+  /**
+   * Reads the tags of one provider.
+   *
+   * With `checkAll`, the types of all tags are checked now, used or not. The
+   * bundled provider has many types, and a repository test checks them, so a
+   * build that configures no provider reads only the types of its own tags.
+   */
+  function loadIntrinsicProvider(path: String, checkAll: Bool): Void {
     final type = resolveAliases(TypedModuleInventory.typeByPath(path));
     final classType = switch type {
       case TInst(classRef, _): classRef.get();
@@ -1106,10 +1116,21 @@ class JsxTypeChecker {
           'Intrinsic `' + entry.name + '` is declared by ' +
           'more than one provider',
           entry.pos);
+      var known: Null<JsxPropSchema> = null;
+      final schema = () -> {
+        final earlier = known;
+        if (earlier != null)
+          return earlier;
+        final built = intrinsicSchema(entry.name, entry.type, entry.pos,
+          optionalValuesAllowUndefined, declaredSchemas);
+        known = built;
+        return built;
+      };
+      if (checkAll)
+        schema();
       intrinsics.set(entry.name, {
         name: entry.name,
-        schema: intrinsicSchema(entry.name, entry.type, entry.pos,
-          optionalValuesAllowUndefined, declaredSchemas),
+        schema: schema,
         prefixes: localPrefixes,
         pos: entry.pos
       });
@@ -1120,9 +1141,10 @@ class JsxTypeChecker {
    * Returns one tag's property schema, built once per declared typedef.
    *
    * Why: a provider normally gives many tags the same property typedef. In the
-   * default provider, about half of the tags are plain `HtmlProps`. Building and safety-checking that same typedef once
-   * for every tag was the largest measured cost of a module that contains
-   * HXX, and every such module pays it again.
+   * default provider, about half of the tags are plain `HtmlProps`. Building
+   * and safety-checking that same typedef once for every tag was the largest
+   * measured cost of a module that contains HXX, and every such module pays it
+   * again.
    *
    * What: tags whose static field has the same typedef with no type
    * arguments share one validated `JsxPropSchema`. Every other declared
@@ -1133,6 +1155,9 @@ class JsxTypeChecker {
    *   tags of that provider.
    * - `generationSchemas` lives for one output generation and serves later
    *   checkers, which belong to other modules or to a rebuilt plan.
+   *
+   * The bundled types are built at the first use of a tag. They are closed, so
+   * a later build gives the same result; see `loadIntrinsicProvider`.
    *
    * How, within one load: that loop reads compiler types and never unifies,
    * so a second build of the same typedef inside it could only repeat the

@@ -793,8 +793,10 @@ the result to every tag that names it, so all bundled tags typed
 modules that load the provider later, so an application with many HXX modules
 checks each such typedef once. A tag declared with an inline structure, a
 class, or a typedef with type arguments is checked by itself, in every module.
-The result is the same in all cases: every declaration is checked, used or
-not, and the first tag that names a weak typedef reports it.
+The result is the same in all cases. With a provider list, every declaration is
+checked, used or not, and the first tag that names a weak typedef reports it.
+Without one, a build reads only the bundled types of the tags that it uses; a
+test of Genes checks all of them.
 
 Only the checked properties of a typedef are kept between modules. Tag names,
 attribute prefixes, and the provider policy are read again for each module. A

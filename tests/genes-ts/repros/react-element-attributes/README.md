@@ -35,6 +35,9 @@ The complete list is in `check.mjs`.
 3. It makes sure that a wrong type, an attribute of another element, an obsolete
    attribute, and a ref or a handler for another element are still rejected.
 
+4. It checks the types of all bundled tags, also of those that it does not use.
+   An ordinary build reads only the types of its own tags, to stay fast.
+
 Run `yarn build:scripts`, then
 `node tests/genes-ts/repros/react-element-attributes/check.mjs` with the
 repository Haxe toolchain on `PATH`. The main TypeScript acceptance harness also

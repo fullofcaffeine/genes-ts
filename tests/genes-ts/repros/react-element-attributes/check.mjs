@@ -74,6 +74,9 @@ for (const output of ["tsx", "element"]) {
   run("haxe", [`${relative}/build-${output}.hxml`]);
   runTypeScriptMatrix(["-p", `${relative}/tsconfig.${output}.json`]);
 }
+// A build without a provider list reads only the types of its own tags. With a
+// list, HXX checks each type, so this build checks all bundled ones.
+run("haxe", [`${relative}/build-classic.hxml`, "-D", "genes.react.jsx_intrinsic_providers=genes.react.IntrinsicElements"]);
 run("haxe", [`${relative}/build-classic.hxml`]);
 const [tsx, element, classic] = ["tsx-runtime", "element-runtime", "classic"]
   .map((output) => run(process.execPath, [`${relative}/out/${output}/index.js`]));
