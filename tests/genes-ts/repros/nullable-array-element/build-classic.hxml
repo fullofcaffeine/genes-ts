@@ -1,0 +1,4 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/nullable-array-element/src
+-main NullableElementProbe
+-js tests/genes-ts/repros/nullable-array-element/out/classic/index.js

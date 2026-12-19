@@ -3588,13 +3588,13 @@ class TsModuleEmitter extends JsModuleEmitter {
         final expected = currentExpectedValueType;
         emitValue(cond);
         write(' ? ');
-        emitConditionBranch(thenExpr, expected);
+        emitPart(thenExpr, expected);
         write(' : ');
         switch elseExpr {
           case null:
             write('null');
           case branch:
-            emitConditionBranch(branch, expected);
+            emitPart(branch, expected);
         }
       case TField(_, field)
         if (StdlibTypeOverrides.needsArrayBufferAssertion(e.t, field)):
@@ -3618,10 +3618,11 @@ class TsModuleEmitter extends JsModuleEmitter {
     }
   }
 
-  function emitConditionBranch(branch: TypedExpr, expected: Null<Type>): Void {
-    final bridge = boundaryPlan == null ? null : boundaryPlan.branchBridge(branch);
+  /** Prints a branch of a condition or an array element. */
+  function emitPart(value: TypedExpr, expected: Null<Type>): Void {
+    final bridge = boundaryPlan == null ? null : boundaryPlan.partBridge(value);
     if (bridge == null) {
-      emitValueWithExpectedType(expected, branch);
+      emitValueWithExpectedType(expected, value);
       return;
     }
     write(runtimeTypeAccessor(TypeUtil.registerType));
@@ -3630,6 +3631,11 @@ class TsModuleEmitter extends JsModuleEmitter {
     write('>(');
     emitValueWithExpectedType(null, bridge.source);
     write(')');
+  }
+
+  override function emitArrayElement(value: TypedExpr,
+      expected: Null<Type>): Void {
+    emitPart(value, expected);
   }
 
   override public function emitExpr(e: TypedExpr) {

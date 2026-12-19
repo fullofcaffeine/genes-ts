@@ -1123,7 +1123,7 @@ class ExprEmitter extends Emitter {
         write('[');
         final elementType = arrayElementType(currentExpectedValueType) ?? arrayElementType(e.t);
         for (e in join(el, write.bind(', ')))
-          emitValueWithExpectedType(elementType, e);
+          emitArrayElement(e, elementType);
         write(']');
       case TThrow(e):
         write('throw ');
@@ -2057,6 +2057,11 @@ class ExprEmitter extends Emitter {
     currentExpectedValueType = expected;
     emitValue(expr);
     currentExpectedValueType = previous;
+  }
+
+  /** Prints one element of an array literal. The TypeScript emitter adds types. */
+  function emitArrayElement(value: TypedExpr, expected: Null<Type>): Void {
+    emitValueWithExpectedType(expected, value);
   }
 
   function emitFunctionBody(f: TFunc) {

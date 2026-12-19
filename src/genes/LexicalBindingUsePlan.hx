@@ -1202,8 +1202,10 @@ private final class LexicalBindingUsePlanBuilder {
       default:
         false;
     };
-    final needsBranchBridge = switch expression.expr {
-      case TIf(_, left, right) if (right != null): boundary.branchBridge(left) != null || boundary.branchBridge(right) != null;
+    final needsPartBridge = switch expression.expr {
+      case TArrayDecl(values):
+        Lambda.exists(values, value -> boundary.partBridge(value) != null);
+      case TIf(_, left, right) if (right != null): boundary.partBridge(left) != null || boundary.partBridge(right) != null;
       default:
         false;
     };
@@ -1215,7 +1217,7 @@ private final class LexicalBindingUsePlanBuilder {
       || boundary.constructor(expression) != null
       || boundary.returnBridge(expression) != null
       || boundary.assignmentBridge(expression) != null
-      || needsBranchBridge
+      || needsPartBridge
       || boundary.hostCallbackBridge(expression) != null
       || boundary.runtimeByteCacheRead(expression) != null;
     if (needsRegister)

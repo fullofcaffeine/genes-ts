@@ -41,6 +41,7 @@ enum abstract TsBoundarySite(String) to String {
   var VariableInitializer = "variable-initializer";
   var AssignmentRhs = "assignment-rhs";
   var ConditionBranch = "condition-branch";
+  var ArrayElement = "array-element";
   var CallArgument = "call-argument";
   var ConstructorArgument = "constructor-argument";
   var EnumConstructorArgument = "enum-constructor-argument";
@@ -395,7 +396,7 @@ class TsBoundaryPlan {
   final returnBridges: ObjectMap<TypedExpr, TsValueBridge>;
   final initializerBridges: ObjectMap<TypedExpr, TsValueBridge>;
   final assignmentBridges: ObjectMap<TypedExpr, TsValueBridge>;
-  final branchBridges: ObjectMap<TypedExpr, TsValueBridge>;
+  final partBridges: ObjectMap<TypedExpr, TsValueBridge>;
   final hostCallbackBridges: ObjectMap<TypedExpr, TsHostCallbackBridge>;
   final runtimeGuardBridges: ObjectMap<TypedExpr, TsRuntimeGuardBridge>;
   final runtimeGuardDecisions: Array<TsRuntimeGuardBridge>;
@@ -477,7 +478,7 @@ class TsBoundaryPlan {
       returnBridges: ObjectMap<TypedExpr, TsValueBridge>,
       initializerBridges: ObjectMap<TypedExpr, TsValueBridge>,
       assignmentBridges: ObjectMap<TypedExpr, TsValueBridge>,
-      branchBridges: ObjectMap<TypedExpr, TsValueBridge>,
+      partBridges: ObjectMap<TypedExpr, TsValueBridge>,
       hostCallbackBridges: ObjectMap<TypedExpr, TsHostCallbackBridge>,
       runtimeGuardBridges: ObjectMap<TypedExpr, TsRuntimeGuardBridge>,
       runtimeGuardDecisions: Array<TsRuntimeGuardBridge>,
@@ -498,7 +499,7 @@ class TsBoundaryPlan {
     this.returnBridges = returnBridges;
     this.initializerBridges = initializerBridges;
     this.assignmentBridges = assignmentBridges;
-    this.branchBridges = branchBridges;
+    this.partBridges = partBridges;
     this.hostCallbackBridges = hostCallbackBridges;
     this.runtimeGuardBridges = runtimeGuardBridges;
     this.runtimeGuardDecisions = runtimeGuardDecisions.copy();
@@ -561,9 +562,9 @@ class TsBoundaryPlan {
     return assignmentBridges.get(expression);
   }
 
-  /** Returns the bridge for this exact branch of a condition. */
-  public function branchBridge(branch: TypedExpr): Null<TsValueBridge> {
-    return branchBridges.get(branch);
+  /** Returns the bridge for this branch of a condition or array element. */
+  public function partBridge(value: TypedExpr): Null<TsValueBridge> {
+    return partBridges.get(value);
   }
 
   /** Returns the exact native-host callback decision for this assignment. */
@@ -691,7 +692,7 @@ private class TsBoundaryPlanBuilder {
   final returnBridges = new ObjectMap<TypedExpr, TsValueBridge>();
   final initializerBridges = new ObjectMap<TypedExpr, TsValueBridge>();
   final assignmentBridges = new ObjectMap<TypedExpr, TsValueBridge>();
-  final branchBridges = new ObjectMap<TypedExpr, TsValueBridge>();
+  final partBridges = new ObjectMap<TypedExpr, TsValueBridge>();
   final hostCallbackBridges = new ObjectMap<TypedExpr, TsHostCallbackBridge>();
   final runtimeGuardBridges = new ObjectMap<TypedExpr, TsRuntimeGuardBridge>();
   final runtimeGuardDecisions = new Array<TsRuntimeGuardBridge>();
@@ -760,10 +761,10 @@ private class TsBoundaryPlanBuilder {
     return new TsBoundaryPlan(enumCalls, enumDecisions, enumReferences,
       enumReferenceDecisions, enumPayloadReads, enumPayloadReadDecisions,
       calls, callDecisions, constructors, constructorDecisions, returnBridges,
-      initializerBridges, assignmentBridges, branchBridges,
-      hostCallbackBridges, runtimeGuardBridges, runtimeGuardDecisions,
-      runtimeByteCacheReads, runtimeByteCacheReadDecisions,
-      retaggedLocalReads, valueBridges, nameStructureLocals());
+      initializerBridges, assignmentBridges, partBridges, hostCallbackBridges,
+      runtimeGuardBridges, runtimeGuardDecisions, runtimeByteCacheReads,
+      runtimeByteCacheReadDecisions, retaggedLocalReads, valueBridges,
+      nameStructureLocals());
   }
 
   /**
@@ -878,8 +879,12 @@ private class TsBoundaryPlanBuilder {
         visit(inner, expected, currentReturn, sourceReturn, sourceExpected);
       case TArrayDecl(values):
         final element = arrayElement(expected);
-        for (value in values)
+        final target = element ?? arrayElement(expression.t);
+        for (value in values) {
+          planValueBridge(expression, ArrayElement, erasedCastSource(value),
+            target, partBridges, value);
           visit(value, element, currentReturn, sourceReturn);
+        }
       case TField(receiver, field):
         planRuntimeByteCacheRead(expression, receiver, field, expected);
         visit(receiver, null, currentReturn, sourceReturn);
@@ -1690,7 +1695,7 @@ private class TsBoundaryPlanBuilder {
       return;
     final bridge = new TsValueBridge(condition, ConditionBranch, branch,
       withoutNull(branch.t));
-    branchBridges.set(branch, bridge);
+    partBridges.set(branch, bridge);
     valueBridges.push(bridge);
   }
 

@@ -171,6 +171,7 @@ run("node", ["tests/genes-ts/repros/coalesced-named-structure/check.mjs"]);
 run("node", ["tests/genes-ts/repros/computed-native-member-call/check.mjs"]);
 run("node", ["tests/genes-ts/repros/discriminated-unions/check.mjs"]);
 run("node", ["tests/genes-ts/repros/exact-enum-abstract-projections/check.mjs"]);
+run("node", ["tests/genes-ts/repros/nullable-array-element/check.mjs"]);
 run("node", ["tests/genes-ts/repros/nullable-condition-branch/check.mjs"]);
 run("node", ["tests/genes-ts/repros/nullable-record-widening/check.mjs"]);
 
