@@ -23,23 +23,30 @@ import {
   writeDurableFile,
 } from "../artifacts/filesystem.js";
 import {
+  processStartTime,
+  recordedProcessIsLive,
+} from "../artifacts/process-identity.js";
+import {
   materializeSessionAuthorityLayout,
   materializeSessionLockLayout,
   samePhysicalSessionPath,
   type SessionLayout,
 } from "./layout.js";
 
-const LOCK_PROTOCOL = "genes.tooling.development-session-lock.v1";
+const LOCK_PROTOCOL_V1 = "genes.tooling.development-session-lock.v1";
+const LOCK_PROTOCOL = "genes.tooling.development-session-lock.v2";
 const PROJECT_LOCK_RELATIVE = ".genes/tooling/session-locks/project.json";
 const ROOT_OWNER_PROTOCOL =
   "genes.tooling.development-session-root-owner.v1" as const;
 
 interface LockRecord {
-  readonly protocol: typeof LOCK_PROTOCOL;
+  /** Version 1 has no `processStartTime`. It is read, never written. */
+  readonly protocol: typeof LOCK_PROTOCOL | typeof LOCK_PROTOCOL_V1;
   readonly projectIdentity: string;
   readonly outputIdentity: string;
   readonly hostIdentity: string;
   readonly pid: number;
+  readonly processStartTime?: string | null;
   readonly nonce: string;
 }
 
@@ -180,20 +187,6 @@ export function claimSessionRootOwner(layout: SessionLayout): void {
   claimRootOwner(layout);
 }
 
-function pidIsLive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      (error as { readonly code?: string }).code === "EPERM"
-    );
-  }
-}
-
 function decode(bytes: string): LockRecord | null {
   let value: unknown;
   try {
@@ -205,10 +198,18 @@ function decode(bytes: string): LockRecord | null {
     return null;
   }
   const record = value as Record<string, unknown>;
+  const started = record.processStartTime;
+  const validVersion =
+    record.protocol === LOCK_PROTOCOL
+      ? started === null || (typeof started === "string" && started !== "")
+      : record.protocol === LOCK_PROTOCOL_V1 && !("processStartTime" in record);
   if (
-    Object.keys(record).sort().join(",") !==
+    !validVersion ||
+    Object.keys(record)
+      .filter((key) => key !== "processStartTime")
+      .sort()
+      .join(",") !==
       "hostIdentity,nonce,outputIdentity,pid,projectIdentity,protocol" ||
-    record.protocol !== LOCK_PROTOCOL ||
     typeof record.projectIdentity !== "string" ||
     typeof record.outputIdentity !== "string" ||
     typeof record.hostIdentity !== "string" ||
@@ -241,6 +242,7 @@ function claimLifetimeLock(
     outputIdentity,
     hostIdentity: sha256Bytes(`genes.tooling.host\0${os.hostname()}`),
     pid: process.pid,
+    processStartTime: processStartTime(process.pid),
     nonce: randomBytes(32).toString("hex"),
   };
   const bytes = `${canonicalJson(record as unknown as CanonicalJson)}\n`;
@@ -272,7 +274,7 @@ function claimLifetimeLock(
       ) {
         throw new Error("development session lock is not trusted");
       }
-      if (pidIsLive(previous.pid)) {
+      if (recordedProcessIsLive(previous)) {
         throw new Error(
           `another development session already owns this ${subject} (pid ${previous.pid})`,
         );

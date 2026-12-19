@@ -3917,6 +3917,60 @@ for (const stopAt of [
   }
 }
 
+// A process ID is used again after its process ends, and a restarted container
+// starts again at ID 1. Only the start time tells such a lock from a live one.
+for (const { name, processStartTime, refused } of [
+  { name: "reused-id", processStartTime: "an earlier process", refused: false },
+  { name: "unknown-start", processStartTime: null, refused: true },
+]) {
+  const root = realpathSync.native(
+    mkdtempSync(path.join(os.tmpdir(), `genes-session-${name}-`)),
+  );
+  try {
+    const layout = resolveSessionLayout(
+      root,
+      `fixture-${name}`,
+      "src-gen/index.ts",
+      ".genes/state",
+    );
+    const lockFiles = [
+      path.join(root, ".genes/tooling/session-locks/project.json"),
+      path.join(root, ...layout.sessionLockRelative.split("/")),
+      path.join(root, ...layout.legacySessionLockRelative.split("/")),
+    ];
+    const first = acquireSessionLock(layout);
+    const crashed = lockFiles.map((file) => {
+      const record = JSON.parse(readFileSync(file, "utf8")) as Record<
+        string,
+        CanonicalJson
+      >;
+      assert.equal(record.pid, process.pid);
+      assert.notEqual(record.processStartTime, undefined);
+      return `${canonicalJson({ ...record, processStartTime })}\n`;
+    });
+    first.release();
+    lockFiles.forEach((file, index) => {
+      writeFileSync(file, crashed[index]!, "utf8");
+    });
+    if (refused) {
+      assert.throws(
+        () => acquireSessionLock(layout),
+        /another development session already owns this project/u,
+        "without a start time, a running process with the ID is the owner",
+      );
+    } else {
+      acquireSessionLock(layout).release();
+      assert.deepEqual(
+        lockFiles.filter((file) => existsSync(file)),
+        [],
+        "locks of an earlier process with the same ID must be replaced",
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 {
   const root = realpathSync.native(
     mkdtempSync(path.join(os.tmpdir(), "genes-session-alias-authority-")),

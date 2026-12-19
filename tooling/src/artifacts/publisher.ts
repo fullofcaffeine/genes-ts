@@ -20,6 +20,7 @@ import {
   unlinkDurable,
   writeDurableFile,
 } from "./filesystem.js";
+import { recordedProcessIsLive } from "./process-identity.js";
 import {
   createPublicationJournal,
   createPublicationLock,
@@ -129,15 +130,6 @@ interface LockHandle {
   release(): void;
 }
 
-function pidIsLive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return errorCode(error) === "EPERM";
-  }
-}
-
 function acquireLock(
   root: string,
   plan: PublicationPlan,
@@ -191,7 +183,7 @@ function acquireLock(
     if (lstatPresent(journalAbsolute) !== null) {
       artifactFailure("orphan-control-state", plan.transactionRoot);
     }
-    if (pidIsLive(parsed.pid)) {
+    if (recordedProcessIsLive(parsed)) {
       artifactFailure(
         "active-writer",
         `${plan.transactionRoot}/${LOCK_FILE}`,

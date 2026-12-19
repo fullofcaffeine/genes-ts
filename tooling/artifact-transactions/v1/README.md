@@ -122,6 +122,34 @@ field omitted. The journal separately binds the canonical plan digest,
 `projectIdentity`, and opaque `authorizationDigest`; changing any one of those
 facts makes recovery refuse without touching live paths.
 
+### When a lock is stale
+
+A lock names the process that wrote it. `pid` alone is not enough: the system
+gives the ID to a new process after the writer ends, and the first process of a
+restarted container has ID 1 again. Version 2 of the lock therefore also has
+`processStartTime`, a text that a reader compares only for equality.
+
+A reader checks the process only when `hostIdentity` names its own host. Then
+the writer is gone when one of these is true:
+
+- no process has the ID;
+- the process with the ID started at another time.
+
+When the platform does not report a start time, the field is `null`. Then, and
+for a version 1 lock, a running process with the ID counts as the writer, and
+the caller gets `active-writer`. Writers write version 2. Readers accept both
+versions. A reader that knows only version 1 refuses a version 2 lock as
+`untrusted-lock` and changes nothing.
+
+`hostIdentity` is made from the hostname. Containers that share a project folder
+must therefore have different hostnames. With the same hostname, a second live
+container looks exactly like the first one after a restart, and its lock would be
+taken. Docker gives each new container its own hostname, unless the hostname is
+set by hand or the container uses the hostname of the machine.
+
+The vectors with the lock state `reused-pid-same-host` need a platform that
+reports start times. Without one, the result is `active-writer`.
+
 ## Structured failures
 
 The runtime reports facts; a host turns those facts into its own diagnostics.
@@ -158,4 +186,5 @@ The protocol and vector schema versions are independent of a future runtime
 package version. Implementations must reject an unknown major protocol or
 vector version. Additive optional fields are not permitted in v1: every object
 is closed so a misspelled or silently ignored security fact cannot weaken
-recovery.
+recovery. A record that needs a new field gets a new record `version`, as the
+lock did.

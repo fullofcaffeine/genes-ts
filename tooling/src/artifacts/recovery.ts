@@ -16,6 +16,7 @@ import {
   unlinkDurable,
   writeDurableFile,
 } from "./filesystem.js";
+import { recordedProcessIsLive } from "./process-identity.js";
 import {
   createPublicationJournal,
   currentHostIdentity,
@@ -44,15 +45,6 @@ function errorCode(error: unknown): string | undefined {
   return typeof error === "object" && error !== null && "code" in error
     ? (error as { readonly code?: string }).code
     : undefined;
-}
-
-function pidIsLive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return errorCode(error) === "EPERM";
-  }
 }
 
 function backupRelative(
@@ -378,7 +370,7 @@ export async function recoverArtifacts(
   ) {
     artifactFailure("untrusted-lock", `${transactionRoot}/${LOCK_FILE}`);
   }
-  if (lock.pid !== process.pid && pidIsLive(lock.pid)) {
+  if (lock.pid !== process.pid && recordedProcessIsLive(lock)) {
     artifactFailure("active-writer", `${transactionRoot}/${LOCK_FILE}`);
   }
   if (

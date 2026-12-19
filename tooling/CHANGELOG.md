@@ -6,6 +6,20 @@ it.
 
 ## Unreleased
 
+- A lock that a stopped process left behind no longer blocks the project when
+  its process ID runs again (genes-a0vb). Session locks and artifact locks now
+  also store when the writer started. A restarted container needs this most: its
+  first process has ID 1 each time, so the old lock always looked live. When the
+  start time is unknown, the lock still counts as live. Compatibility: the
+  session lock protocol is now `genes.tooling.development-session-lock.v2` and
+  the artifact lock record has `version: 2`. Both old forms are still read. An
+  older tooling version refuses the new forms and changes nothing; after a
+  downgrade, delete a lock that a crash left behind. Containers that share a
+  project folder must have different hostnames, because a second live container
+  with the same hostname looks like a restarted one. For
+  TypeScript callers, `PublicationLock` now describes version 2 and
+  `PublicationLockV1` the old record. Three conformance vectors and two lock
+  states are new.
 - Measurements that stay valid on a busy host (genes-f8vc.14.33): with
   `processCounters: true` the development session reads the counters of its
   Haxe server before and after each program request and module request and
