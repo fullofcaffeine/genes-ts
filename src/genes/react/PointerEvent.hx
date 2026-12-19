@@ -12,6 +12,7 @@ extern class PointerEvent<T> extends MouseEvent<T> {
   public final pointerId: Int;
   public final pointerType: String;
   public final pressure: Float;
+  public final tangentialPressure: Float;
   public final tiltX: Float;
   public final tiltY: Float;
   public final twist: Float;

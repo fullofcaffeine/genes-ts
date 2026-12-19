@@ -169,7 +169,7 @@ typedef DomPropsOf<T> = {
   @:optional var onInput: SyntheticEvent<T>->Void;
   @:optional var onSubmit: SyntheticEvent<T>->Void;
   @:optional var onReset: SyntheticEvent<T>->Void;
-  @:optional var onScroll: SyntheticEvent<T>->Void;
+  @:optional var onScroll: UIEvent<T>->Void;
   @:optional var onLoad: SyntheticEvent<T>->Void;
   @:optional var onError: SyntheticEvent<T>->Void;
   @:optional var onAuxClick: MouseEvent<T>->Void;
@@ -213,10 +213,10 @@ typedef DomPropsOf<T> = {
   @:optional var onTransitionCancel: TransitionEvent<T>->Void;
   @:optional var onBeforeToggle: ToggleEvent<T>->Void;
   @:optional var onToggle: ToggleEvent<T>->Void;
-  @:optional var onBeforeInput: SyntheticEvent<T>->Void;
+  @:optional var onBeforeInput: InputEvent<T>->Void;
   @:optional var onInvalid: SyntheticEvent<T>->Void;
   @:optional var onSelect: SyntheticEvent<T>->Void;
-  @:optional var onScrollEnd: SyntheticEvent<T>->Void;
+  @:optional var onScrollEnd: UIEvent<T>->Void;
   @:optional var onAbort: SyntheticEvent<T>->Void;
   @:optional var onCanPlay: SyntheticEvent<T>->Void;
   @:optional var onCanPlayThrough: SyntheticEvent<T>->Void;

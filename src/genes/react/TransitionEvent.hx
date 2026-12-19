@@ -10,4 +10,5 @@ extern class TransitionEvent<T> extends SyntheticEvent<T> {
   public final elapsedTime: Float;
   public final propertyName: String;
   public final pseudoElement: String;
+  public final target: js.html.EventTarget;
 }

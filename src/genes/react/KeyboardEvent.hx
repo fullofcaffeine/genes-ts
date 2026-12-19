@@ -8,7 +8,7 @@ package genes.react;
  * runtime wrapper.
  */
 @:ts.type("import('react').KeyboardEvent<$0>")
-extern class KeyboardEvent<T> extends SyntheticEvent<T> {
+extern class KeyboardEvent<T> extends UIEvent<T> {
   public final key: String;
   public final code: String;
   public final altKey: Bool;
@@ -17,5 +17,5 @@ extern class KeyboardEvent<T> extends SyntheticEvent<T> {
   public final shiftKey: Bool;
   public final location: Int;
   public final repeat: Bool;
-  public final target: js.html.EventTarget;
+  public function getModifierState(key: ModifierKey): Bool;
 }

@@ -21,6 +21,7 @@ extern class SyntheticEvent<T> {
   public final bubbles: Bool;
   public final cancelable: Bool;
   public final defaultPrevented: Bool;
+  public final eventPhase: Int;
   public final isTrusted: Bool;
   public final nativeEvent: js.html.Event;
   public final timeStamp: Float;

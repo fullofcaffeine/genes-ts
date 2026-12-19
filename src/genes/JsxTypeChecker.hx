@@ -1753,7 +1753,8 @@ class JsxTypeChecker {
    * in `genes.react` that inherits from it.
    *
    * The module and the class name must match, so an event class of an
-   * application follows the usual rules.
+   * application follows the usual rules. An event type of Genes must use its
+   * type argument only in members that a handler reads; see `SyntheticEvent`.
    */
   static function isReactEventType(type: ClassType): Bool {
     if (type.module != 'genes.react.' + type.name)

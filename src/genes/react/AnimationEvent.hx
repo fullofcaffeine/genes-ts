@@ -10,4 +10,5 @@ extern class AnimationEvent<T> extends SyntheticEvent<T> {
   public final animationName: String;
   public final elapsedTime: Float;
   public final pseudoElement: String;
+  public final target: js.html.EventTarget;
 }

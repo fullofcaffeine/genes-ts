@@ -833,8 +833,10 @@ final editor = <div
 A handler can accept a more general event. `PointerEvent`, `DragEvent` and
 `WheelEvent` are mouse events, so a handler for `MouseEvent` works for them too.
 
-`target` is on mouse, keyboard, focus and change events only. Use
-`currentTarget` for the others; it has the exact element type. React's
+`currentTarget` has the exact element type on each event. `target` is missing
+only on `SyntheticEvent`, the general event of handlers such as `onLoad`,
+`onInput` and `onSubmit`; use `event.nativeEvent.target` there. `onBeforeInput`
+gets an `InputEvent`, which `@types/react` has from version 19.1.5 on. React's
 `…Capture` handlers, such as `onClickCapture`, are left out.
 
 Attributes that are obsolete or not in the HTML standard, such as `cellPadding`

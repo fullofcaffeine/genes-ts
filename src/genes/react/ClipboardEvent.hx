@@ -8,4 +8,5 @@ package genes.react;
 @:ts.type("import('react').ClipboardEvent<$0>")
 extern class ClipboardEvent<T> extends SyntheticEvent<T> {
   public final clipboardData: js.html.DataTransfer;
+  public final target: js.html.EventTarget;
 }

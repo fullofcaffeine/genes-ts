@@ -30,20 +30,22 @@ its own members: `event.metaKey` in a key handler was rejected before.
 - The `…Capture` handlers, such as `onClickCapture`.
 - `onResize` on `video`.
 - `webview` and `noindex`, which are not HTML elements.
+- Members of events that are obsolete, such as `keyCode`, or that do nothing in
+  React 19, such as `persist`. `target` is missing only on `SyntheticEvent`,
+  because Haxe does not let `ChangeEvent` give it a more exact type.
 
 The complete list is in `check.mjs`.
 
 ## What the check does
 
-1. It compares the tags and attributes of HXX with `@types/react`. A new React
-   version that adds one makes the check fail. Then add the attribute, or add it
-   to the list with a reason.
+1. It compares the tags, the attributes, the event of each handler and the
+   members of each event with `@types/react`. A new React version that adds one
+   makes the check fail. Then add it, or add it to the list with a reason.
 2. It builds one use of each attribute as TSX, as `createElement` calls and as
    classic JavaScript. Strict TypeScript accepts the first two, and all three
    render the same markup.
 3. It makes sure that a wrong type, an attribute of another element, an obsolete
    attribute, and a ref or a handler for another element are still rejected.
-
 4. It checks the types of all bundled tags, also of those that it does not use.
    An ordinary build reads only the types of its own tags, to stay fast.
 

@@ -8,4 +8,5 @@ package genes.react;
 @:ts.type("import('react').CompositionEvent<$0>")
 extern class CompositionEvent<T> extends SyntheticEvent<T> {
   public final data: String;
+  public final target: js.html.EventTarget;
 }

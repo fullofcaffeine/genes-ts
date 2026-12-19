@@ -9,4 +9,5 @@ package genes.react;
 extern class ToggleEvent<T> extends SyntheticEvent<T> {
   public final newState: String;
   public final oldState: String;
+  public final target: js.html.EventTarget;
 }

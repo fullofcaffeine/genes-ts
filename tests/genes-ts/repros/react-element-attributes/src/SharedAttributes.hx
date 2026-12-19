@@ -5,13 +5,18 @@ import genes.react.DomElement;
 import genes.react.DragEvent;
 import genes.react.Element;
 import genes.react.JSX.*;
+import genes.react.InputEvent;
 import genes.react.KeyboardEvent;
+import genes.react.ModifierKey;
 import genes.react.MouseEvent;
 import genes.react.PointerEvent;
 import genes.react.SyntheticEvent;
 import genes.react.ToggleEvent;
+import genes.react.Touch;
 import genes.react.TouchEvent;
+import genes.react.TouchList;
 import genes.react.TransitionEvent;
+import genes.react.UIEvent;
 import genes.react.WheelEvent;
 
 /** An application can give an event of React its own name. */
@@ -91,6 +96,7 @@ class SharedAttributes {
     ]);
     numbers([event.location]);
     texts([event.code, event.key]);
+    flags([event.getModifierState(CapsLock)]);
   }
 
   static function pointer(event: PointerEvent<DomElement>): Void {
@@ -99,6 +105,7 @@ class SharedAttributes {
       event.height,
       event.pointerId,
       event.pressure,
+      event.tangentialPressure,
       event.tiltX,
       event.tiltY,
       event.twist,
@@ -107,9 +114,29 @@ class SharedAttributes {
     texts([event.pointerType]);
   }
 
+  static function held(event: KeyboardEvent<DomElement>, key: ModifierKey): Bool
+    return event.getModifierState(key);
+
+  /** No written return type, so the output shows what `item` gives. */
+  static function firstFinger(touches: TouchList)
+    return touches.item(0);
+
+  static function fingers(touches: TouchList): Array<Null<Touch>>
+    return [touches[0], firstFinger(touches)];
+
   static function touch(event: TouchEvent<DomElement>): Void {
     flags([event.altKey, event.ctrlKey, event.metaKey, event.shiftKey]);
     numbers([event.changedTouches.length, event.targetTouches.length, event.touches.length]);
+    for (touch in fingers(event.touches))
+      numbers([
+        touch.clientX,
+        touch.clientY,
+        touch.identifier,
+        touch.pageX,
+        touch.pageY,
+        touch.screenX,
+        touch.screenY
+      ]);
   }
 
   static function wheel(event: WheelEvent<DomElement>): Void
@@ -137,10 +164,16 @@ class SharedAttributes {
   static function compose(event: CompositionEvent<DomElement>): Void
     texts([event.data]);
 
-  /** Every member of every event has the type that React gives it. */
+  static function input(event: InputEvent<DomElement>): Void
+    texts([event.data ?? "deleted"]);
+
+  static function scroll(event: UIEvent<DomElement>): Void
+    numbers([event.detail, event.eventPhase]);
+
+  /** Each member that only one event has is read with its type in Haxe. */
   public static function members(): Element
     return jsx('<div onInput={every} onMouseMove={mouse} onKeyUp={key} onPointerEnter={pointer} onTouchEnd={touch} onWheel={wheel} onAnimationStart={animation}
-      onTransitionStart={transition} onBeforeToggle={toggle} onClick={appClick} onDragStart={drop} onCopy={paste} onCompositionStart={compose} />');
+      onTransitionStart={transition} onBeforeToggle={toggle} onClick={appClick} onDragStart={drop} onCopy={paste} onCompositionStart={compose} onBeforeInput={input} onScroll={scroll} />');
 
   static function anyMouse(event: MouseEvent<DomElement>): Void
     log('${event.clientX} ${event.button}');
