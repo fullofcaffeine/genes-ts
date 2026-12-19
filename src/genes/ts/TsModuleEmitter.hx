@@ -3461,6 +3461,12 @@ class TsModuleEmitter extends JsModuleEmitter {
       currentExplicitTypeArguments = previous;
       return;
     }
+    if (suppressOptionalFieldNullNormalization && hasOwnNullRules(e)) {
+      suppressOptionalFieldNullNormalization = false;
+      emitValue(e);
+      suppressOptionalFieldNullNormalization = true;
+      return;
+    }
     if (emitReactStateProjectedAccess(e))
       return;
     if (inRawSyntaxTemplate) {
@@ -4212,6 +4218,17 @@ class TsModuleEmitter extends JsModuleEmitter {
     // The base JS emitter would print `record.child.label ?? null` and skip the
     // TS-only non-null receiver handling needed for strict null checks.
     emitExpr(e);
+  }
+
+  /**
+   * Whether the fields inside an expression are separate values.
+   *
+   * A JSX attribute and a checked receiver keep the `undefined` of an optional
+   * field. That holds for the field itself, as in `size={props.size}`. In
+   * `size={half(props.size)}` the field is an argument, and Haxe expects `null`.
+   */
+  static function hasOwnNullRules(expression: TypedExpr): Bool {
+    return expression.expr.match(TCall(_, _) | TNew(_, _, _) | TFunction(_));
   }
 
   function withoutOptionalFieldNullNormalization(emit: Void->Void) {
