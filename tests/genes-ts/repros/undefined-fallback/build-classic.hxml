@@ -1,0 +1,4 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/undefined-fallback/src
+-main UndefinedFallbackProbe
+-js tests/genes-ts/repros/undefined-fallback/out/classic/index.js

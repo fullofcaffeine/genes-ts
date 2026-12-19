@@ -1,0 +1,4 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/optional-field-write/src
+-main OptionalFieldWriteProbe
+-js tests/genes-ts/repros/optional-field-write/out/classic/index.js

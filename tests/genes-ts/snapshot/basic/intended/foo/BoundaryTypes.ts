@@ -199,7 +199,7 @@ export class BoundaryTypes {
 		return {"label": (label ?? undefined), "tags": (tags ?? undefined), "kind": (kind ?? undefined)};
 	}
 	static tsOptionalCopy(record: TsOptionalRecord): TsOptionalRecord {
-		return {"label": ((record.label ?? null) ?? undefined), "tags": ((record.tags ?? null) ?? undefined), "nested": ((record.nested ?? null) ?? undefined), "kind": ((record.kind ?? null) ?? undefined)};
+		return {"label": (record.label ?? undefined), "tags": (record.tags ?? undefined), "nested": (record.nested ?? undefined), "kind": (record.kind ?? undefined)};
 	}
 	static tsOptionalSummary(record: TsOptionalRecord): string {
 		const label: string | null = ((record.label ?? null) == null) ? "missing" : (record.label!);

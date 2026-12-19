@@ -174,6 +174,9 @@ run("node", ["tests/genes-ts/repros/exact-enum-abstract-projections/check.mjs"])
 run("node", ["tests/genes-ts/repros/nullable-array-element/check.mjs"]);
 run("node", ["tests/genes-ts/repros/nullable-condition-branch/check.mjs"]);
 run("node", ["tests/genes-ts/repros/browser-dynamic-value/check.mjs"]);
+run("node", ["tests/genes-ts/repros/jsx-optional-argument/check.mjs"]);
+run("node", ["tests/genes-ts/repros/undefined-fallback/check.mjs"]);
+run("node", ["tests/genes-ts/repros/optional-field-write/check.mjs"]);
 run("node", ["tests/genes-ts/repros/nullable-record-widening/check.mjs"]);
 run("node", ["tests/genes-ts/repros/nullable-structure/check.mjs"]);
 run("node", ["tests/genes-ts/repros/nullable-type-parameter/check.mjs"]);

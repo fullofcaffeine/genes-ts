@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "jsx": "react-jsx",
+    "strict": true,
+    "types": ["react", "react-dom"],
+    "skipLibCheck": true,
+    "rootDir": "out/typescript",
+    "outDir": "out/runtime"
+  },
+  "include": ["out/typescript/**/*.ts", "out/typescript/**/*.tsx"]
+}

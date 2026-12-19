@@ -1,0 +1,4 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/jsx-optional-argument/src
+-main OptionalArgumentProbe
+-js tests/genes-ts/repros/jsx-optional-argument/out/classic/index.js

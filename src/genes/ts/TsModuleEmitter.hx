@@ -3306,9 +3306,10 @@ class TsModuleEmitter extends JsModuleEmitter {
    * occurrence. This method only spells that decision as direct indexing,
    * `?? null`, `as T`, or a postfix assertion. Receiver presence is emitted
    * independently, and the receiver and index are each evaluated once.
+   * `missing` replaces the `null` of `?? null`.
    */
   function emitPlannedArrayAccess(e: TypedExpr, receiver: TypedExpr,
-      index: TypedExpr): Void {
+      index: TypedExpr, missing = 'null'): Void {
     final decision = indexedAccessPlan.readDecision(e);
     switch decision.resultProjection {
       case NormalizeMissingToHaxeNull | AssertExactTypeParameter(_):
@@ -3322,7 +3323,7 @@ class TsModuleEmitter extends JsModuleEmitter {
     switch decision.resultProjection {
       case DirectRead:
       case NormalizeMissingToHaxeNull:
-        write(' ?? null)');
+        write(' ?? ' + missing + ')');
       case AssertExactTypeParameter(type):
         write(' as ');
         TypeEmitter.emitType(this, type);
@@ -3455,6 +3456,12 @@ class TsModuleEmitter extends JsModuleEmitter {
       currentExplicitTypeArguments = explicitTypeArgumentCall.arguments;
       emitValue(explicitTypeArgumentCall.value);
       currentExplicitTypeArguments = previous;
+      return;
+    }
+    if (suppressOptionalFieldNullNormalization && hasOwnNullRules(e)) {
+      suppressOptionalFieldNullNormalization = false;
+      emitValue(e);
+      suppressOptionalFieldNullNormalization = true;
       return;
     }
     if (emitReactStateProjectedAccess(e))
@@ -3822,15 +3829,22 @@ class TsModuleEmitter extends JsModuleEmitter {
         // If the override is `any`, no cast is required and emitting `<any>`
         // would leak `any` into user modules.
         if (typeOverride == null || typeOverride == 'any') {
-          emitValueWithExpectedType(lhs.t, rhs);
+          emitAssignedValue(lhs, rhs);
         } else {
           write(runtimeTypeAccessor(TypeUtil.registerType));
           write('.unsafeCast<');
           write(typeOverride);
           write('>(');
-          emitValueWithExpectedType(lhs.t, rhs);
+          emitAssignedValue(lhs, rhs);
           write(')');
         }
+      case TBinop(op = OpAssign, lhs, rhs)
+        if (storesUndefined(lhs) && mayEmitNull(rhs) && !isNarrowedNonNull(rhs)):
+        emitAssignmentTargetForOperation(e, lhs);
+        writeSpace();
+        writeBinop(op);
+        writeSpace();
+        emitNullAsUndefined(lhs.t, rhs);
       case TBinop(op = OpAssign, lhs, rhs)
         if (boundaryPlan != null && boundaryPlan.assignmentBridge(e) != null):
         final bridge = boundaryPlan.assignmentBridge(e);
@@ -4236,6 +4250,17 @@ class TsModuleEmitter extends JsModuleEmitter {
     emitExpr(e);
   }
 
+  /**
+   * Whether the fields inside an expression are separate values.
+   *
+   * A JSX attribute and a checked receiver keep the `undefined` of an optional
+   * field. That holds for the field itself, as in `size={props.size}`. In
+   * `size={half(props.size)}` the field is an argument, and Haxe expects `null`.
+   */
+  static function hasOwnNullRules(expression: TypedExpr): Bool {
+    return expression.expr.match(TCall(_, _) | TNew(_, _, _) | TFunction(_));
+  }
+
   function withoutOptionalFieldNullNormalization(emit: Void->Void) {
     final previous = suppressOptionalFieldNullNormalization;
     suppressOptionalFieldNullNormalization = true;
@@ -4345,9 +4370,7 @@ class TsModuleEmitter extends JsModuleEmitter {
       // object-boundary contract is omission/undefined. Normalize only while
       // emitting that marked field so ordinary Haxe optional fields still use
       // null as their source-level missing sentinel.
-      write('(');
-      emitValueWithExpectedType(expected, expr);
-      write(' ?? undefined)');
+      emitNullAsUndefined(expected, expr);
       return;
     }
     if (expected != null
@@ -4377,6 +4400,76 @@ class TsModuleEmitter extends JsModuleEmitter {
         inner;
       default:
         expr;
+    }
+  }
+
+  /**
+   * Whether the TypeScript type of a field has `undefined` in place of null.
+   *
+   * `@:ts.optional` prints such a type. Haxe code can still write null.
+   */
+  static function storesUndefined(target: TypedExpr): Bool {
+    return switch target.expr {
+      case TField(_, field): final contract = nullishFieldAccessContract(field); contract != null && contract.normalizeNullWriteToUndefined;
+      default:
+        false;
+    }
+  }
+
+  function emitAssignedValue(target: TypedExpr, value: TypedExpr): Void {
+    if (storesUndefined(target) && !isNarrowedNonNull(value))
+      emitNullAsUndefined(target.t, value);
+    else
+      emitValueWithExpectedType(target.t, value);
+  }
+
+  /**
+   * Prints a value that can be null, and gives `undefined` in place of null.
+   *
+   * `(value ?? undefined)` is enough for most values. A ternary needs it in each
+   * branch, because `??` binds tighter than `?:`. A missing field or array
+   * element gets it in place of its usual `?? null`, because TypeScript 6
+   * rejects `(value ?? null) ?? undefined`.
+   */
+  function emitNullAsUndefined(expected: Null<Type>, value: TypedExpr): Void {
+    switch value.expr {
+      case _ if (!mayEmitNull(value)):
+        emitValueWithExpectedType(expected, value);
+      case TConst(TNull):
+        write('undefined');
+      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
+        // Haxe adds casts, for example from `Int` to `Float`. A cast without a
+        // type prints nothing in a value.
+        emitNullAsUndefined(expected, inner);
+      case TIf(condition, whenTrue, whenFalse) if (whenFalse != null):
+        emitExpressionPos(value);
+        write('(');
+        emitValue(condition);
+        write(' ? ');
+        emitNullAsUndefined(expected, whenTrue);
+        write(' : ');
+        emitNullAsUndefined(expected, whenFalse);
+        write(')');
+      case TArray(receiver, index)
+        if (indexedAccessPlan.readDecision(value)
+          .resultProjection.match(NormalizeMissingToHaxeNull)):
+        emitPlannedArrayAccess(value, receiver, index, 'undefined');
+      case TBinop(OpAssign, target, _) if (storesUndefined(target)):
+        // The inner assignment already gives `undefined`.
+        write('(');
+        emitValue(value);
+        write(')');
+      default:
+        final needsParens = value.expr.match(TBinop(OpAssign | OpAssignOp(_),
+          _, _))
+          || TypeUtil.rawSyntaxReceiverNeedsParens(value);
+        write(needsParens ? '((' : '(');
+        if (value.expr.match(TField(_, _)))
+          withoutOptionalFieldNullNormalization(() ->
+            emitValueWithExpectedType(expected, value));
+        else
+          emitValueWithExpectedType(expected, value);
+        write(needsParens ? ') ?? undefined)' : ' ?? undefined)');
     }
   }
 
