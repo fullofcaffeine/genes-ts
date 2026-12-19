@@ -917,9 +917,7 @@ private class TsBoundaryPlanBuilder {
   }
 
   function recordStructureValue(target: TypedExpr, value: TypedExpr): Void {
-    switch target.expr {
-      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
-        recordStructureValue(inner, value);
+    switch erasedCastSource(target).expr {
       case TLocal(variable):
         final local = structureLocalsById.get(variable.id);
         if (local != null)
@@ -997,31 +995,30 @@ private class TsBoundaryPlanBuilder {
     return common;
   }
 
+  /**
+   * The branches of a condition come before its type: Haxe can give the
+   * condition a named type although one branch is a literal that holds null.
+   */
   function structureName(value: TypedExpr): Null<Type> {
-    return tsNamedStructure(value.t) ?? switch value.expr {
-      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
-        structureName(inner);
-      case TLocal(variable):
-        final source = structureLocalsById.get(variable.id);
-        source == null ? null : structureLocalName(source);
+    final source = erasedCastSource(value);
+    return switch source.expr {
       case TIf(_, left, right) if (right != null):
         commonStructureName([left, right]);
-      default:
+      case TObjectDecl(_):
         null;
+      case TLocal(variable) if (structureLocalsById.exists(variable.id)):
+        structureLocalName(structureLocalsById.get(variable.id));
+      default:
+        tsNamedStructure(value.t) ?? tsNamedStructure(source.t);
     }
   }
 
   /** An object literal without nullable values, or `null`. */
-  static function fitsAnyStructure(expression: TypedExpr): Bool {
-    return switch expression.expr {
-      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
-        fitsAnyStructure(inner);
-      case TConst(TNull):
-        true;
-      case TObjectDecl(_):
-        !holdsNullable(expression);
-      default:
-        false;
+  static function fitsAnyStructure(value: TypedExpr): Bool {
+    return switch erasedCastSource(value).expr {
+      case TConst(TNull): true;
+      case TObjectDecl(_): !holdsNullable(value);
+      default: false;
     }
   }
 
@@ -1029,16 +1026,15 @@ private class TsBoundaryPlanBuilder {
    * Whether a value, or a value inside a literal, can be null. The casts that
    * Haxe adds for an optional field do not count.
    */
-  static function holdsNullable(expression: TypedExpr): Bool {
-    return switch expression.expr {
-      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
-        holdsNullable(inner);
+  static function holdsNullable(value: TypedExpr): Bool {
+    final source = erasedCastSource(value);
+    return switch source.expr {
       case TObjectDecl(fields):
         Lambda.exists(fields, field -> holdsNullable(field.expr));
       case TArrayDecl(values):
         Lambda.exists(values, holdsNullable);
       default:
-        NullishContract.forType(expression.t).haxeAllowsNull;
+        NullishContract.forType(source.t).haxeAllowsNull;
     }
   }
 

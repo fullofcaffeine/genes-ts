@@ -28,12 +28,15 @@ A local still prints the fields when the name could be wrong:
 
 - one of its values has another type, or has the same fields without the name;
 - one of its values is an object literal in which a value can be `null`;
-- the source writes out a structure with other field names.
+- the source writes out a structure with other field names;
+- two locals get their values from each other.
 
 With the name, TypeScript checks the local against the real type. It can
 therefore report a value that Haxe accepts, as it does for a local with a
 written type. Examples are `style.color = null` when the host type does not
 allow `null`, and a literal `{width: 4}` when the host type allows only `1 | 2`.
+The same holds for a value that raw code writes, such as
+`js.Syntax.code("{0} = {1}", style, other)`: Genes does not read raw code.
 
 A typedef without `@:ts.type` is printed as before.
 

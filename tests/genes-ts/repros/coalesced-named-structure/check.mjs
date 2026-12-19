@@ -30,8 +30,8 @@ const results = [`${relative}/out/runtime/out/typescript/index.js`, `${relative}
   .map((file) => run(process.execPath, [file]).split(": ").slice(1).join(": ").trim());
 const expected = [
   // no style, then a style in the props
-  "no color/none red/block blue/none red/block no color/none/4 nothing nothing no color/none red/block one/none green/none red/block silver empty/none no color silver/red pink no color no color",
-  "black/block black/block black/block white/none black/block/2 black/block unused black/block black/block black/block black/block black/block white/none black full/block black black/grey black black gold+no color"
+  "no color/none red/block blue/none red/block no color/none/4 nothing nothing no color/none red/block one/none green/none red/block silver empty/none no color no color silver/red pink no color no color",
+  "black/block black/block black/block white/none black/block/2 black/block unused black/block black/block black/block black/block black/block white/none black full/block black black black/grey black black gold+no color"
 ].join(" ");
 assert.deepEqual(results, [expected, expected], "both outputs give the same results");
 console.log("Named structures after ??: strict TypeScript and both runtimes passed.");

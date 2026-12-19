@@ -76,6 +76,13 @@ class CoalescedStructureProbe {
     return style.color ?? "no color";
   }
 
+  /** Haxe gives the inner condition the type `Style`, but one branch can hold null. */
+  public static function nullableBranch(props: Props,
+      color: Null<String>): String {
+    final style = props.style ?? (props.wrapper == null ? {color: color} : Card.DEFAULT);
+    return style.color ?? "no color";
+  }
+
   /** Both types have the same fields, but only one has a TypeScript name. */
   public static function mixed(props: Props): String {
     final left = props.style ?? Card.PLAIN;
@@ -130,6 +137,7 @@ class CoalescedStructureProbe {
           reassignedPlain,
           generic,
           props -> nullableLiteral(props, null),
+          props -> nullableBranch(props, null),
           mixed,
           twoNames,
           written,
