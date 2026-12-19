@@ -28,10 +28,12 @@ the type `Named`:
 keep(Register.unsafeCast<Named>((props.named ?? null)));
 ```
 
-The assertion changes nothing at runtime. It is also there for `Array<T>`, for
-`...values: T` and for a constructor. There is none for a type parameter without
-a constraint, for a constraint such as `T: Null<Named>`, and for a value that a
-condition has already checked.
+The assertion changes nothing at runtime. It is also there for `...values: T`
+and for a constructor. For a generic type that contains `T`, such as `Array<T>`,
+the complete value gets one assertion, and a null inside it stays.
+
+There is no assertion for a type parameter without a constraint, for a constraint
+such as `T: Null<Named>`, and for a value that a condition has already checked.
 
 Strict TypeScript still rejects a nullable value for a generic function that is
 declared inside another function, because Haxe does not keep its written type.
