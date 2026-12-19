@@ -3797,15 +3797,22 @@ class TsModuleEmitter extends JsModuleEmitter {
         // If the override is `any`, no cast is required and emitting `<any>`
         // would leak `any` into user modules.
         if (typeOverride == null || typeOverride == 'any') {
-          emitValueWithExpectedType(lhs.t, rhs);
+          emitAssignedValue(lhs, rhs);
         } else {
           write(runtimeTypeAccessor(TypeUtil.registerType));
           write('.unsafeCast<');
           write(typeOverride);
           write('>(');
-          emitValueWithExpectedType(lhs.t, rhs);
+          emitAssignedValue(lhs, rhs);
           write(')');
         }
+      case TBinop(op = OpAssign, lhs, rhs)
+        if (storesUndefined(lhs) && mayEmitNull(rhs)):
+        emitAssignmentTargetForOperation(e, lhs);
+        writeSpace();
+        writeBinop(op);
+        writeSpace();
+        emitNullAsUndefined(lhs.t, rhs);
       case TBinop(op = OpAssign, lhs, rhs)
         if (boundaryPlan != null && boundaryPlan.assignmentBridge(e) != null):
         final bridge = boundaryPlan.assignmentBridge(e);
@@ -4360,6 +4367,26 @@ class TsModuleEmitter extends JsModuleEmitter {
   }
 
   /**
+   * Whether the TypeScript type of a field has `undefined` in place of null.
+   *
+   * `@:ts.optional` prints such a type. Haxe code can still write null.
+   */
+  static function storesUndefined(target: TypedExpr): Bool {
+    return switch target.expr {
+      case TField(_, field): final contract = nullishFieldAccessContract(field); contract != null && contract.normalizeNullWriteToUndefined;
+      default:
+        false;
+    }
+  }
+
+  function emitAssignedValue(target: TypedExpr, value: TypedExpr): Void {
+    if (storesUndefined(target))
+      emitNullAsUndefined(target.t, value);
+    else
+      emitValueWithExpectedType(target.t, value);
+  }
+
+  /**
    * Prints a value that can be null, and gives `undefined` in place of null.
    *
    * `(value ?? undefined)` is enough for most values. A ternary needs it in each
@@ -4390,6 +4417,11 @@ class TsModuleEmitter extends JsModuleEmitter {
         if (indexedAccessPlan.readDecision(value)
           .resultProjection.match(NormalizeMissingToHaxeNull)):
         emitPlannedArrayAccess(value, receiver, index, 'undefined');
+      case TBinop(OpAssign, target, _) if (storesUndefined(target)):
+        // The inner assignment already gives `undefined`.
+        write('(');
+        emitValue(value);
+        write(')');
       default:
         final needsParens = value.expr.match(TBinop(OpAssign | OpAssignOp(_),
           _, _))

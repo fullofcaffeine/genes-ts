@@ -1,0 +1,6 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/optional-field-write/src
+-main OptionalFieldWriteProbe
+-D genes.ts
+-D genes.ts.minimal_runtime
+-js tests/genes-ts/repros/optional-field-write/out/typescript/index.ts
