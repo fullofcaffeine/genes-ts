@@ -1226,6 +1226,7 @@ private final class LexicalBindingUsePlanBuilder {
       || printsType(boundary.returnBridge(expression))
       || printsType(boundary.assignmentBridge(expression))
       || needsPartBridge
+      || boundary.browserBridge(expression) != null
       || boundary.hostCallbackBridge(expression) != null
       || boundary.runtimeByteCacheRead(expression) != null;
     if (needsRegister)

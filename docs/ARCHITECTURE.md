@@ -559,6 +559,11 @@ call, but TypeScript compares with the constraint. The plan then reads the
 parameter as it is written; see
 [`nullable-type-parameter`](../tests/genes-ts/repros/nullable-type-parameter/README.md).
 
+Haxe's browser externs type some members as `Dynamic`, such as
+`canvas.getContext`, where TypeScript has an exact type. The plan then records
+the type from the cast around the value or from its destination; see
+[`browser-dynamic-value`](../tests/genes-ts/repros/browser-dynamic-value/README.md).
+
 For `props.style ?? {}` Haxe makes a temporary local that has the fields of the
 typedef but not its name. When the typedef has its own TypeScript text
 (`@:ts.type`), the boundary plan takes the name from the values of the local, so

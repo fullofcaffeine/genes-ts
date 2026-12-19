@@ -160,6 +160,10 @@ class TsModuleEmitter extends JsModuleEmitter {
   var jsxEmitTsx: Bool = false;
   var inAssignTarget: Bool = false;
   var currentAssignmentTarget: Null<TypedExpr> = null;
+
+  /** The browser value whose type is being printed around it. */
+  var activeBrowserValue: Null<TypedExpr> = null;
+
   var inTypeQueryEntityName: Bool = false;
   var currentClass: Null<ClassType> = null;
   var currentReturnIsVoidLike: Bool = false;
@@ -3457,6 +3461,15 @@ class TsModuleEmitter extends JsModuleEmitter {
       return;
     if (inRawSyntaxTemplate) {
       super.emitValue(e);
+      return;
+    }
+
+    final browserBridge = boundaryPlan == null ? null : boundaryPlan.browserBridge(e);
+    if (browserBridge != null && activeBrowserValue != e) {
+      final previous = activeBrowserValue;
+      activeBrowserValue = e;
+      emitAssertedValue(browserBridge.source, browserBridge.assertion);
+      activeBrowserValue = previous;
       return;
     }
 

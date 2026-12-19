@@ -1,0 +1,4 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/browser-dynamic-value/src
+-main BrowserValueProbe
+-js tests/genes-ts/repros/browser-dynamic-value/out/classic/index.js

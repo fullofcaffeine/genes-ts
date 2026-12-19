@@ -42,6 +42,7 @@ enum abstract TsBoundarySite(String) to String {
   var AssignmentRhs = "assignment-rhs";
   var ConditionBranch = "condition-branch";
   var ArrayElement = "array-element";
+  var BrowserValue = "browser-value";
   var CallArgument = "call-argument";
   var ConstructorArgument = "constructor-argument";
   var EnumConstructorArgument = "enum-constructor-argument";
@@ -406,6 +407,7 @@ class TsBoundaryPlan {
   final initializerBridges: ObjectMap<TypedExpr, TsValueBridge>;
   final assignmentBridges: ObjectMap<TypedExpr, TsValueBridge>;
   final partBridges: ObjectMap<TypedExpr, TsValueBridge>;
+  final browserBridges: ObjectMap<TypedExpr, TsValueBridge>;
   final hostCallbackBridges: ObjectMap<TypedExpr, TsHostCallbackBridge>;
   final runtimeGuardBridges: ObjectMap<TypedExpr, TsRuntimeGuardBridge>;
   final runtimeGuardDecisions: Array<TsRuntimeGuardBridge>;
@@ -488,6 +490,7 @@ class TsBoundaryPlan {
       initializerBridges: ObjectMap<TypedExpr, TsValueBridge>,
       assignmentBridges: ObjectMap<TypedExpr, TsValueBridge>,
       partBridges: ObjectMap<TypedExpr, TsValueBridge>,
+      browserBridges: ObjectMap<TypedExpr, TsValueBridge>,
       hostCallbackBridges: ObjectMap<TypedExpr, TsHostCallbackBridge>,
       runtimeGuardBridges: ObjectMap<TypedExpr, TsRuntimeGuardBridge>,
       runtimeGuardDecisions: Array<TsRuntimeGuardBridge>,
@@ -509,6 +512,7 @@ class TsBoundaryPlan {
     this.initializerBridges = initializerBridges;
     this.assignmentBridges = assignmentBridges;
     this.partBridges = partBridges;
+    this.browserBridges = browserBridges;
     this.hostCallbackBridges = hostCallbackBridges;
     this.runtimeGuardBridges = runtimeGuardBridges;
     this.runtimeGuardDecisions = runtimeGuardDecisions.copy();
@@ -577,6 +581,11 @@ class TsBoundaryPlan {
    */
   public function partBridge(value: TypedExpr): Null<TsValueBridge> {
     return partBridges.get(value);
+  }
+
+  /** Returns the bridge for a browser value that Haxe types as `Dynamic`. */
+  public function browserBridge(expression: TypedExpr): Null<TsValueBridge> {
+    return browserBridges.get(expression);
   }
 
   /** Returns the exact native-host callback decision for this assignment. */
@@ -704,6 +713,7 @@ private class TsBoundaryPlanBuilder {
   final initializerBridges = new ObjectMap<TypedExpr, TsValueBridge>();
   final assignmentBridges = new ObjectMap<TypedExpr, TsValueBridge>();
   final partBridges = new ObjectMap<TypedExpr, TsValueBridge>();
+  final browserBridges = new ObjectMap<TypedExpr, TsValueBridge>();
   final hostCallbackBridges = new ObjectMap<TypedExpr, TsHostCallbackBridge>();
   final runtimeGuardBridges = new ObjectMap<TypedExpr, TsRuntimeGuardBridge>();
   final runtimeGuardDecisions = new Array<TsRuntimeGuardBridge>();
@@ -772,10 +782,10 @@ private class TsBoundaryPlanBuilder {
     return new TsBoundaryPlan(enumCalls, enumDecisions, enumReferences,
       enumReferenceDecisions, enumPayloadReads, enumPayloadReadDecisions,
       calls, callDecisions, constructors, constructorDecisions, returnBridges,
-      initializerBridges, assignmentBridges, partBridges, hostCallbackBridges,
-      runtimeGuardBridges, runtimeGuardDecisions, runtimeByteCacheReads,
-      runtimeByteCacheReadDecisions, retaggedLocalReads, valueBridges,
-      nameStructureLocals());
+      initializerBridges, assignmentBridges, partBridges, browserBridges,
+      hostCallbackBridges, runtimeGuardBridges, runtimeGuardDecisions,
+      runtimeByteCacheReads, runtimeByteCacheReadDecisions,
+      retaggedLocalReads, valueBridges, nameStructureLocals());
   }
 
   /**
@@ -833,19 +843,22 @@ private class TsBoundaryPlanBuilder {
         visit(left, null, currentReturn, sourceReturn);
         visit(right, left.t, currentReturn, sourceReturn);
       case TCall(callee, arguments):
+        planBrowserValue(expression, expected);
         if (!planEnumCall(expression, callee, arguments, expected,
           sourceExpected))
           planCall(expression, callee, arguments);
         visit(callee, null, currentReturn, sourceReturn);
         final formal = callableArguments(callee.t);
         for (index in 0...arguments.length)
-          visit(arguments[index], formal != null && index < formal.length ? formal[index].t : null,
+          visit(arguments[index],
+            formal == null ? null : argumentType(formal, index),
             currentReturn, sourceReturn);
       case TNew(owner, parameters, arguments):
         final formal = constructorArguments(owner.get(), parameters);
         planConstructor(expression, owner.get(), arguments, formal);
         for (index in 0...arguments.length)
-          visit(arguments[index], formal != null && index < formal.length ? formal[index].t : null,
+          visit(arguments[index],
+            formal == null ? null : argumentType(formal, index),
             currentReturn, sourceReturn);
       case TIf(condition, thenValue, elseValue):
         visit(condition, null, currentReturn, sourceReturn);
@@ -887,6 +900,7 @@ private class TsBoundaryPlanBuilder {
       case TParenthesis(inner) | TMeta(_, inner):
         visit(inner, expected, currentReturn, sourceReturn, sourceExpected);
       case TCast(inner, null):
+        planBrowserValue(erasedCastSource(inner), expression.t);
         visit(inner, expected, currentReturn, sourceReturn, sourceExpected);
       case TArrayDecl(values):
         final element = arrayElement(expected);
@@ -898,6 +912,7 @@ private class TsBoundaryPlanBuilder {
         }
       case TField(receiver, field):
         planRuntimeByteCacheRead(expression, receiver, field, expected);
+        planBrowserValue(expression, expected);
         visit(receiver, null, currentReturn, sourceReturn);
       default:
         genes.incremental.RequestMeasure.plannerNode();
@@ -1782,6 +1797,55 @@ private class TsBoundaryPlanBuilder {
       NotNull);
     partBridges.set(branch, bridge);
     valueBridges.push(bridge);
+  }
+
+  /**
+   * States the Haxe type of a browser value that Haxe's extern calls `Dynamic`.
+   *
+   * Why: Haxe types `canvas.getContext("2d")` as `Dynamic` and then accepts it
+   * as a `CanvasRenderingContext2D`. TypeScript's own type for it is
+   * `RenderingContext | null`, so it rejects the same code.
+   *
+   * The type comes from the cast around the value, or from its destination: a
+   * local, a parameter, a result. The outermost cast is visited first and wins.
+   * A value that stays `Dynamic` gets nothing, because `any` would remove checks that
+   * TypeScript can make. Other externs stay out: TypeScript also knows most of
+   * the `js.lib` results only as `any`.
+   */
+  function planBrowserValue(value: TypedExpr, target: Null<Type>): Void {
+    if (target == null
+      || browserBridges.exists(value)
+      || staysDynamic(target)
+      || !Context.follow(value.t).match(TDynamic(_))
+      || !readsBrowserMember(value))
+      return;
+    final bridge = new TsValueBridge(value, BrowserValue, value,
+      AsType(target));
+    browserBridges.set(value, bridge);
+    valueBridges.push(bridge);
+  }
+
+  static function staysDynamic(target: Type): Bool {
+    // `follow` also looks through `Null`.
+    return switch Context.follow(target) {
+      case TDynamic(_) | TMono(_): true;
+      case TAbstract(_.get() => {pack: [], name: "Any"}, _): true;
+      default: false;
+    }
+  }
+
+  static function readsBrowserMember(value: TypedExpr): Bool {
+    return switch value.expr {
+      case TCall({expr: TField(_, access)}, _) | TField(_, access):
+        switch access {
+          case FInstance(owner, _, field) | FStatic(owner, field): isNativeJavaScriptHostExtern(owner.get()) && StringTools.startsWith(owner.get()
+              .module,
+              "js.html.") && !hasAuthoredTypeOverride(field.get());
+          default: false;
+        }
+      default:
+        false;
+    }
   }
 
   /** TypeScript accepts `Dynamic` everywhere. A plain cast can hide `Null`. */
