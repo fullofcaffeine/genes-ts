@@ -450,6 +450,11 @@ class ModuleFunctionPlan {
           rejection = {reason: 'its body contains `this`', pos: current.pos};
         case TConst(TSuper):
           rejection = {reason: 'its body contains `super`', pos: current.pos};
+        case TCall(_, _)
+          if (CompilerInternal.dynamicBindingDeclarationMarkerCall(current) != null):
+          // `Genes.dynamicImport` wrote this statement. It reads only the
+          // `module` argument of its own callback, so it can move.
+          return;
         case TCall({expr: TField(_, FStatic(ownerRef, fieldRef))}, arguments)
           if (ownerRef.get().module == 'js.Syntax'):
           if (!isProvenLexicallyNeutralSyntax(fieldRef.get().name, arguments))

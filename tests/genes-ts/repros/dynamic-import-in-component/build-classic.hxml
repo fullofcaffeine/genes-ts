@@ -1,0 +1,5 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/dynamic-import-in-component/src
+-main DynamicImportProbe
+-js tests/genes-ts/repros/dynamic-import-in-component/out/classic/index.js
+-D js-source-map

@@ -222,6 +222,12 @@ The callback carrier records the selected function's exact Haxe owner and field,
 so an unrelated static field from the same source module still uses its normal
 collision-safe import mapping.
 
+A selected function, a React component and a React hook can call
+`Genes.dynamicImport()` themselves. Genes writes the line that reads `Reports`
+from the namespace, so it knows that this line does not depend on the class. It
+still refuses `js.Syntax` code in the callback
+(`GENES-MODULE-FUNCTION-LEXICAL-010`).
+
 Lazy callback names are planned separately from namespace export names. This
 matters when two modules export the same declaration name but Haxe imports
 them under different aliases:

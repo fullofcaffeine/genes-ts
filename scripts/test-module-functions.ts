@@ -657,6 +657,8 @@ const negativeCases = [
   ["module_function_extern", "GENES-MODULE-FUNCTION-OWNER-007"],
   ["module_function_overload", "GENES-MODULE-FUNCTION-OVERLOAD-009"],
   ["module_function_raw_syntax", "GENES-MODULE-FUNCTION-LEXICAL-010"],
+  // `Genes.dynamicImport` itself can move; target code in its callback cannot.
+  ["module_function_lazy_raw_syntax", "GENES-MODULE-FUNCTION-LEXICAL-010"],
   ["module_function_property", "GENES-MODULE-FUNCTION-SHAPE-006"],
   ["module_function_prototype", "GENES-MODULE-FUNCTION-SHAPE-006"],
   ["module_function_duplicate_native", "GENES-MODULE-FUNCTION-SHAPE-006"],

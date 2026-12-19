@@ -1,0 +1,8 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/dynamic-import-in-component/src
+-main DynamicImportProbe
+-D genes.ts
+-D genes.ts.minimal_runtime
+-D genes.ts.jsx_import_source=react
+-js tests/genes-ts/repros/dynamic-import-in-component/out/typescript/index.tsx
+-D js-source-map

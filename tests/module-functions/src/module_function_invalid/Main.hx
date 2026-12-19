@@ -105,6 +105,8 @@ class Invalid {
   @:overload(function(value: String): String {})
   #elseif module_function_raw_syntax
   @:genes.moduleFunction("rawSyntaxFunction")
+  #elseif module_function_lazy_raw_syntax
+  @:genes.moduleFunction("lazyRawSyntaxFunction")
   #elseif module_function_property
   @:genes.moduleFunction("propertyFunction")
   #elseif module_function_prototype
@@ -152,6 +154,11 @@ class Invalid {
 #if !module_function_property
 #if module_function_raw_syntax
 return js.Syntax.code("{0} + 1", value);
+#elseif module_function_lazy_raw_syntax
+genes.Genes.dynamicImport(ImportedBinding -> {
+  js.Syntax.code("this.value = {0}", ImportedBinding.value());
+});
+return value;
 #elseif (module_function_import_collision
   || module_function_empty_position_import_collision)
 return ImportedBinding.value();
