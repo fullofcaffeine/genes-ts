@@ -1120,6 +1120,59 @@ prop/child mutation, including mutation through a marker-bound alias, with
 coverage is explicit and extensible; it is not a claim that every third-party
 JSX namespace is built in.
 
+### Style objects
+
+`style` takes every property of React's own `CSSProperties` type, with vendor
+names such as `WebkitLineClamp`:
+
+```haxe
+<div style={{boxShadow: "0 1px 2px rgba(0, 0, 0, 0.2)", lineHeight: 1.5}}>card</div>
+```
+
+The type is `genes.react.CSSProperties`, and it stays closed. A misspelled name,
+or a number for a property that takes only text, fails in Haxe with
+`GTS-HXX-PROP-002`. Haxe does not check keyword values, such as those of
+`flexDirection`; TypeScript does.
+
+The rule for names applies to every prop that declares its fields, not only to
+`style`. An object literal with a name that the prop does not declare fails, also
+inside a nested object or a list. Three cases are not checked: a type parameter,
+because the literal itself gives it its fields; a union such as
+`EitherType<Meta, String>`; and an object that comes from a variable, when the
+name is not a Haxe identifier.
+
+CSS custom properties such as `--accent` are rejected, as in React's type. Set a
+fixed value in a stylesheet and select it with `className`. There is no typed way
+yet to set a different value on each element.
+
+A component can pass a required style on:
+
+```haxe
+static function Card(props: {final style: CSSProperties;}): Element
+  return <div style={props.style}>card</div>;
+```
+
+Haxe reads an optional style as "style or `null`", and React does not accept
+`null`. Mark the field with `@:ts.optional` and pass it on with a spread:
+
+```haxe
+typedef CardProps = {
+  @:optional @:ts.optional final style: CSSProperties;
+}
+
+static function Card(props: CardProps): Element
+  return <div {...props}>card</div>;
+```
+
+Write a style object inside markup. Elsewhere, a value of the type
+`CSSProperties` takes the text-only properties, but Haxe rejects text or a number
+for a property that takes both, such as `width` (genes-qnps).
+
+`src/genes/react/CSSProperties.hx` is generated from the installed
+`@types/react` and from `csstype`, where React takes its property list. After an
+update of either package, run `yarn generate:css-properties` and review the
+change. `yarn test:genes-ts` fails while they do not match.
+
 ### Native details disclosures
 
 Use the optional Boolean `open` property to control a native disclosure:

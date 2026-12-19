@@ -10,6 +10,7 @@
     "test": "rimraf bin && haxe test.hxml && cross-env ANSICON=true node bin/tests.js",
     "test:genjs": "haxe -D genes.disable test.hxml && node bin/tests.js",
     "build:scripts": "node scripts/prepare-test-tools.mjs",
+    "generate:css-properties": "yarn build:scripts && node scripts/dist/generate-css-properties.js",
     "hooks:install": "yarn build:scripts && node scripts/dist/install-git-hooks.js",
     "precommit:run": "yarn build:scripts && node scripts/dist/pre-commit.js",
     "beads:install": "bash scripts/beads/install-pinned.sh",

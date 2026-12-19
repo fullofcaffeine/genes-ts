@@ -87,6 +87,13 @@ enum abstract ButtonTone(String) {
   final Primary = "primary";
 }
 
+typedef StyledProps = {
+  @:optional final style: genes.react.CSSProperties;
+  @:optional final details: {@:optional final inner: {@:optional final id: String;};};
+  @:optional final rows: Array<{@:optional final id: String;}>;
+  @:optional final meta: {@:optional @:native("data-id") final dataId: String;};
+}
+
 typedef ToneProps = {
   final tone: ButtonTone;
 }
@@ -181,6 +188,10 @@ class Negative {
 
   static function NativeField(props: NativeFieldProps): Element {
     return <span>{props.ariaControls}</span>;
+  }
+
+  static function Styled(props: StyledProps): Element {
+    return <span style={props.style ?? {}}>styled</span>;
   }
 
   static function ToneButton(props: ToneProps): Element {
@@ -310,6 +321,23 @@ class Negative {
     final value = <div href="/wrong" />;
     #elseif hxx_negative_intrinsic_prop_type
     final value = <button disabled="yes" />;
+    #elseif hxx_negative_style_misspelled
+    final value = <div style={{boxShadw: "none"}} />;
+    #elseif hxx_negative_style_number_for_text
+    final value = <div style={{boxShadow: 1}} />;
+    #elseif hxx_negative_style_custom_property
+    final value = <div style={{"--accent": "red"}} />;
+    #elseif hxx_negative_style_component_custom_property
+    final value = <Styled style={{"--accent": "red"}} />;
+    #elseif hxx_negative_nested_undeclared_name
+    final value = <Styled details={{inner: {"x-y": "1"}}} />;
+    #elseif hxx_negative_undeclared_name_in_list
+    final value = <Styled rows={[{id: "a"}, {"x-y": "1"}]} />;
+    #elseif hxx_negative_undeclared_name_in_branch
+    final on = Math.random() > 0.5;
+    final value = <div style={on ? {top: 1} : {"--accent": "red"}} />;
+    #elseif hxx_negative_native_field_name
+    final value = <Styled meta={{dataId: "1"}} />;
     #elseif hxx_negative_details_open_type
     final value = <details open="yes">Invalid details</details>;
     #elseif hxx_negative_div_open
