@@ -9,6 +9,7 @@ import {
   realpathSync,
   readdirSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -348,6 +349,33 @@ export function discardUnfinishedJournal(absolute: string): void {
     artifactFailure("control-path-collision", absolute);
   }
   unlinkDurable(absolute);
+}
+
+/**
+ * Removes a folder only when it is empty, in one step. Returns false and
+ * changes nothing when it holds an entry.
+ */
+export function removeEmptyDirectory(absolute: string): boolean {
+  const stats = lstatPresent(absolute);
+  if (stats === null) {
+    return true;
+  }
+  if (!stats.isDirectory()) {
+    artifactFailure("control-path-collision", absolute);
+  }
+  try {
+    rmdirSync(absolute);
+  } catch (error) {
+    if (errorCode(error) === "ENOTEMPTY" || errorCode(error) === "EEXIST") {
+      return false;
+    }
+    if (errorCode(error) === "ENOENT") {
+      return true;
+    }
+    filesystemFailure(error, absolute);
+  }
+  syncDirectory(path.dirname(absolute));
+  return true;
 }
 
 export function removeTreeNoFollow(absolute: string): void {

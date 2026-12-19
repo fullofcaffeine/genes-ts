@@ -124,7 +124,8 @@ these two cases:
   Recovery removes it and follows `journal.json`.
 - A lock without a journal means that no public file has changed, because the
   journal is durable before the first change. Recovery removes the lock and
-  returns `none`. When backups exist without a journal, it refuses instead.
+  returns `none`. When private work exists without a journal, it refuses
+  instead and deletes nothing.
 
 The phase `committed` is final. When the private clean-up fails after it,
 publication reports the error, but the new files stay. The next recovery
@@ -180,7 +181,7 @@ The runtime reports facts; a host turns those facts into its own diagnostics.
 | `active-writer` | A verifiably live same-project writer owns the lock. |
 | `untrusted-lock` | Lock identity, host, project, nonce, or transaction binding cannot be trusted. |
 | `malformed-journal` | Journal shape, canonical bytes, digest, authorization, or plan binding is invalid. |
-| `orphan-control-state` | A journal exists without its lock before the commit, or backups exist without a journal. |
+| `orphan-control-state` | A journal exists without its lock before the commit, a journal is still there when a publication starts, or private work exists without a journal. |
 | `recovery-conflict` | Recovery found contradictory live state, or the host rejected the saved plan before mutation. |
 | `filesystem-unsupported` | Required durable or same-device filesystem semantics are unavailable. |
 | `filesystem-permission` | Metadata, synchronization, rename, or cleanup was denied. |

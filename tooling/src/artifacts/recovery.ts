@@ -9,9 +9,9 @@ import {
   discardUnfinishedJournal,
   ensureDirectoryNoFollow,
   inspectParentsNoFollow,
-  listFilesNoFollow,
   lstatPresent,
   readFileState,
+  removeEmptyDirectory,
   removeTreeNoFollow,
   renameDurable,
   sameFileState,
@@ -224,28 +224,29 @@ function readEndedLock(
 /**
  * Clears what a writer left that ended between its lock and its journal. The
  * journal is durable before the first public change and before the first
- * backup, so without a journal no public file has changed. A backup without a
- * journal has another origin and is refused.
+ * backup, so without a journal no public file has changed and the work folder
+ * is empty. A work folder with content is refused and never deleted: it can
+ * belong to a publisher that takes over the same lock at this moment.
  */
 function clearLockWithoutJournal(
   root: string,
   transactionRoot: string,
   lockBytes: string,
 ): void {
-  const work = `${transactionRoot}/${WORK_DIRECTORY}`;
   const lockAbsolute = absolutePath(root, `${transactionRoot}/${LOCK_FILE}`);
+  exactControlBytes(lockAbsolute, lockBytes);
   if (
-    listFilesNoFollow(root, work).length > 0 ||
     lstatPresent(absolutePath(root, `${transactionRoot}/${JOURNAL_FILE}`)) !==
-      null
+      null ||
+    !removeEmptyDirectory(
+      absolutePath(root, `${transactionRoot}/${WORK_DIRECTORY}`),
+    )
   ) {
     artifactFailure("orphan-control-state", transactionRoot);
   }
-  exactControlBytes(lockAbsolute, lockBytes);
   discardUnfinishedJournal(
     absolutePath(root, `${transactionRoot}/${JOURNAL_TEMP_FILE}`),
   );
-  removeTreeNoFollow(absolutePath(root, work));
   exactControlBytes(lockAbsolute, lockBytes);
   unlinkDurable(lockAbsolute);
 }

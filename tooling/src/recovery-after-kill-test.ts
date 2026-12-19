@@ -77,7 +77,9 @@ function assertLive(root: string, version: "old" | "new", message: string): void
 
 function controlEntries(root: string): string[] {
   const control = path.join(root, CONTROL);
-  return fs.existsSync(control) ? fs.readdirSync(control).sort() : [];
+  return fs.existsSync(control)
+    ? fs.readdirSync(control, { recursive: true }).map(String).sort()
+    : [];
 }
 
 async function inProject(body: (root: string) => Promise<void>): Promise<void> {
@@ -210,6 +212,7 @@ const refusals: readonly {
     prepare: (root) => {
       writeLock(root, ended);
       write(root, `${CONTROL}/work/backup/generated/a.js`, "a backup\n");
+      write(root, `${CONTROL}/journal.json.tmp`, "unfinished");
     },
   },
   {
@@ -238,6 +241,37 @@ for (const { name, kind, prepare } of refusals) {
     assertLive(root, "old", name);
   });
 }
+
+// A publisher can take over the same stale lock while a recovery clears it.
+// The recovery must never delete the backup of that publisher.
+await inProject(async (root) => {
+  writeLock(root, ended);
+  fs.mkdirSync(path.join(root, CONTROL, "work"));
+  const backup = path.join(root, CONTROL, "work/backup/generated/a.js");
+  const { rmdirSync, rmSync } = fs;
+  const takeOver = (file: unknown): void => {
+    if (path.basename(String(file)) === "work" && !fs.existsSync(backup)) {
+      write(root, `${CONTROL}/work/backup/generated/a.js`, "a backup\n");
+    }
+  };
+  fs.rmdirSync = (folder) => {
+    takeOver(folder);
+    rmdirSync(folder);
+  };
+  fs.rmSync = (file, options) => {
+    takeOver(file);
+    rmSync(file, options);
+  };
+  syncBuiltinESMExports();
+  try {
+    await expectFailure(recover(root), "orphan-control-state", "a lock taken over");
+  } finally {
+    fs.rmdirSync = rmdirSync;
+    fs.rmSync = rmSync;
+    syncBuiltinESMExports();
+  }
+  assert.equal(fs.readFileSync(backup, "utf8"), "a backup\n");
+});
 
 // After the commit, a failed clean-up never brings an old file back.
 type Operation = "unlinkSync" | "rmSync";
