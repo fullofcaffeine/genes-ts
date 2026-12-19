@@ -57,6 +57,26 @@ typedef PrivateMethodCall = {
   final receiver: Null<TypedExpr>;
 }
 
+/** What a read of an optional field gives when the field is missing. */
+private enum MissingFieldRule {
+  /** `null`, as Haxe expects. */
+  GivesNull;
+
+  /**
+   * `undefined`, for example for `size={props.size}` in a JSX attribute.
+   * `inLiterals` is the rule inside an array or object literal, such as
+   * `size={[props.size]}`.
+   */
+  StaysUndefined(inLiterals: MissingFieldRule);
+
+  /**
+   * `null` when the TypeScript type of the field includes it, else
+   * `undefined`: for a field with `@:ts.optional`, and for a field of a type
+   * that has its own TypeScript text.
+   */
+  FollowsFieldType;
+}
+
 /**
  * Minimal TS module emitter (M1):
  * - Emits `.ts` modules with ESM imports/exports
@@ -169,7 +189,7 @@ class TsModuleEmitter extends JsModuleEmitter {
   var reactStateInitializationPlan: Null<ReactStateInitializationPlan> = null;
   var currentCallableSignature: Null<CallableSignaturePlan> = null;
   var inRawSyntaxTemplate: Bool = false;
-  var suppressOptionalFieldNullNormalization: Bool = false;
+  var missingFieldRule: MissingFieldRule = GivesNull;
   var suppressPromiseResolveNullThenableCast: Bool = false;
 
   /**
@@ -1213,13 +1233,13 @@ class TsModuleEmitter extends JsModuleEmitter {
   /** JSX props preserve explicit `undefined`; omission is not Haxe `null`. */
   override function emitJsxValue(expression: TypedExpr,
       source: JsxValueSource): Void {
-    final previous = suppressOptionalFieldNullNormalization;
+    final previous = missingFieldRule;
     final previousExpected = currentExpectedValueType;
-    suppressOptionalFieldNullNormalization = true;
+    missingFieldRule = StaysUndefined(FollowsFieldType);
     currentExpectedValueType = expression.t;
     super.emitJsxValue(expression, source);
     currentExpectedValueType = previousExpected;
-    suppressOptionalFieldNullNormalization = previous;
+    missingFieldRule = previous;
   }
 
   override function emitSourceJsxPropValue(value: TypedExpr): Void {
@@ -3462,10 +3482,13 @@ class TsModuleEmitter extends JsModuleEmitter {
       currentExplicitTypeArguments = previous;
       return;
     }
-    if (suppressOptionalFieldNullNormalization && hasOwnNullRules(e)) {
-      suppressOptionalFieldNullNormalization = false;
+    final outerRule = missingFieldRule;
+    final innerRule = missingFieldRuleInside(e);
+    // The same rule is always the same value, so `!=` is enough.
+    if (innerRule != outerRule) {
+      missingFieldRule = innerRule;
       emitValue(e);
-      suppressOptionalFieldNullNormalization = true;
+      missingFieldRule = outerRule;
       return;
     }
     if (emitReactStateProjectedAccess(e))
@@ -3611,10 +3634,10 @@ class TsModuleEmitter extends JsModuleEmitter {
         write(' as ArrayBuffer)');
       case TField(_, f) if (isOptionalField(f) && isNarrowedOptionalField(e)):
         emitNarrowedOptionalField(e);
-      case TField(_, f)
+      case TField(x, f)
         if (!inAssignTarget
           && isOptionalField(f)
-          && !suppressOptionalFieldNullNormalization
+          && missingFieldGivesNull(x, f)
           && shouldNormalizeOptionalFieldRead(e)):
         emitOptionalFieldAsNull(e);
       case TBlock(_):
@@ -3856,8 +3879,7 @@ class TsModuleEmitter extends JsModuleEmitter {
           && !(fieldAccessName(f) == "iterator"
             && genes.util.TypeUtil.isDynamicIterator(x))):
         final normalizeOptionalField = !inAssignTarget
-          && !suppressOptionalFieldNullNormalization
-          && optionalFieldNeedsNullNormalization(f);
+          && missingFieldGivesNull(x, f);
         function skip(e: TypedExpr): TypedExpr
           return switch e.expr {
             case TCast(e1, null) | TMeta(_, e1): skip(e1);
@@ -3876,17 +3898,14 @@ class TsModuleEmitter extends JsModuleEmitter {
           && !(fieldAccessName(f) == "iterator"
             && genes.util.TypeUtil.isDynamicIterator(x))):
         final normalizeOptionalField = !inAssignTarget
-          && !suppressOptionalFieldNullNormalization
-          && optionalFieldNeedsNullNormalization(f);
+          && missingFieldGivesNull(x, f);
         if (normalizeOptionalField)
           write('(');
         emitChainedAccessReceiver(x, false);
         emitTsFieldAccess(f);
         if (normalizeOptionalField)
           write(' ?? null)');
-      case TField(_, f)
-        if (!inAssignTarget && !suppressOptionalFieldNullNormalization
-          && optionalFieldNeedsNullNormalization(f)):
+      case TField(x, f) if (!inAssignTarget && missingFieldGivesNull(x, f)):
         // Optional anonymous structure fields may be absent at runtime (`undefined`)
         // but Haxe treats access as `null` in most contexts. Normalize to `null`
         // to avoid leaking `undefined` into TS types.
@@ -4192,9 +4211,31 @@ class TsModuleEmitter extends JsModuleEmitter {
     }
   }
 
-  static function optionalFieldNeedsNullNormalization(f: FieldAccess): Bool {
+  /** Whether `receiver.f` gives `null` here when the field is missing. */
+  function missingFieldGivesNull(receiver: TypedExpr, f: FieldAccess): Bool {
     final contract = nullishFieldAccessContract(f);
-    return contract != null && contract.normalizeUndefinedReadToNull;
+    return contract != null && contract.normalizeUndefinedReadToNull
+      && switch missingFieldRule {
+        case GivesNull: true;
+        case StaysUndefined(_): false;
+        case FollowsFieldType: !contract.normalizeNullWriteToUndefined && !hasOwnTsText(receiver.t);
+      }
+  }
+
+  /**
+   * Whether a type prints TypeScript text that its author wrote, as with
+   * `@:ts.type("CSSProperties")`. Its fields then have the host's types.
+   */
+  static function hasOwnTsText(type: Type): Bool {
+    return switch type {
+      case TAbstract(_.get() => {pack: [], name: 'Null'}, [inner]):
+        hasOwnTsText(inner);
+      case TType(_.get().meta => meta, _) | TInst(_.get().meta => meta, _)
+        if (meta.has(':ts.type') || meta.has(':genes.type')):
+        true;
+      case TType(_, _) | TLazy(_): hasOwnTsText(type.follow(true));
+      default: false;
+    }
   }
 
   function emitNarrowedOptionalField(e: TypedExpr) {
@@ -4222,21 +4263,36 @@ class TsModuleEmitter extends JsModuleEmitter {
   }
 
   /**
-   * Whether the fields inside an expression are separate values.
+   * Returns the rule for the optional fields that are read inside an expression.
    *
    * A JSX attribute and a checked receiver keep the `undefined` of an optional
    * field. That holds for the field itself, as in `size={props.size}`. In
    * `size={half(props.size)}` the field is an argument, and Haxe expects `null`.
+   *
+   * In `data={{size: props.size}}` and `items={[props.size]}`, the type that the
+   * attribute expects is not known here, so the type of the field decides.
+   * Outside an attribute, a missing field in such a literal is always `null`.
    */
-  static function hasOwnNullRules(expression: TypedExpr): Bool {
-    return expression.expr.match(TCall(_, _) | TNew(_, _, _) | TFunction(_));
+  function missingFieldRuleInside(expression: TypedExpr): MissingFieldRule {
+    return switch expression.expr {
+      case TCall(_, _) | TNew(_, _, _) | TFunction(_): GivesNull;
+      case TArrayDecl(_) | TObjectDecl(_): ruleInLiterals();
+      default: missingFieldRule;
+    }
+  }
+
+  function ruleInLiterals(): MissingFieldRule {
+    return switch missingFieldRule {
+      case StaysUndefined(inLiterals): inLiterals;
+      case rule: rule;
+    }
   }
 
   function withoutOptionalFieldNullNormalization(emit: Void->Void) {
-    final previous = suppressOptionalFieldNullNormalization;
-    suppressOptionalFieldNullNormalization = true;
+    final previous = missingFieldRule;
+    missingFieldRule = StaysUndefined(ruleInLiterals());
     emit();
-    suppressOptionalFieldNullNormalization = previous;
+    missingFieldRule = previous;
   }
 
   /**
