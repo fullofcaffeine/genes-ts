@@ -1783,6 +1783,8 @@ class JsxTypeChecker {
       return false;
     final actualBrowser = browserElementIdentity(actual);
     final expectedBrowser = browserElementIdentity(expected);
+    if (actualBrowser != null && isGeneralBrowserClass(expected))
+      return true;
     if (actualBrowser != null || expectedBrowser != null)
       return actualBrowser != null && expectedBrowser != null
         && browserElementAssignable(actualBrowser, expectedBrowser);
@@ -1819,6 +1821,8 @@ class JsxTypeChecker {
       expected: Type): Null<Bool> {
     final actualBrowser = browserElementIdentity(actual);
     final expectedBrowser = browserElementIdentity(expected);
+    if (actualBrowser != null && isGeneralBrowserClass(expected))
+      return true;
     if (actualBrowser == null || expectedBrowser == null)
       return null;
     return browserElementAssignable(actualBrowser, expectedBrowser);
@@ -1857,6 +1861,24 @@ class JsxTypeChecker {
         return true;
     }
     return false;
+  }
+
+  /**
+   * Whether every HTML and SVG element is an instance of this browser class.
+   *
+   * These classes get no identity of their own. A class of the user can extend
+   * `EventTarget` too, and it must keep its ordinary Haxe inheritance.
+   */
+  static function isGeneralBrowserClass(type: Type): Bool {
+    return switch resolveAliases(type) {
+      case TInst(classRef, _):
+        switch classRef.get().module {
+          case 'js.html.EventTarget' | 'js.html.Node' | 'js.html.DOMElement':
+            true;
+          default: false;
+        }
+      default: false;
+    }
   }
 
   /** Directional relationship shared by Genes and standard DOM identities. */

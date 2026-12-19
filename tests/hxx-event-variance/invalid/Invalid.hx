@@ -27,6 +27,10 @@ private class StringTarget extends GenericTarget<String> {
   }
 }
 
+private typedef GeneralEventProps = {
+  var onEvent: MouseEvent<js.html.EventTarget>->Void;
+}
+
 private typedef InterfaceEventProps = {
   var onEvent: MouseEvent<StringTarget>->Void;
 }
@@ -47,11 +51,13 @@ class Invalid {
 
   static function needsInput(event: MouseEvent<InputElement>): Void {}
 
-  static function needsWrongInterface(
-      event: SyntheticEvent<TargetView<Int>>): Void {}
+  static function needsWrongInterface(event: SyntheticEvent<TargetView<Int>>): Void {}
 
-  static function InterfaceEventSink(
-      props: InterfaceEventProps): genes.react.Element {
+  static function GeneralEventSink(props: GeneralEventProps): genes.react.Element {
+    return <span>general event</span>;
+  }
+
+  static function InterfaceEventSink(props: InterfaceEventProps): genes.react.Element {
     return <span>interface event</span>;
   }
 
@@ -64,6 +70,10 @@ class Invalid {
     final value = <button onClick={needsChange}>sibling family</button>;
     #elseif hxx_event_sibling_target
     final value = <a onClick={needsInput}>sibling target</a>;
+    #elseif hxx_event_general_target
+    final value = <GeneralEventSink onEvent={needsMouse} />;
+    #elseif hxx_event_html_handler_on_svg
+    final value = <svg onClick={needsMouse}></svg>;
     #elseif hxx_event_generic_interface_mismatch
     final value = <InterfaceEventSink onEvent={needsWrongInterface} />;
     #end

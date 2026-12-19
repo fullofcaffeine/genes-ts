@@ -80,6 +80,10 @@ ok(generated.includes("MouseEvent<HTMLElement>"),
   "the broad target handler keeps React's canonical mouse-event type");
 ok(generated.includes("SyntheticEvent<HTMLAnchorElement>"),
   "the broad family handler keeps the exact anchor target");
+ok(generated.includes("SyntheticEvent<EventTarget>")
+  && generated.includes("MouseEvent<Node>")
+  && generated.includes("MouseEvent<Element>"),
+  "the general browser classes keep their TypeScript names");
 ok(generated.includes("SyntheticEvent<GeneralTarget>"),
   "ordinary Haxe target inheritance remains visible in the React type");
 ok(generated.includes("SyntheticEvent<TargetView<string>>"),
@@ -94,6 +98,9 @@ assertNoUnsafeTypes({
 const expected = JSON.stringify({
   html: "<div><a>family and target</a><a>target</a>"
     + "<a>family</a><a>standard target</a>"
+    + "<a>any target</a><div>any node</div>"
+    + "<button>any element</button><svg></svg>"
+    + "<p>node reference</p>"
     + "<span>nominal target</span>"
     + "<span>generic interface target</span></div>"
 });
@@ -115,6 +122,8 @@ const cases = [
   ["hxx_event_narrow_family", "<form onSubmit={needsMouse}"],
   ["hxx_event_sibling_family", "<button onClick={needsChange}"],
   ["hxx_event_sibling_target", "<a onClick={needsInput}"],
+  ["hxx_event_general_target", "<GeneralEventSink onEvent={needsMouse}"],
+  ["hxx_event_html_handler_on_svg", "<svg onClick={needsMouse}"],
   ["hxx_event_generic_interface_mismatch",
     "<InterfaceEventSink onEvent={needsWrongInterface}"]
 ] as const;

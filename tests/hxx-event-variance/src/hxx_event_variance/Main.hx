@@ -79,8 +79,8 @@ private typedef InterfaceEventProps = {
  * target type.
  *
  * What: the handlers below broaden the event family, the target element, both
- * at once, and the equivalent standard Haxe DOM element facade. Two component
- * examples also prove ordinary class and generic-interface inheritance.
+ * at once, and the equivalent standard Haxe DOM element facade. The general
+ * browser classes accept every HTML and SVG element. Two component examples also prove ordinary class and generic-interface inheritance.
  *
  * How: both output profiles render the elements without invoking the handlers.
  * The TypeScript lane also checks the emitted canonical React/DOM type names.
@@ -103,21 +103,35 @@ class Main {
       event.preventDefault();
     final standardBroadTarget: MouseEvent<js.html.Element>->Void = event ->
       event.preventDefault();
+    final anyTarget: SyntheticEvent<js.html.EventTarget>->Void = event ->
+      event.preventDefault();
+    final anyNode: MouseEvent<js.html.Node>->Void = event ->
+      event.preventDefault();
+    final anyElement: MouseEvent<js.html.DOMElement>->Void = event ->
+      event.preventDefault();
+    final nodeRef: Null<js.html.Node>->Void = node -> {};
     final nominalBroadTarget: SyntheticEvent<GeneralTarget>->Void = event ->
       event.preventDefault();
-    final interfaceBroadTarget: SyntheticEvent<TargetView<String>>->Void =
-      event -> event.preventDefault();
+    final interfaceBroadTarget: SyntheticEvent<TargetView<String>>->
+      Void = event -> event.preventDefault();
 
     final html = ReactDomServer.renderToStaticMarkup(<div>
       <a onClick={broadFamilyAndTarget}>family and target</a>
       <a onClick={broadTarget}>target</a>
       <a onClick={broadFamily}>family</a>
       <a onClick={standardBroadTarget}>standard target</a>
+      <a onClick={anyTarget}>any target</a>
+      <div onClick={anyNode}>any node</div>
+      <button onClick={anyElement}>any element</button>
+      <svg onClick={anyTarget}></svg>
+      <p ref={nodeRef}>node reference</p>
       <EventSink onEvent={nominalBroadTarget} />
       <InterfaceEventSink onEvent={interfaceBroadTarget} />
     </div>);
     final expected = '<div><a>family and target</a><a>target</a>'
       + '<a>family</a><a>standard target</a>'
+      + '<a>any target</a><div>any node</div>'
+      + '<button>any element</button><svg></svg>' + '<p>node reference</p>'
       + '<span>nominal target</span>'
       + '<span>generic interface target</span></div>';
     if (html != expected)
