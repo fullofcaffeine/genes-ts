@@ -35,8 +35,15 @@ import haxe.macro.Type;
  *   `JsonCycle`, which name each other, and asks for them in both orders
  *   with one shared set of answers. In the order inner, then outer, a set
  *   that also kept an incomplete "no" gives the wrong answer for the outer
- *   typedef. It also asks for every declaration of the test program, in
- *   both orders.
+ *   typedef. `JsonBeside` checks the other error: a "yes" for a typedef that
+ *   the search only saw on its way. The check also asks for every declaration
+ *   of the test program, in both orders.
+ * - The same answers, for types that refer to each other. One search that
+ *   finds nothing must keep "no" for every type of `LinkedTypes`. If it keeps
+ *   only the first answer, later searches follow every path through such types
+ *   again, and with 20 types of four fields each the compiler does not finish.
+ *   A chain of 1,500 typedefs must not need a deep stack, and each typedef on
+ *   the way to a helper must keep "yes".
  *
  * `test.hxml` installs this probe, so `yarn test` fails when a case fails.
  */
@@ -46,6 +53,13 @@ class GenerationCachesProbe {
   #if macro
   static inline final TWINS = 'tests.generationcaches.NativeTwins';
   static inline final JSON_CYCLE = 'tests.generationcaches.JsonCycle';
+  static inline final LINKED = 'tests.generationcaches.LinkedTypes';
+
+  /**
+   * More than the 1,000 calls inside each other that Haxe's macro interpreter
+   * allows, so a search that calls itself for each type fails.
+   */
+  static inline final CHAIN_LENGTH = 1500;
 
   /** Installs the check. `test.hxml` calls it with `--macro`. */
   public static function install(): Void {
@@ -71,9 +85,15 @@ class GenerationCachesProbe {
     require(JsonTypeSupport.typeUsesJsonTypes(outer)
       && JsonTypeSupport.typeUsesJsonTypes(inner),
       'Probe setup: both JsonCycle typedefs reach JsonValue in a new search');
+    final beside = Context.getType('$JSON_CYCLE.JsonBeside');
+    final plain = Context.getType('$JSON_CYCLE.JsonPlain');
+    require(JsonTypeSupport.typeUsesJsonTypes(beside)
+      && !JsonTypeSupport.typeUsesJsonTypes(plain),
+      'Probe setup: JsonBeside reaches JsonValue and JsonPlain does not');
     for (order in [
       [inner, outer],
       [outer, inner],
+      [beside, plain],
       types.concat([outer, inner]),
       [outer, inner].concat(types)
     ]) {
@@ -86,6 +106,49 @@ class GenerationCachesProbe {
           'answers gave $kept, a new search gives $searched');
       }
     }
+
+    final answers = new JsonTypeDefinitionAnswers();
+    require(!JsonTypeSupport.typeUsesJsonTypes(Context.getType('$LINKED.LinkedPerson'),
+      answers),
+      'Probe setup: LinkedPerson does not reach JsonValue');
+    require(answers.typedefs.get('tests.generationcaches.LinkedPerson') == false
+      && answers.typedefs.get('tests.generationcaches.LinkedTeam') == false
+      && answers.abstracts.get('tests.generationcaches.LinkedCompany') == false,
+      'One search without a match must keep "no" for each type that it visited');
+
+    // Two chains of typedefs, with and without a helper at the end.
+    final template = switch Context.getType('$LINKED.LinkedPerson') {
+      case TType(_.get() => definition, _): definition;
+      default: null;
+    }
+    require(template != null, 'Probe setup: LinkedPerson is a typedef');
+    for (reachesJson in [true, false]) {
+      final kept = new JsonTypeDefinitionAnswers();
+      final end = reachesJson ? inner : Context.getType('Int');
+      final first = chain(template, CHAIN_LENGTH, end);
+      require(JsonTypeSupport.typeUsesJsonTypes(first, kept) == reachesJson,
+        'Wrong JSON answer for the first type of a long chain');
+      for (index in 0...CHAIN_LENGTH)
+        require(kept.typedefs.get(chainPath(index)) == reachesJson,
+          'One search must keep the answer for each type of a chain');
+    }
+  }
+
+  /** Returns a typedef that names the next one, and so on until `end`. */
+  static function chain(template: DefType, length: Int, end: Type): Type {
+    var type = end;
+    for (index in 0...length) {
+      final definition = Reflect.copy(template);
+      require(definition != null, 'Probe setup: the typedef can be copied');
+      definition.type = type;
+      final path = chainPath(index);
+      type = TType({get: () -> definition, toString: () -> path}, []);
+    }
+    return type;
+  }
+
+  static function chainPath(index: Int): String {
+    return 'tests.generationcaches.Chain' + index;
   }
 
   static function checkBaseTypeNames(types: Array<Type>): Void {
