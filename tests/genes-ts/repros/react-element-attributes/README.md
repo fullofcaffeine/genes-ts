@@ -1,4 +1,4 @@
-# The own attributes of each HTML element
+# The attributes and events of HTML elements
 
 HXX checks each attribute before it prints any TypeScript. Many elements had
 only the attributes that all elements share, so valid React code was rejected:
@@ -11,6 +11,10 @@ only the attributes that all elements share, so valid React code was rejected:
 Now each element accepts the attributes that React declares for it. `area`,
 `base` and `canvas` are new. The ref of a `canvas` has the type of the canvas.
 
+All elements also accept React's shared attributes, such as `inert` and
+`inputMode`, and its events, such as `onPaste` and `onPointerMove`. Each event has
+its own members: `event.metaKey` in a key handler was rejected before.
+
 ## What HXX leaves out
 
 - Attributes and elements that are obsolete or not in the HTML standard, such as
@@ -18,8 +22,13 @@ Now each element accepts the attributes that React declares for it. `area`,
   `type` on `style` and `charSet` on `script` still work in browsers, but they
   have no effect.
 - `default` on `track`, because `default` is a keyword in Haxe.
-- `onResize` on `video`. Events that are still missing have their own task,
-  genes-euqw.
+- Attributes and events that browsers no longer support or that React keeps for
+  old code, such as `contextMenu`, `onKeyPress` and `onDragExit`.
+- RDFa attributes on every element, such as `about` and `typeof`. `meta` accepts
+  `property`.
+- `popoverTarget` on elements other than `button` and `input`.
+- The `…Capture` handlers, such as `onClickCapture`.
+- `onResize` on `video`.
 - `webview` and `noindex`, which are not HTML elements.
 
 The complete list is in `check.mjs`.

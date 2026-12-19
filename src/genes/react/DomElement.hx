@@ -14,6 +14,6 @@ package genes.react;
  * canonical `HTMLElement` name and does not create a runtime class.
  */
 @:ts.type("HTMLElement")
-extern class DomElement {
+extern class DomElement extends js.html.EventTarget {
   public function focus(): Void;
 }

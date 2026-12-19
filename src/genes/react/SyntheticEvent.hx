@@ -18,6 +18,15 @@ package genes.react;
 @:ts.type("import('react').SyntheticEvent<$0>")
 extern class SyntheticEvent<T> {
   public final currentTarget: T;
+  public final bubbles: Bool;
+  public final cancelable: Bool;
+  public final defaultPrevented: Bool;
+  public final isTrusted: Bool;
+  public final nativeEvent: js.html.Event;
+  public final timeStamp: Float;
+  public final type: String;
   public function preventDefault(): Void;
   public function stopPropagation(): Void;
+  public function isDefaultPrevented(): Bool;
+  public function isPropagationStopped(): Bool;
 }

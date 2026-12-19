@@ -33,6 +33,12 @@ const leftOut = {
   video: ["mediaGroup", "onResize"]
 };
 
+const leftOutShared = [
+  "about", "autoSave", "color", "content", "contextMenu", "datatype", "defaultChecked", "defaultValue", "inlist",
+  "onDragExit", "onKeyPress", "popoverTarget", "popoverTargetAction", "prefix", "property", "radioGroup", "rel",
+  "resource", "results", "rev", "security", "typeof", "unselectable", "vocab"
+];
+
 /** All attributes of each HTML element in @types/react, and those of this element only. */
 function reactAttributes() {
   const shared = new Set(["Attributes", "AriaAttributes", "ClassAttributes", "DOMAttributes", "HTMLAttributes", "RefAttributes"]);
@@ -67,6 +73,9 @@ const missing = Object.fromEntries([...react].filter(([tag]) => accepted.has(tag
   .map(([tag, { own }]) => [tag, own.filter((name) => !accepted.get(tag).has(name)).sort()])
   .filter(([, names]) => names.length > 0).sort());
 assert.deepEqual(missing, leftOut, "HXX accepts each attribute that React declares for one element");
+const shared = [...react.get("div").all].filter((name) => !accepted.get("div").has(name) && !name.startsWith("aria-"));
+assert.deepEqual(shared.filter((name) => !(name.endsWith("Capture") && react.get("div").all.has(name.slice(0, -7)))).sort(), leftOutShared,
+  "HXX accepts each attribute and event that React declares for all elements");
 for (const [tag, { all }] of react)
   assert.deepEqual([...accepted.get(tag) ?? []].filter((name) => !all.has(name)), [], `React knows each attribute of <${tag}>`);
 
@@ -91,7 +100,11 @@ for (const [define, message] of [
   ["other_element", /Rejected\.hx:\d+: .*GTS-HXX-PROP-001.*<ul> does not declare a `start` property/],
   ["obsolete", /Rejected\.hx:\d+: .*GTS-HXX-PROP-001.*<table> does not declare a `cellPadding` property/],
   ["wrong_ref", /Rejected\.hx:\d+: .*GTS-HXX-PROP-002/],
-  ["canvas_handler", /Rejected\.hx:\d+: .*GTS-HXX-PROP-002/]
+  ["canvas_handler", /Rejected\.hx:\d+: .*GTS-HXX-PROP-002/],
+  ["other_event", /Rejected\.hx:\d+: .*GTS-HXX-PROP-002/],
+  ["too_exact", /Rejected\.hx:\d+: .*GTS-HXX-PROP-002/],
+  ["other_target", /Rejected\.hx:\d+: .*GTS-HXX-PROP-002/],
+  ["similar_event", /Rejected\.hx:\d+: .*GTS-HXX-PROP-002/]
 ]) {
   const result = spawnSync("haxe", ["-lib", "genes-ts", "-cp", `${relative}/src-rejected`, "-main", "Rejected",
     "-D", "genes.ts", "-D", define, "-js", `${relative}/out/rejected/index.tsx`], { cwd: root, encoding: "utf8" });

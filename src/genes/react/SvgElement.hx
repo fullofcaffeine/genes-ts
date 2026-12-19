@@ -16,7 +16,7 @@ package genes.react;
  * callbacks, while this extern itself creates no JavaScript class or wrapper.
  */
 @:ts.type("SVGElement")
-extern class SvgElement {
+extern class SvgElement extends js.html.EventTarget {
   public function focus(): Void;
   public function blur(): Void;
 }

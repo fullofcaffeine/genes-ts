@@ -819,6 +819,24 @@ final done = <progress value={2} max={5} />;
 final wrong = <ul start={2} />; // GTS-HXX-PROP-001
 ```
 
+All elements accept the shared attributes of React, such as `inert`,
+`inputMode` and `popover`, and its events. Each event type has the members that
+belong to it, so a shortcut or a drop needs no cast:
+
+```haxe
+final editor = <div
+  onKeyDown={event -> if (event.metaKey && event.key == "k") openSearch()}
+  onDrop={event -> addFiles(event.dataTransfer.files)}
+/>;
+```
+
+A handler can accept a more general event. `PointerEvent`, `DragEvent` and
+`WheelEvent` are mouse events, so a handler for `MouseEvent` works for them too.
+
+`target` is on mouse, keyboard, focus and change events only. Use
+`currentTarget` for the others; it has the exact element type. React's
+`…Capture` handlers, such as `onClickCapture`, are left out.
+
 Attributes that are obsolete or not in the HTML standard, such as `cellPadding`
 on `table`, are left out. So is `default` on `track`, because `default` is a keyword
 in Haxe. A test compares this list with `@types/react`.

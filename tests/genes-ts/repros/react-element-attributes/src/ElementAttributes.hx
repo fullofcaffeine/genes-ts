@@ -78,6 +78,19 @@ class ElementAttributes {
     return jsx('<canvas onClick={draw} onMouseDown={focus} />');
 
   static function main()
-    for (element in [text(), form(), media(), table(), head(), slot(), canvasRef(), canvasHandlers()])
+    for (element in [
+      text(),
+      form(),
+      media(),
+      table(),
+      head(),
+      slot(),
+      canvasRef(),
+      canvasHandlers(),
+      SharedAttributes.attributes(),
+      SharedAttributes.events(),
+      SharedAttributes.members(),
+      SharedAttributes.exactElements()
+    ])
       trace(ReactDomServer.renderToStaticMarkup(element));
 }

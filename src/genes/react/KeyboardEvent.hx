@@ -11,4 +11,11 @@ package genes.react;
 extern class KeyboardEvent<T> extends SyntheticEvent<T> {
   public final key: String;
   public final code: String;
+  public final altKey: Bool;
+  public final ctrlKey: Bool;
+  public final metaKey: Bool;
+  public final shiftKey: Bool;
+  public final location: Int;
+  public final repeat: Bool;
+  public final target: js.html.EventTarget;
 }

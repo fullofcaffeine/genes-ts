@@ -1749,28 +1749,17 @@ class JsxTypeChecker {
   }
 
   /**
-   * Returns whether this is one of the five event declarations we reviewed.
+   * Returns whether this is an event type of Genes: `SyntheticEvent`, or a class
+   * in `genes.react` that inherits from it.
    *
-   * Why: the covariance proof belongs to these declarations, not to their
-   * familiar package or class names. Haxe 4.3.7 rejects a loaded duplicate
-   * such as another `genes.react.MouseEvent`, but this semantic owner should
-   * still state the exact declaration boundary instead of depending on that
-   * separate name-collision rule.
-   *
-   * How: a Haxe class is identified by both its module and declaration name.
-   * Matching the exact pair keeps the rule closed and makes future module
-   * resolution changes fail safely.
+   * The module and the class name must match, so an event class of an
+   * application follows the usual rules.
    */
   static function isReactEventType(type: ClassType): Bool {
-    return switch [type.module, type.name] {
-      case ['genes.react.ChangeEvent', 'ChangeEvent'] |
-        ['genes.react.MouseEvent', 'MouseEvent'] |
-        ['genes.react.KeyboardEvent', 'KeyboardEvent'] |
-        ['genes.react.FocusEvent', 'FocusEvent'] |
-        ['genes.react.SyntheticEvent', 'SyntheticEvent']:
-        true;
-      default: false;
-    }
+    if (type.module != 'genes.react.' + type.name)
+      return false;
+    return type.name == 'SyntheticEvent'
+      || (type.superClass != null && isReactEventType(type.superClass.t.get()));
   }
 
   /** Compares compiler declaration identity without using generated names. */

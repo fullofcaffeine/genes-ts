@@ -7,4 +7,7 @@ package genes.react;
  * value; `@:ts.type` preserves React's canonical `FocusEvent<T>` in output.
  */
 @:ts.type("import('react').FocusEvent<$0>")
-extern class FocusEvent<T> extends SyntheticEvent<T> {}
+extern class FocusEvent<T> extends SyntheticEvent<T> {
+  public final relatedTarget: Null<js.html.EventTarget>;
+  public final target: T;
+}

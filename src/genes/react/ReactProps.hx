@@ -172,6 +172,73 @@ typedef DomPropsOf<T> = {
   @:optional var onScroll: SyntheticEvent<T>->Void;
   @:optional var onLoad: SyntheticEvent<T>->Void;
   @:optional var onError: SyntheticEvent<T>->Void;
+  @:optional var onAuxClick: MouseEvent<T>->Void;
+  @:optional var onContextMenu: MouseEvent<T>->Void;
+  @:optional var onMouseOut: MouseEvent<T>->Void;
+  @:optional var onMouseOver: MouseEvent<T>->Void;
+  @:optional var onDrag: DragEvent<T>->Void;
+  @:optional var onDragEnd: DragEvent<T>->Void;
+  @:optional var onDragEnter: DragEvent<T>->Void;
+  @:optional var onDragLeave: DragEvent<T>->Void;
+  @:optional var onDragOver: DragEvent<T>->Void;
+  @:optional var onDragStart: DragEvent<T>->Void;
+  @:optional var onDrop: DragEvent<T>->Void;
+  @:optional var onPointerDown: PointerEvent<T>->Void;
+  @:optional var onPointerMove: PointerEvent<T>->Void;
+  @:optional var onPointerUp: PointerEvent<T>->Void;
+  @:optional var onPointerCancel: PointerEvent<T>->Void;
+  @:optional var onPointerEnter: PointerEvent<T>->Void;
+  @:optional var onPointerLeave: PointerEvent<T>->Void;
+  @:optional var onPointerOver: PointerEvent<T>->Void;
+  @:optional var onPointerOut: PointerEvent<T>->Void;
+  @:optional var onGotPointerCapture: PointerEvent<T>->Void;
+  @:optional var onLostPointerCapture: PointerEvent<T>->Void;
+  @:optional var onTouchStart: TouchEvent<T>->Void;
+  @:optional var onTouchMove: TouchEvent<T>->Void;
+  @:optional var onTouchEnd: TouchEvent<T>->Void;
+  @:optional var onTouchCancel: TouchEvent<T>->Void;
+  @:optional var onWheel: WheelEvent<T>->Void;
+  @:optional var onCopy: ClipboardEvent<T>->Void;
+  @:optional var onCut: ClipboardEvent<T>->Void;
+  @:optional var onPaste: ClipboardEvent<T>->Void;
+  @:optional var onCompositionStart: CompositionEvent<T>->Void;
+  @:optional var onCompositionUpdate: CompositionEvent<T>->Void;
+  @:optional var onCompositionEnd: CompositionEvent<T>->Void;
+  @:optional var onAnimationStart: AnimationEvent<T>->Void;
+  @:optional var onAnimationIteration: AnimationEvent<T>->Void;
+  @:optional var onAnimationEnd: AnimationEvent<T>->Void;
+  @:optional var onTransitionRun: TransitionEvent<T>->Void;
+  @:optional var onTransitionStart: TransitionEvent<T>->Void;
+  @:optional var onTransitionEnd: TransitionEvent<T>->Void;
+  @:optional var onTransitionCancel: TransitionEvent<T>->Void;
+  @:optional var onBeforeToggle: ToggleEvent<T>->Void;
+  @:optional var onToggle: ToggleEvent<T>->Void;
+  @:optional var onBeforeInput: SyntheticEvent<T>->Void;
+  @:optional var onInvalid: SyntheticEvent<T>->Void;
+  @:optional var onSelect: SyntheticEvent<T>->Void;
+  @:optional var onScrollEnd: SyntheticEvent<T>->Void;
+  @:optional var onAbort: SyntheticEvent<T>->Void;
+  @:optional var onCanPlay: SyntheticEvent<T>->Void;
+  @:optional var onCanPlayThrough: SyntheticEvent<T>->Void;
+  @:optional var onDurationChange: SyntheticEvent<T>->Void;
+  @:optional var onEmptied: SyntheticEvent<T>->Void;
+  @:optional var onEncrypted: SyntheticEvent<T>->Void;
+  @:optional var onEnded: SyntheticEvent<T>->Void;
+  @:optional var onLoadedData: SyntheticEvent<T>->Void;
+  @:optional var onLoadedMetadata: SyntheticEvent<T>->Void;
+  @:optional var onLoadStart: SyntheticEvent<T>->Void;
+  @:optional var onPause: SyntheticEvent<T>->Void;
+  @:optional var onPlay: SyntheticEvent<T>->Void;
+  @:optional var onPlaying: SyntheticEvent<T>->Void;
+  @:optional var onProgress: SyntheticEvent<T>->Void;
+  @:optional var onRateChange: SyntheticEvent<T>->Void;
+  @:optional var onSeeked: SyntheticEvent<T>->Void;
+  @:optional var onSeeking: SyntheticEvent<T>->Void;
+  @:optional var onStalled: SyntheticEvent<T>->Void;
+  @:optional var onSuspend: SyntheticEvent<T>->Void;
+  @:optional var onTimeUpdate: SyntheticEvent<T>->Void;
+  @:optional var onVolumeChange: SyntheticEvent<T>->Void;
+  @:optional var onWaiting: SyntheticEvent<T>->Void;
 }
 
 /**
@@ -182,7 +249,25 @@ typedef DomPropsOf<T> = {
 @:genes.semanticOnly
 typedef HtmlPropsOf<T> = {
   > DomPropsOf<T>,
+  @:optional var accessKey: String;
+  @:optional var autoCapitalize: String;
+  @:optional var autoCorrect: String;
   @:optional var autoFocus: Bool;
+  @:optional var enterKeyHint: String;
+  @:optional var exportparts: String;
+  @:optional var inert: Bool;
+  @:optional var inputMode: String;
+  @:optional var is: String;
+  @:optional var itemID: String;
+  @:optional var itemProp: String;
+  @:optional var itemRef: String;
+  @:optional var itemScope: Bool;
+  @:optional var itemType: String;
+  @:optional var nonce: String;
+  @:optional var part: String;
+  @:optional var popover: String;
+  @:optional var slot: String;
+  @:optional var translate: String;
 }
 
 @:genes.compilerInternal
@@ -212,6 +297,8 @@ typedef ButtonProps = {
   @:optional var formNoValidate: Bool;
   @:optional var formTarget: String;
   @:optional var name: String;
+  @:optional var popoverTarget: String;
+  @:optional var popoverTargetAction: String;
   @:optional var type: String;
   @:optional var value: FormValue;
 }
@@ -291,6 +378,8 @@ typedef InputProps = {
   @:optional var name: String;
   @:optional var pattern: String;
   @:optional var placeholder: String;
+  @:optional var popoverTarget: String;
+  @:optional var popoverTargetAction: String;
   @:optional var readOnly: Bool;
   @:optional var required: Bool;
   @:optional var size: Int;
@@ -410,7 +499,6 @@ typedef ScriptProps = {
   @:optional var fetchPriority: String;
   @:optional var integrity: String;
   @:optional var noModule: Bool;
-  @:optional var nonce: String;
   @:optional var referrerPolicy: String;
   @:optional var src: String;
   @:optional var type: String;
@@ -446,6 +534,7 @@ typedef MetaProps = {
   @:optional var httpEquiv: String;
   @:optional var media: String;
   @:optional var name: String;
+  @:optional var property: String;
 }
 
 @:genes.compilerInternal
