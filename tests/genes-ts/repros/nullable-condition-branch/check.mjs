@@ -25,12 +25,12 @@ const assertions = (name) => method(name).match(/unsafeCast|\)!/g)?.length ?? 0;
 assert.match(method("numberArgument"), /\(use\) \? \(\(props\.count \?\? null\)\)! : 1\)/,
   "only the branch that can be null gets the assertion");
 assert.equal(assertions("wholeCondition"), 1, "a condition that can be null gets one assertion");
-for (const name of ["nullable", "guarded", "opaque"])
+for (const name of ["nullable", "guarded", "opaque", "thrown"])
   assert.equal(assertions(name), 0, `${name} needs no assertion`);
 
 run("haxe", [`${relative}/build-classic.hxml`]);
 const results = [`${relative}/out/runtime/out/typescript/index.js`, `${relative}/out/classic/index.js`]
   .map((file) => run(process.execPath, [file]).split(": ").slice(1).join(": ").trim());
-const expected = "red red red red red label a style label nothing nothing other red own label 8/8/4/4/8/8 no color label generic 2/2/2/2/2/2 reads: 1";
+const expected = "red red red red red label a style label nothing nothing other red own label 8/8/4/4/8/8 caught failed no color label generic 2/2/2/2/2/2 passed reads: 1";
 assert.deepEqual(results, [expected, expected], "both outputs give the same results");
 console.log("Nullable condition branches: strict TypeScript and both runtimes passed.");

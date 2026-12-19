@@ -110,6 +110,17 @@ class NullableBranchProbe {
   static function opaque(value: Dynamic, use: Bool): Int
     return twice(use ? value : 1);
 
+  /** Haxe makes a condition of the catch, and its other branch throws. */
+  @:analyzer(ignore)
+  static function thrown(fail: Bool): String {
+    final text = try {
+      fail?throw "failed":"passed";
+    } catch (error:String) {
+      "caught " + error;
+    };
+    return text;
+  }
+
   static function main() {
     final props: Props = {
       second: {color: "red"},
@@ -145,6 +156,7 @@ class NullableBranchProbe {
         literals(props, use),
         opaque(4, use)
       ].join("/"));
+      results.push(thrown(use));
     }
     trace(results.concat(['reads: $reads']).join(" "));
   }

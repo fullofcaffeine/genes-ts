@@ -28,8 +28,9 @@ twice((use) ? ((props.count ?? null))! : 1);
 The `!` changes nothing at runtime: a branch that is null still gives `null`, as
 in the JavaScript output of Haxe.
 
-A branch gets no `!` when the destination accepts `null`, when the
-condition has already excluded `null`, or when its type is `Dynamic`.
+A branch gets no `!` when the destination accepts `null`, when the condition has
+already excluded `null` for a local value, when its type is `Dynamic`, or when
+it only throws.
 
 For `??` on two structures in a place without a written type, such as
 `{style: props.first ?? props.second}`, the `!` is always there. It is

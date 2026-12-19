@@ -1786,7 +1786,8 @@ private class TsBoundaryPlanBuilder {
 
   /** TypeScript accepts `Dynamic` everywhere. A plain cast can hide `Null`. */
   static function branchAllowsNull(branch: TypedExpr): Bool {
-    if (Context.follow(branch.t).match(TDynamic(_)))
+    // Haxe leaves the type open for a branch that only throws.
+    if (Context.follow(branch.t).match(TDynamic(_) | TMono(_)))
       return false;
     final source = erasedCastSource(branch);
     return allowsNull(branch.t)
