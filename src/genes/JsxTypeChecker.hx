@@ -1032,15 +1032,14 @@ class JsxTypeChecker {
   }
 
   function loadIntrinsicProviders(): Void {
-    final configured = Context.definedValue('genes.react.jsx_intrinsic_providers');
-    final paths = configured == null
-      || StringTools.trim(configured)
-        .length == 0 ? [DEFAULT_INTRINSIC_PROVIDER] : [for (path in configured.split(',')) StringTools.trim(path)];
+    final configured = Context.definedValue('genes.react.jsx_intrinsic_providers') ?? '';
+    final hasList = StringTools.trim(configured).length > 0;
+    final paths = hasList ? [for (path in configured.split(',')) StringTools.trim(path)] : [DEFAULT_INTRINSIC_PROVIDER];
     for (path in paths) {
       if (path.length == 0)
         fail('GTS-HXX-SCHEMA-001', 'Intrinsic provider paths cannot be empty',
           Context.currentPos());
-      loadIntrinsicProvider(path, configured != null);
+      loadIntrinsicProvider(path, hasList);
     }
   }
 
@@ -1151,15 +1150,17 @@ class JsxTypeChecker {
    * type, such as an inline structure, a class, or a typedef with type
    * arguments, takes the unshared path. The share has two lifetimes:
    *
-   * - `declared` lives for one `loadIntrinsicProvider` call and serves the
-   *   tags of that provider.
+   * - `declared` belongs to one provider of one checker and serves the tags
+   *   of that provider.
    * - `generationSchemas` lives for one output generation and serves later
    *   checkers, which belong to other modules or to a rebuilt plan.
    *
-   * The bundled types are built at the first use of a tag. They are closed, so
-   * a later build gives the same result; see `loadIntrinsicProvider`.
+   * How, without a provider list: each bundled type is built at the first use
+   * of a tag that names it. HXX validation can unify types before that. The
+   * bundled types are closed, so the result is the same at any time.
    *
-   * How, within one load: that loop reads compiler types and never unifies,
+   * How, with a list: `loadIntrinsicProvider` builds the types of all tags in
+   * one loop. That loop reads compiler types and never unifies,
    * so a second build of the same typedef inside it could only repeat the
    * first result or the first diagnostic. The first tag that names a typedef
    * still validates all of it, so an unused weak declaration is rejected as
