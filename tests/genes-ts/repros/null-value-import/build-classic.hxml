@@ -1,0 +1,4 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/null-value-import/src
+-main NullValueProbe
+-js tests/genes-ts/repros/null-value-import/out/classic/index.js

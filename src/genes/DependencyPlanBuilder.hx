@@ -613,6 +613,9 @@ class DependencyPlanBuilder {
       final pos: Position;
     }> = [];
 
+    // `null` for a type without null prints `Register.unsafeCast<Label>(null)`.
+    final nullValues: Array<TypedExpr> = [];
+
     function visitExpressionTypes(expression: TypedExpr): Void {
       if (expression == null)
         return;
@@ -633,6 +636,9 @@ class DependencyPlanBuilder {
             collector.collect(genes.ts.SignatureCache.localDeclaredType(variable),
               'type.local-variable', expression.pos);
           }
+        case TConst(TNull)
+          if (!NullishContract.forType(expression.t).haxeAllowsNull):
+          nullValues.push(expression);
         case TFunction(functionType):
           for (argument in functionType.args) {
             collector.observeOverrideMeta(argument.v.meta,
@@ -651,7 +657,12 @@ class DependencyPlanBuilder {
         default:
       }
       genes.incremental.RequestMeasure.plannerNode();
-      expression.iter(visitExpressionTypes);
+      // `label == null` prints a plain null, which needs no type.
+      final isComparison = expression.expr.match(TBinop(OpEq | OpNotEq, _, _));
+      expression.iter(child -> {
+        if (!isComparison || !child.expr.match(TConst(TNull)))
+          visitExpressionTypes(child);
+      });
     }
 
     /**
@@ -799,6 +810,11 @@ class DependencyPlanBuilder {
               definition.pos));
       }
     }
+
+    // The types come last, so that they do not change the order, and with it
+    // the names, of the imports that a module already has.
+    for (value in nullValues)
+      collector.collect(value.t, 'type.null-value', value.pos);
   }
 }
 #end
