@@ -26,13 +26,15 @@ assert.match(method("localStyle"), /styleColor\(\(value\)!\)/,
   "only the null goes, so the local keeps its TypeScript type");
 for (const [name, count] of [["argument", 1], ["numberArgument", 1], ["built", 2], ["condition", 2]])
   assert.equal(assertions(name), count, `${name} gets one assertion for each value`);
+for (const name of ["sameReturned", "sameInitial", "sameAssigned"])
+  assert.match(method(name), /unsafeCast<Named>\(/, `${name} names the type`);
 for (const name of ["guarded", "nullable", "present", "wider", "shown", "opaque"])
   assert.equal(assertions(name), 0, `${name} needs no assertion`);
 
 run("haxe", [`${relative}/build-classic.hxml`]);
 const results = [`${relative}/out/runtime/out/typescript/index.js`, `${relative}/out/classic/index.js`]
   .map((file) => run(process.execPath, [file]).split(": ").slice(1).join(": ").trim());
-const expected = "red, nothing, red, red, red, red, green, red, no color, blue, no color, red, nothing, 2, 4, 2, 4, red, red, red, no color, 1.5, 4, grey3";
+const expected = "red, nothing, red, red, red, red, green, red, no color, blue, no color, red, nothing, 2, 4, 2, 4, red, green, green, green, red, red, no color, 1.5, 4, grey3";
 assert.deepEqual(results, [expected, expected], "both outputs give the same results");
 // TypeScript must still report a difference that is not about null.
 run("haxe", [`${relative}/build-rejected.hxml`]);

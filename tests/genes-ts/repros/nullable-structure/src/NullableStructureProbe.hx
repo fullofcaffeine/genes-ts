@@ -103,6 +103,22 @@ class NullableStructureProbe {
   static function built(props: Props): Holder
     return new Holder(props.count, props.plain);
 
+  // Both sides have the same named type, so the assertion names it.
+
+  static function sameReturned(props: Props): Named
+    return props.named;
+
+  static function sameInitial(props: Props): String {
+    final value: Named = props.named;
+    return value.color;
+  }
+
+  static function sameAssigned(props: Props): String {
+    var value: Named = new Named("black");
+    value = props.named;
+    return value.color;
+  }
+
   // These need no assertion.
 
   static function guarded(props: Props): String {
@@ -152,6 +168,9 @@ class NullableStructureProbe {
       Std.string(generic(props.count)),
       Std.string(holder.size),
       color(holder.plain),
+      sameReturned(props).color,
+      sameInitial(props),
+      sameAssigned(props),
       guarded(props),
       color(nullable(props)),
       present({}),
