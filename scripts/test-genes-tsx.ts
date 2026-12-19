@@ -1021,6 +1021,7 @@ try {
   for (const packagedSource of [
     "src/genes/JsxTypeChecker.hx",
     "src/genes/react/ButtonElement.hx",
+    "src/genes/react/CanvasElement.hx",
     "src/genes/react/DialogElement.hx",
     "src/genes/react/IntrinsicElements.hx",
     "src/genes/react/ReactProps.hx",

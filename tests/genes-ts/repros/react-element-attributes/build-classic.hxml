@@ -1,0 +1,4 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/react-element-attributes/src
+-main ElementAttributes
+-js tests/genes-ts/repros/react-element-attributes/out/classic/index.js

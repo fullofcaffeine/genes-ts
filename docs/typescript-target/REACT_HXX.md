@@ -808,6 +808,19 @@ attribute, extend a typed provider or contribute the missing generic contract.
 Do not work around a missing field with `Dynamic`, a cast, or a raw TypeScript
 type string: those approaches would move the error past Haxe again.
 
+Each HTML element accepts the attributes that React declares for it, such as
+`dateTime` on `time`, `value` and `max` on `progress`, `start` on `ol`, and
+`poster` on `video`. An attribute of another element is rejected:
+
+```haxe
+final done = <progress value={2} max={5} />;
+final wrong = <ul start={2} />; // GTS-HXX-PROP-001
+```
+
+Attributes that the HTML standard calls obsolete, such as `cellPadding` on
+`table`, are left out. So is `default` on `track`, because `default` is a keyword
+in Haxe. A test compares this list with `@types/react`.
+
 The common SVG contract uses React's camelCase authoring names and accepts the
 same closed string-or-number shape for dash presentation values:
 
@@ -854,7 +867,7 @@ requires an unrelated target such as `InputElement`.
 
 Intrinsic refs use the same Haxe-first contract. A callback receives the
 mounted element or `null`. Tags with a focused schema—currently anchors,
-buttons, dialogs, and inputs—carry that exact element identity:
+buttons, canvases, dialogs, and inputs—carry that exact element identity:
 
 ```haxe
 final action = <button

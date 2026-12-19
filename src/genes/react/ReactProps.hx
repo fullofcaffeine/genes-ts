@@ -228,6 +228,7 @@ typedef ButtonProps = {
 typedef DetailsProps = {
   > HtmlProps,
   var ?open: Bool;
+  @:optional var name: String;
 }
 
 /**
@@ -276,6 +277,10 @@ typedef InputProps = {
   @:optional var disabled: Bool;
   @:optional var form: String;
   @:optional var formAction: FormActionValue;
+  @:optional var formEncType: String;
+  @:optional var formMethod: String;
+  @:optional var formNoValidate: Bool;
+  @:optional var formTarget: String;
   @:optional var height: NumberLike;
   @:optional var list: String;
   @:optional var max: NumberLike;
@@ -318,6 +323,7 @@ typedef TextareaProps = {
   @:optional var autoComplete: String;
   @:optional var cols: Int;
   @:optional var defaultValue: String;
+  @:optional var dirName: String;
   @:optional var disabled: Bool;
   @:optional var form: String;
   @:optional var maxLength: Int;
@@ -355,6 +361,7 @@ typedef MediaProps = {
   > HtmlProps,
   @:optional var autoPlay: Bool;
   @:optional var controls: Bool;
+  @:optional var controlsList: String;
   @:optional var crossOrigin: String;
   @:optional var loop: Bool;
   @:optional var muted: Bool;
@@ -397,8 +404,10 @@ typedef TableCellProps = {
 typedef ScriptProps = {
   > HtmlProps,
   @:optional var async: Bool;
+  @:optional var blocking: String;
   @:optional var crossOrigin: String;
   @:optional var defer: Bool;
+  @:optional var fetchPriority: String;
   @:optional var integrity: String;
   @:optional var noModule: Bool;
   @:optional var nonce: String;
@@ -412,12 +421,16 @@ typedef ScriptProps = {
 typedef LinkProps = {
   > HtmlProps,
   @:optional var as: String;
+  @:optional var blocking: String;
   @:optional var crossOrigin: String;
   @:optional var fetchPriority: String;
   @:optional var href: String;
   @:optional var hrefLang: String;
+  @:optional var imageSizes: String;
+  @:optional var imageSrcSet: String;
   @:optional var integrity: String;
   @:optional var media: String;
+  @:optional var precedence: String;
   @:optional var referrerPolicy: String;
   @:optional var rel: String;
   @:optional var sizes: String;
@@ -448,6 +461,220 @@ typedef IframeProps = {
   @:optional var sandbox: String;
   @:optional var src: String;
   @:optional var srcDoc: String;
+  @:optional var width: NumberLike;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef AreaProps = {
+  > HtmlProps,
+  @:optional var alt: String;
+  @:optional var coords: String;
+  @:optional var download: AttributeValue;
+  @:optional var href: String;
+  @:optional var referrerPolicy: String;
+  @:optional var shape: String;
+  @:optional var target: String;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef BaseProps = {
+  > HtmlProps,
+  @:optional var href: String;
+  @:optional var target: String;
+}
+
+/** The source of a `blockquote` or `q`. */
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef QuoteProps = {
+  > HtmlProps,
+  @:optional var cite: String;
+}
+
+/** The ref and the events carry the canvas, so `getContext` is available. */
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef CanvasProps = {
+  > HtmlPropsOf<CanvasElement>,
+  @:optional var height: NumberLike;
+  @:optional var width: NumberLike;
+}
+
+/** Columns of a `col` or `colgroup`. */
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef ColProps = {
+  > HtmlProps,
+  @:optional var span: Int;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef DataProps = {
+  > HtmlProps,
+  @:optional var value: NumberLike;
+}
+
+/** The source and the time of a `del` or `ins`. */
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef ChangeProps = {
+  > HtmlProps,
+  @:optional var cite: String;
+  @:optional var dateTime: String;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef EmbedProps = {
+  > HtmlProps,
+  @:optional var height: NumberLike;
+  @:optional var src: String;
+  @:optional var type: String;
+  @:optional var width: NumberLike;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef FieldsetProps = {
+  > HtmlProps,
+  @:optional var disabled: Bool;
+  @:optional var form: String;
+  @:optional var name: String;
+}
+
+/** `value` is the number of the item in an `ol`. */
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef ListItemProps = {
+  > HtmlProps,
+  @:optional var value: Int;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef MapProps = {
+  > HtmlProps,
+  @:optional var name: String;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef MeterProps = {
+  > HtmlProps,
+  @:optional var high: Float;
+  @:optional var low: Float;
+  @:optional var max: NumberLike;
+  @:optional var min: NumberLike;
+  @:optional var optimum: Float;
+  @:optional var value: NumberLike;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef ObjectProps = {
+  > HtmlProps,
+  @:optional var data: String;
+  @:optional var form: String;
+  @:optional var height: NumberLike;
+  @:optional var name: String;
+  @:optional var type: String;
+  @:optional var width: NumberLike;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef OrderedListProps = {
+  > HtmlProps,
+  @:optional var reversed: Bool;
+  @:optional var start: Int;
+  @:optional var type: String;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef OptgroupProps = {
+  > HtmlProps,
+  @:optional var disabled: Bool;
+  @:optional var label: String;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef OutputProps = {
+  > HtmlProps,
+  @:optional var form: String;
+  @:optional var htmlFor: String;
+  @:optional var name: String;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef ProgressProps = {
+  > HtmlProps,
+  @:optional var max: NumberLike;
+  @:optional var value: NumberLike;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef SlotProps = {
+  > HtmlProps,
+  @:optional var name: String;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef SourceProps = {
+  > HtmlProps,
+  @:optional var height: NumberLike;
+  @:optional var media: String;
+  @:optional var sizes: String;
+  @:optional var src: String;
+  @:optional var srcSet: String;
+  @:optional var type: String;
+  @:optional var width: NumberLike;
+}
+
+/** React 19 moves a `style` with `href` and `precedence` to the document head. */
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef StyleProps = {
+  > HtmlProps,
+  @:optional var blocking: String;
+  @:optional var href: String;
+  @:optional var media: String;
+  @:optional var precedence: String;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef TimeProps = {
+  > HtmlProps,
+  @:optional var dateTime: String;
+}
+
+/** `default` is missing here, because it is a keyword in Haxe. */
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef TrackProps = {
+  > HtmlProps,
+  @:optional var kind: String;
+  @:optional var label: String;
+  @:optional var src: String;
+  @:optional var srcLang: String;
+}
+
+@:genes.compilerInternal
+@:genes.semanticOnly
+typedef VideoProps = {
+  > MediaProps,
+  @:optional var disablePictureInPicture: Bool;
+  @:optional var disableRemotePlayback: Bool;
+  @:optional var height: NumberLike;
+  @:optional var poster: String;
   @:optional var width: NumberLike;
 }
 

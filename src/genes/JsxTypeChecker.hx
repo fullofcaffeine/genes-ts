@@ -182,6 +182,7 @@ private enum abstract JsxBrowserElementIdentity(String) {
   var HtmlElement = 'html-element';
   var AnchorElement = 'anchor-element';
   var ButtonElement = 'button-element';
+  var CanvasElement = 'canvas-element';
   var DialogElement = 'dialog-element';
   var InputElement = 'input-element';
   var SvgElement = 'svg-element';
@@ -1849,9 +1850,8 @@ class JsxTypeChecker {
     if (actual == expected)
       return true;
     return expected == HtmlElement
-      && (actual == AnchorElement
-        || actual == ButtonElement
-        || actual == DialogElement
+      && (actual == AnchorElement || actual == ButtonElement
+        || actual == CanvasElement || actual == DialogElement
         || actual == InputElement);
   }
 
@@ -1901,6 +1901,9 @@ class JsxTypeChecker {
           case ['genes.react.ButtonElement', 'ButtonElement'] |
             ['js.html.ButtonElement', 'HTMLButtonElement']:
             ButtonElement;
+          case ['genes.react.CanvasElement', 'CanvasElement'] |
+            ['js.html.CanvasElement', 'HTMLCanvasElement']:
+            CanvasElement;
           case ['genes.react.DialogElement', 'DialogElement'] |
             ['js.html.DialogElement', 'HTMLDialogElement']:
             DialogElement;
