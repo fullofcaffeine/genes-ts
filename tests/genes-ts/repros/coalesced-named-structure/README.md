@@ -19,17 +19,21 @@ const tmp: {color?: string | null, /* ... */} | null = (props.style ?? null);
 // error TS2322: Type 'Style | null' is not assignable to type '{ color?: ... }'
 ```
 
-Genes now takes the name from the value of the local: `const tmp: Style | null`.
-The same holds for a local without a written type, such as
-`final style = props.style ?? {}`.
+Genes now looks at every value that is written to a local. When all of them
+have the name, the local gets it: `const tmp: Style | null`. This also holds for
+a local without a written type, such as `final style = props.style ?? {}`, and
+when a closure reads that local. `null` and an object literal fit any name.
 
-Some locals still print the fields, because the name would be wrong:
+A local still prints the fields when the name could be wrong:
 
-- a local that is written again, because Haxe checks the later values only
-  against the fields;
-- a local that can hold values of two different types;
-- a local that can hold an object literal in which a value can be `null`;
-- a local for which the source writes out a structure with other fields.
+- one of its values has another type, or has the same fields without the name;
+- one of its values is an object literal in which a value can be `null`;
+- the source writes out a structure with other field names.
+
+With the name, TypeScript checks the local against the real type. It can
+therefore report a value that Haxe accepts, as it does for a local with a
+written type. Examples are `style.color = null` when the host type does not
+allow `null`, and a literal `{width: 4}` when the host type allows only `1 | 2`.
 
 A typedef without `@:ts.type` is printed as before.
 

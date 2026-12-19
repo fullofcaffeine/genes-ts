@@ -27,11 +27,39 @@ class CoalescedStructureProbe {
     return style == null ? "nothing" : Card.describe(style);
   }
 
-  /** A changed local keeps the structure that Haxe checks each new value against. */
+  /** A closure reads the local, so Haxe writes its value after the declaration. */
+  public static function captured(props: Props): String {
+    final style = props.style ?? {};
+    final read = () -> Card.describe(style);
+    return read();
+  }
+
+  public static function selected(props: Props, choice: Int): String {
+    final style = switch choice {
+      case 0: props.style ?? Card.DEFAULT;
+      default: props.style ?? {color: "one"};
+    }
+    return Card.describe(style);
+  }
+
   public static function reassigned(props: Props): String {
     var style = props.style ?? Card.DEFAULT;
     if (props.wrapper == null)
       style = {color: "green"};
+    return Card.describe(style);
+  }
+
+  public static function kept(props: Props): String {
+    var style = props.style ?? Card.DEFAULT;
+    style = props.wrapper?.style ?? style;
+    return Card.describe(style);
+  }
+
+  /** The later value has the same fields, but not the TypeScript name. */
+  public static function reassignedPlain(props: Props): String {
+    var style = props.style ?? Card.DEFAULT;
+    if (props.wrapper == null)
+      style = Card.PLAIN;
     return style.color ?? "no color";
   }
 
@@ -94,7 +122,12 @@ class CoalescedStructureProbe {
           inferred,
           props -> conditional(props, true),
           props -> conditional(props, false),
+          captured,
+          props -> selected(props, 0),
+          props -> selected(props, 1),
           reassigned,
+          kept,
+          reassignedPlain,
           generic,
           props -> nullableLiteral(props, null),
           mixed,

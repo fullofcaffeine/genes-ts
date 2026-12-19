@@ -543,7 +543,7 @@ The paired runtime and strict-consumer regression is
 
 For `props.style ?? {}` Haxe makes a temporary local that has the fields of the
 typedef but not its name. When the typedef has its own TypeScript text
-(`@:ts.type`), the boundary plan takes the name from the value of the local, so
+(`@:ts.type`), the boundary plan takes the name from the values of the local, so
 that TypeScript sees `Style | null` and not Haxe's view of the fields. Locals
 for which the name could be wrong keep the fields; the rules are in
 [`coalesced-named-structure`](../tests/genes-ts/repros/coalesced-named-structure/README.md).
