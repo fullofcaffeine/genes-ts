@@ -33,6 +33,8 @@ import type { HaxeWaitServerEvent } from "./haxe-server/index.js";
 import { establishSessionAuthority } from "./session/authority-migration.js";
 import { incrementalDescriptorText, moduleRequestArguments } from "./session/effective-invocation.js";
 import type {
+  CompilerOutput,
+  CompilerResult,
   ModuleCompileOutcome,
   PreparedCompilerRequest,
   SessionCompiler,
@@ -165,6 +167,8 @@ class PreviewCompiler implements SessionCompiler {
   tree: Record<string, string> = {};
   /** Returned as `process` by each request when set (`processCounters`). */
   process: ProcessCounterDelta | null = null;
+  /** Returned as `output` by each request when set: what Haxe printed. */
+  output: CompilerOutput | null = null;
   #inFlight = false;
 
   #descriptorPath(invocation: BoundInvocation): string {
@@ -235,6 +239,14 @@ class PreviewCompiler implements SessionCompiler {
     this.#inFlight = false;
   }
 
+  /** The optional parts of the answer of a request that compiled. */
+  #extras(): Pick<CompilerResult, "process" | "output"> {
+    return {
+      ...(this.process === null ? {} : { process: this.process }),
+      ...(this.output === null ? {} : { output: this.output }),
+    };
+  }
+
   async compile(
     invocation: BoundInvocation,
     _compatibilityDigest: string,
@@ -242,7 +254,7 @@ class PreviewCompiler implements SessionCompiler {
     assertInvocationCurrent?: () => void | Promise<void>,
     prepared?: PreparedCompilerRequest,
     invalidatedFiles: readonly string[] = [],
-  ): Promise<{ readonly mode: "connected" | "direct"; readonly process?: ProcessCounterDelta }> {
+  ): Promise<CompilerResult> {
     const started = this.#begin("program", invocation, invalidatedFiles, prepared);
     try {
       await assertInvocationCurrent?.();
@@ -261,7 +273,7 @@ class PreviewCompiler implements SessionCompiler {
         [path.basename(invocation.candidateOutputFile)]: "export const entry = true;\n",
         ...(step.files ?? this.tree),
       });
-      return this.process === null ? { mode: "connected" } : { mode: "connected", process: this.process };
+      return { mode: "connected", ...this.#extras() };
     } finally {
       this.#end(invocation, started);
     }
@@ -309,7 +321,7 @@ class PreviewCompiler implements SessionCompiler {
             format: 2, kind: "module", module, result: "preview",
             refusal: null, reason: null, files: Object.keys(files).sort(),
           }), "utf8");
-          return this.process === null ? { kind: "compiled" } : { kind: "compiled", process: this.process };
+          return { kind: "compiled", ...this.#extras() };
         }
       }
     } finally {
@@ -655,6 +667,66 @@ await withHarness("measured", async (harness) => {
     { kind: "request-measured", revision: 2, request: "program", module: null,
       process: { instructions: 1_000_000, cpuMs: 12.5, unavailable: null } },
   ]);
+});
+
+// --- compilerOutput: the host gets what Haxe printed ------------------------
+
+await withHarness("output", async (harness) => {
+  const mark = harness.session.inspect().lastSequence;
+  // Haxe prints the absolute path of a file on an absolute class path.
+  const warning = (root: string): string =>
+    `${root}/src/ui/Button.hx:2: characters 1-9 : Warning : (WDeprecated) use run2\n`;
+  harness.compiler.output = Object.freeze({ stdout: "from a macro\n", stderr: warning(harness.root) });
+  harness.compiler.tree = { ...harness.compiler.tree, "ui/Button.ts": "export const button = 8;\n" };
+  harness.save(BUTTON, "package ui;\nclass Button { static var v = 8; }\n");
+  await harness.session.waitForIdle();
+  assert.deepEqual(
+    kindsAfter(harness, mark),
+    ["inputs-changed", "build-started", "compiler-output", "preview-generated", "compiler-output",
+      "candidate-generated", "generation-accepted", "preview-confirmed"],
+  );
+  const printed = { stdout: "from a macro\n", stderr: warning("<project>") };
+  assert.deepEqual(bodies(harness, "compiler-output"), [
+    { kind: "compiler-output", revision: 2, request: "module", module: "ui.Button", ...printed },
+    { kind: "compiler-output", revision: 2, request: "program", module: null, ...printed },
+  ], "each request reports its own text, without the private project path");
+
+  // A build without any text sends no event.
+  harness.compiler.output = null;
+  harness.compiler.tree = { ...harness.compiler.tree, "ui/Button.ts": "export const button = 9;\n" };
+  harness.save(BUTTON, "package ui;\nclass Button { static var v = 9; }\n");
+  await harness.session.waitForIdle();
+  assert.equal(harness.session.inspect().accepted?.generation, 3);
+  assert.equal(bodies(harness, "compiler-output").length, 2, "no event for an empty output");
+}, (options) => ({ ...options, compilerOutput: true }));
+
+{
+  // A warm server may not print a warning again, so the host gets it also
+  // when the candidate of that request is refused.
+  let refuse = false;
+  await withHarness("output-refused", async (harness) => {
+    const mark = harness.session.inspect().lastSequence;
+    refuse = true;
+    harness.compiler.output = Object.freeze({ stdout: "", stderr: "src/Main.hx:1: Warning : from a macro\n" });
+    harness.save(CARD, "package ui;\nclass Card { static var v = 2; }\n");
+    await harness.session.waitForIdle();
+    assert.equal(harness.session.state.kind, "degraded");
+    const after = kindsAfter(harness, mark);
+    assert.equal(after.includes("generation-accepted"), false);
+    assert.deepEqual(after.slice(-3), ["compiler-output", "candidate-generated", "failed"]);
+  }, (options) => ({
+    ...options,
+    compilerOutput: true,
+    validate: async () => refuse ? { ok: false, diagnostic: "refused" } : { ok: true },
+  }));
+}
+
+await withHarness("output-off", async (harness) => {
+  harness.compiler.output = Object.freeze({ stdout: "", stderr: "src/Main.hx:1: Warning : unseen\n" });
+  harness.save(BUTTON, "package ui;\nclass Button { static var v = 10; }\n");
+  await harness.session.waitForIdle();
+  assert.equal(harness.session.inspect().accepted?.generation, 2);
+  assert.deepEqual(bodies(harness, "compiler-output"), [], "a host must ask for the new event kind");
 });
 
 // --- The counter reader on this process (no Haxe needed) -------------------

@@ -88,7 +88,8 @@ try {
       '    genes.tooling.CompilerData.writeUtf8("session.note", compilerData);',
       "    return macro $v{value};",
       "  }",
-      "  static function main():Void trace(SourceOnly.value + SessionHelper.value + sessionNote());",
+      '  @:deprecated("use SourceOnly") static function legacy():Int return 0;',
+      "  static function main():Void trace(SourceOnly.value + SessionHelper.value + legacy() + sessionNote());",
       "}",
       "",
     ].join("\n"),
@@ -622,6 +623,7 @@ try {
     },
     publicOutputFile: "src-gen/index.ts",
     stateDirectory: ".genes/dev",
+    compilerOutput: true,
     compilerData: [{ id: "session.note", maxBytes: 1_024 }],
     extraInputs: [
       {
@@ -689,6 +691,23 @@ try {
     const first = await session.firstAccepted;
     assert.equal(first.generation, 1);
     assert.equal(first.compilerMode, "connected");
+    // The host can show the warnings of a build that succeeded (genes-eaiq).
+    const printed = events.findIndex((event) => event.event.kind === "compiler-output");
+    const printedEvent = events[printed]?.event;
+    assert.equal(printedEvent?.kind, "compiler-output", "the deprecated call must reach the host");
+    if (printedEvent?.kind === "compiler-output") {
+      assert.equal(printedEvent.revision, first.revision);
+      assert.equal(printedEvent.request, "program");
+      assert.match(
+        printedEvent.stderr,
+        /^<project>\/src\/Main\.hx:\d+: characters \d+-\d+ : Warning : \(WDeprecated\) use SourceOnly$/mu,
+      );
+    }
+    assert.equal(
+      printed < events.findIndex((event) => event.event.kind === "generation-accepted"),
+      true,
+      "the host reads the warnings before the generation is accepted",
+    );
     // A host that subscribes after startup finds the accepted tree through
     // inspect() and the digest of a tree that its validator saw (the first
     // edit is then shown first; see development-session/v1/README.md).
@@ -901,6 +920,11 @@ try {
       ).length,
       2,
       "the classic rebuild after a changed JSON input must start a new Haxe server",
+    );
+    assert.equal(
+      classicEvents.some((event) => event.event.kind === "compiler-output"),
+      false,
+      "a session without compilerOutput must not send the event",
     );
   } finally {
     await classicSession.close();

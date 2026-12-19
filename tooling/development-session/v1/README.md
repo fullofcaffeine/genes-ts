@@ -331,6 +331,39 @@ the Genes reports then carry. Without generation reuse the session still
 emits `request-measured`, but Genes writes no report that could hold a
 measure, so the session does not ask for one.
 
+### Compiler output (`compilerOutput`)
+
+A session never writes to the console, so without this option a host cannot
+see the warnings of a build that succeeded. With `compilerOutput: true`, the
+session emits `compiler-output` after each request that compiled and printed
+something: `revision`, `request` (`program` or `module`), `module` or null,
+`stderr` (Haxe's messages, such as warnings) and `stdout` (what macros print).
+The host decides how to show the text. A failed request has its text in the
+`failed` event, with or without this option.
+
+```json
+{"protocol":"genes.tooling.development-session-event","version":1,"sequence":5,"at":1785520900000,"event":{"kind":"compiler-output","revision":2,"request":"program","module":null,"stdout":"","stderr":"src/Main.hx:7: characters 5-11 : Warning : (WDeprecated) use run2\n"}}
+```
+
+The text is what Haxe printed for this one request, not a list of all current
+warnings. A warm server keeps modules that did not change, and Haxe 4.3.7 then
+treats two kinds of warnings differently:
+
+- It repeats a `@:deprecated` warning in every build. A host that does not want
+  to show it after each save must compare it with the previous text.
+- It prints a warning of a macro (`Context.warning`) only when it types the
+  module again. A later build without the warning does not mean that the
+  problem is solved.
+
+For the second reason the event comes right after the request, before
+`candidate-generated`, also when the candidate is then refused or superseded.
+With module previews, the module request can be the one that prints the
+warning. The cold build of `generationReuse` sends no event.
+
+Private paths are replaced as in a failure. Each text keeps its last 128,000
+characters and starts with a complete line. Like compiler error text, it is no
+secret filter: other text that a macro prints stays.
+
 ## Private validation and last-good output
 
 The host validates a complete private `ValidationTree`. For a TypeScript

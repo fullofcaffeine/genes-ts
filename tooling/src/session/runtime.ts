@@ -37,6 +37,7 @@ import type { HaxeWaitServerEvent } from "../haxe-server/index.js";
 import { FIRST_BYTES_RAW_LIMIT } from "./haxe-stdio-channel.js";
 import {
   HaxeSessionCompiler,
+  type CompilerOutput,
   type HaxeSessionCompilerOptions,
   snapshotHaxeInvocation,
   type CompilerResult,
@@ -914,6 +915,8 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
   readonly #modulePreview: ModulePreviewSettings | null;
   /** `GenesDevelopmentOptions.processCounters`: also asks Genes for its request measure. */
   readonly #processCounters: boolean;
+  /** `GenesDevelopmentOptions.compilerOutput`. */
+  readonly #compilerOutput: boolean;
   /** Previews shown and not yet settled by an accepted generation, by module. */
   readonly #pendingPreviews = new Map<string, PendingPreview>();
   /** Modules whose preview differed from the program result: no more previews. */
@@ -1011,6 +1014,7 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
     );
     this.#generationReuse = snapshotGenerationReuse(options.generationReuse);
     this.#processCounters = options.processCounters === true;
+    this.#compilerOutput = options.compilerOutput === true;
     this.#modulePreview = snapshotModulePreview(
       options.modulePreview,
       this.#generationReuse,
@@ -2424,6 +2428,7 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
           process: compiler.process,
         });
       }
+      this.#reportOutput(cause.revision, null, compiler.output);
       if (this.#closing !== null || abort.signal.aborted) return;
       // The rolling replay audit runs inside the Genes request; what it
       // printed and found is in the generation report beside the descriptor.
@@ -2897,6 +2902,9 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
           module,
           process: outcome.process,
         });
+      }
+      if (outcome.kind === "compiled") {
+        this.#reportOutput(revision, module, outcome.output);
       }
       if (this.#closing !== null || signal.aborted) return "superseded";
       // A late preview: a newer change arrived while the module request
@@ -3923,6 +3931,26 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
   #setState(state: DevelopmentState<Diagnostic>, at?: number): void {
     this.#state = state;
     this.#emit({ kind: "state", state }, at);
+  }
+
+  /**
+   * Sends what Haxe printed for one request, when the host asked for it.
+   * `module` is null for a program request.
+   */
+  #reportOutput(
+    revision: number,
+    module: string | null,
+    output: CompilerOutput | undefined,
+  ): void {
+    if (!this.#compilerOutput || output === undefined) return;
+    this.#emit({
+      kind: "compiler-output",
+      revision,
+      request: module === null ? "program" : "module",
+      module,
+      stdout: this.#sanitizeCoreMessage(output.stdout),
+      stderr: this.#sanitizeCoreMessage(output.stderr),
+    });
   }
 
   #emit(event: DevelopmentEventBody<Diagnostic>, at?: number): void {

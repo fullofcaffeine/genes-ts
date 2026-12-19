@@ -551,6 +551,21 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["kind", "revision", "request", "module", "stdout", "stderr"],
+          "properties": {
+            "kind": { "const": "compiler-output" },
+            "revision": { "$ref": "#/$defs/positiveInteger" },
+            "request": { "enum": ["program", "module"] },
+            "module": {
+              "oneOf": [{ "$ref": "#/$defs/moduleName" }, { "type": "null" }]
+            },
+            "stdout": { "type": "string" },
+            "stderr": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": ["kind"],
           "properties": { "kind": { "const": "closed" } }
         }

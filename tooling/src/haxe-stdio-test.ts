@@ -43,7 +43,7 @@ import {
   HAXE_4_3_7_DEVELOPMENT_JS_POLICY,
   type BoundHaxeInvocation,
 } from "./session/effective-invocation.js";
-import { HaxeSessionCompiler } from "./session/haxe-driver.js";
+import { HaxeSessionCompiler, type CompilerResult } from "./session/haxe-driver.js";
 import { launchHaxe } from "./session/haxe-launch.js";
 import {
   HAXE_SERVER_COLLECTION_PERIOD,
@@ -596,6 +596,71 @@ async function testProcessCounters(haxe: string, root: string): Promise<void> {
   }
 }
 
+/**
+ * A successful compile returns what Haxe printed (genes-eaiq), from the owned
+ * server and from a new Haxe process, so that a host can show warnings.
+ */
+async function testCompilerOutput(haxe: string, parent: string): Promise<void> {
+  const root = path.join(parent, "printed");
+  writeFixture(root);
+  mkdirSync(path.join(root, ".genes", "state"), { recursive: true });
+  const source = (name: string, lines: readonly string[]): void =>
+    writeFileSync(path.join(root, "src", `${name}.hx`), `${lines.join("\n")}\n`);
+  const main = (body: string): void =>
+    source("Main", [
+      "class Main {",
+      '  @:deprecated("use run2") static function run() {}',
+      `  static function main() { ${body} }`,
+      "}",
+    ]);
+  const compiler = new HaxeSessionCompiler(
+    resolveSessionLayout(root, "haxe-stdio-printed", "dist/printed.js", ".genes/state"),
+    () => {},
+    2_000,
+    { idleCollection: false },
+  );
+  const bound = invocation(haxe, root);
+  const compile = async (): Promise<CompilerResult> =>
+    await compiler.compile(bound, "digest", new AbortController().signal, undefined, undefined, [
+      path.join(root, "src", "Main.hx"),
+    ]);
+  const warning = /^src\/Main\.hx:3: characters \d+-\d+ : Warning : \(WDeprecated\) use run2$/mu;
+  try {
+    main("run();");
+    const warned = await compile();
+    assert.equal(warned.mode, "connected");
+    assert.match(warned.output?.stderr ?? "", warning);
+    assert.equal(warned.output?.stdout, "");
+
+    main("");
+    assert.deepEqual(await compile(), { mode: "connected" }, "no field when Haxe prints nothing");
+
+    // A very long text keeps its end, and starts with a complete line.
+    source("Loud", [
+      "class Loud {",
+      "  public static macro function print() {",
+      '    for (line in 0...20000) Sys.println("printed line " + line);',
+      "    return macro null;",
+      "  }",
+      "}",
+    ]);
+    main("Loud.print();");
+    const loud = (await compile()).output?.stdout ?? "";
+    assert.equal(loud.length <= 128_000 && loud.length > 127_000, true, `kept ${loud.length} characters`);
+    assert.match(loud, /^printed line \d+\n/u);
+    assert.match(loud, /printed line 19999\n$/u);
+
+    // A macro that breaks the pipe on each request ends in a new process.
+    main("run();");
+    writeFileSync(path.join(root, "noise.always"), "");
+    const direct = await compile();
+    assert.equal(direct.mode, "direct");
+    assert.match(direct.output?.stderr ?? "", warning);
+  } finally {
+    await compiler.close();
+  }
+}
+
 async function main(): Promise<void> {
   testAnswerDecoding();
   await testFrameErrors();
@@ -607,6 +672,7 @@ async function main(): Promise<void> {
     await testCollectionTiming(haxe, root);
     // Before `testSessionCompiler`, which leaves a macro that breaks frames.
     await testProcessCounters(haxe, root);
+    await testCompilerOutput(haxe, root);
     await testSessionCompiler(haxe, root);
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -358,6 +358,23 @@ export type DevelopmentEventBody<Diagnostic extends JsonValue> =
     }
   | {
       /**
+       * Emitted only with `GenesDevelopmentOptions.compilerOutput`, after a
+       * program request (`request: "program"`, `module` null) or a module
+       * request (`request: "module"`) that compiled and printed something.
+       * `stderr` holds Haxe's messages, such as warnings; `stdout` holds
+       * what macros print. The event comes before the result of the build,
+       * because a warm server does not print every warning again. A host
+       * must ignore an event kind that it does not know.
+       */
+      readonly kind: "compiler-output";
+      readonly revision: number;
+      readonly request: "program" | "module";
+      readonly module: string | null;
+      readonly stdout: string;
+      readonly stderr: string;
+    }
+  | {
+      /**
        * Emitted only with `modulePreview`, after `generation-accepted`:
        * the accepted generation holds every file of the preview of
        * `revision` with the previewed bytes. `paths` lists them.
@@ -1057,6 +1074,13 @@ export interface GenesDevelopmentOptions<Diagnostic extends JsonValue> {
    * unavailable and no helper starts. Default false: no reads.
    */
   readonly processCounters?: boolean;
+  /**
+   * True emits a `compiler-output` event with what Haxe printed for each
+   * request that compiled, so that the host can show its warnings. The
+   * session itself never writes to the console. Default false. The text of
+   * a failed request is in the `failed` event, with or without this option.
+   */
+  readonly compilerOutput?: boolean;
   readonly pollIntervalMs?: number;
   readonly shutdownTimeoutMs?: number;
 }

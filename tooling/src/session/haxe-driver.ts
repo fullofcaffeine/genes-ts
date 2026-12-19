@@ -33,8 +33,21 @@ import {
 
 const LOG_LIMIT = 128_000;
 
+/**
+ * What Haxe printed for one request that compiled. Each text keeps its last
+ * 128,000 characters and starts with a complete line.
+ */
+export interface CompilerOutput {
+  /** What macros print, for example with `Sys.println`. */
+  readonly stdout: string;
+  /** Haxe's messages, such as warnings. */
+  readonly stderr: string;
+}
+
 export interface CompilerResult {
   readonly mode: "connected" | "direct";
+  /** Absent when Haxe printed nothing. */
+  readonly output?: CompilerOutput;
   /**
    * What the request cost the owned server process, read before and after
    * it; only with `HaxeSessionCompilerOptions.processCounters` and a
@@ -67,6 +80,8 @@ export interface PreparedCompilerRequest {
 export type ModuleCompileOutcome =
   | {
       readonly kind: "compiled";
+      /** As `CompilerResult.output`. */
+      readonly output?: CompilerOutput;
       /** As `CompilerResult.process`. */
       readonly process?: ProcessCounterDelta;
     }
@@ -270,6 +285,27 @@ class HaxeCommandError extends Error {
 
 function append(previous: string, chunk: Buffer | string): string {
   return `${previous}${chunk.toString()}`.slice(-LOG_LIMIT);
+}
+
+/**
+ * Returns the end of `text` within `LOG_LIMIT`, starting with a complete line.
+ * The session replaces private paths in the text later, and it could not find
+ * a path that was cut in the middle.
+ */
+function lastLines(text: string): string {
+  const end = text.slice(-LOG_LIMIT);
+  return end.length < LOG_LIMIT ? end : end.slice(end.indexOf("\n") + 1);
+}
+
+/** The `output` field of a request that compiled, or nothing to add. */
+function printed(
+  result: Pick<CommandResult, "stdout" | "stderr">,
+): { readonly output?: CompilerOutput } {
+  const stdout = lastLines(result.stdout);
+  const stderr = lastLines(result.stderr);
+  return stdout === "" && stderr === ""
+    ? {}
+    : { output: Object.freeze({ stdout, stderr }) };
 }
 
 function snapshotJson(value: HaxeInvocation["compatibilityFacts"]): HaxeInvocation["compatibilityFacts"] {
@@ -875,9 +911,11 @@ export class HaxeSessionCompiler implements SessionCompiler {
         });
       }
       const measured = await this.#counterDelta(server, before);
-      return Object.freeze(
-        measured === null ? { kind: "compiled" } : { kind: "compiled", process: measured },
-      );
+      return Object.freeze({
+        kind: "compiled",
+        ...printed(answer),
+        ...(measured === null ? {} : { process: measured }),
+      });
     } finally {
       this.#moduleRequestActive = false;
       this.#scheduleIdleCollection();
@@ -1107,9 +1145,11 @@ export class HaxeSessionCompiler implements SessionCompiler {
         request.invocation.candidateRoot,
       );
     }
-    return Object.freeze(
-      measured === null ? { mode: "connected" } : { mode: "connected", process: measured },
-    );
+    return Object.freeze({
+      mode: "connected",
+      ...printed(answer),
+      ...(measured === null ? {} : { process: measured }),
+    });
   }
 
   /**
@@ -1151,7 +1191,7 @@ export class HaxeSessionCompiler implements SessionCompiler {
     if (result.code !== 0) {
       throw new HaxeCommandError(result, request.invocation.candidateRoot);
     }
-    return Object.freeze({ mode: "direct" });
+    return Object.freeze({ mode: "direct", ...printed(result) });
   }
 
   /** A request that compiles nothing: Haxe prints its version. */

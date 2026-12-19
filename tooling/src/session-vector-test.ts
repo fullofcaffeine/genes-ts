@@ -325,6 +325,10 @@ const sha = "a".repeat(64);
 for (const [event, valid] of [
   [{ kind: "preview-generated", revision: 2, module: "ui.Button", files: [{ path: "src-gen/ui/Button.ts", sha256: sha, sizeBytes: 3 }] }, true],
   [{ kind: "preview-generated", revision: 2, module: "ui.Button", files: [] }, false],
+  [{ kind: "compiler-output", revision: 2, request: "program", module: null, stdout: "", stderr: "src/Main.hx:1: Warning\n" }, true],
+  [{ kind: "compiler-output", revision: 2, request: "module", module: "ui.Button", stdout: "x\n", stderr: "" }, true],
+  [{ kind: "compiler-output", revision: 2, request: "program", module: null, stderr: "x" }, false],
+  [{ kind: "compiler-output", revision: 2, request: "cold", module: null, stdout: "", stderr: "x" }, false],
   [{ kind: "preview-generated", revision: 2, module: "ui.Button", files: [{ path: "/private/candidate/ui/Button.ts", sha256: sha, sizeBytes: 3 }] }, false],
   [{ kind: "preview-generated", revision: 2, module: "ui/Button", files: [{ path: "src-gen/ui/Button.ts", sha256: sha, sizeBytes: 3 }] }, false],
   [{ kind: "preview-refused", revision: 2, module: null, source: "session", code: "several-modules" }, true],

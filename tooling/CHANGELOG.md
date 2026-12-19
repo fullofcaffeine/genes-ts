@@ -6,6 +6,11 @@ it.
 
 ## Unreleased
 
+- A development session can pass on what Haxe printed in a build that
+  succeeded (genes-eaiq). With `compilerOutput: true` it emits
+  `compiler-output` with the text of each request, so that a host can show
+  deprecation warnings and the warnings of macros. Before, the session dropped
+  that text. Without the option nothing changes.
 - Measurements that stay valid on a busy host (genes-f8vc.14.33): with
   `processCounters: true` the development session reads the counters of its
   Haxe server before and after each program request and module request and
