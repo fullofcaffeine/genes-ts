@@ -39,6 +39,8 @@ branch:
 
 - a local without a written type that holds a structure or null, such as
   `final style = use ? props.first : {}`, as an argument for `Style`;
+- an array element that can be null, such as `[props.label]` or
+  `[props.label ?? props.otherLabel]` for `Array<Label>`;
 - arithmetic on a nullable number, such as `1 + (use ? props.count : 2)`;
 - `Null` inside a type argument, such as `Array<Null<Int>>` for `Array<Int>`.
 
