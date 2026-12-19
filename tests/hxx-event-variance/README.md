@@ -6,6 +6,8 @@ handler is safe when it accepts that exact value or something broader:
 
 - `MouseEvent<AnchorElement>` is the exact contract;
 - `MouseEvent<DomElement>` accepts a broader target;
+- `MouseEvent<js.html.EventTarget>`, and the same with `js.html.Node` or
+  `js.html.DOMElement`, accepts every HTML and SVG element;
 - `SyntheticEvent<AnchorElement>` accepts a broader event family;
 - `SyntheticEvent<DomElement>` accepts both broader dimensions.
 
