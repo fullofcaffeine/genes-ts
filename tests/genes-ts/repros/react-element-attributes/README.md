@@ -13,8 +13,10 @@ Now each element accepts the attributes that React declares for it. `area`,
 
 ## What HXX leaves out
 
-- Attributes and elements that the HTML standard calls obsolete, such as
+- Attributes and elements that are obsolete or not in the HTML standard, such as
   `cellPadding` on `table`, `frameBorder` on `iframe`, and `center`. Use CSS.
+  `type` on `style` and `charSet` on `script` still work in browsers, but they
+  have no effect.
 - `default` on `track`, because `default` is a keyword in Haxe.
 - `onResize` on `video`. Events that are still missing have their own task,
   genes-euqw.
@@ -33,6 +35,7 @@ The complete list is in `check.mjs`.
 3. It makes sure that a wrong type, an attribute of another element, an obsolete
    attribute, and a ref or a handler for another element are still rejected.
 
-Run `node tests/genes-ts/repros/react-element-attributes/check.mjs` with the
+Run `yarn build:scripts`, then
+`node tests/genes-ts/repros/react-element-attributes/check.mjs` with the
 repository Haxe toolchain on `PATH`. The main TypeScript acceptance harness also
 runs this fixture.

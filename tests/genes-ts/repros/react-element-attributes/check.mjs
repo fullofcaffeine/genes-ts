@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import ts from "typescript";
+import ts from "../../../../scripts/dist/typescript-api.js";
 import { runTypeScriptMatrix } from "../toolchains.mjs";
 
 const fixture = path.dirname(fileURLToPath(import.meta.url));

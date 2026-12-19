@@ -20,7 +20,7 @@ import genes.ts.Undefinable;
  * declarations may also be omitted. `DomPropsOf` holds properties shared by
  * HTML and SVG elements, while `HtmlPropsOf` adds HTML-only properties such as
  * `autoFocus` and carries the schema's element boundary into React events and
- * refs. Anchor, button, dialog, and input schemas use exact focused identities;
+ * refs. Anchor, button, canvas, dialog, and input schemas use exact identities;
  * ordinary HTML and SVG schemas use their safe browser-family base. `JsxContext`
  * projects those facades to Haxe's complete standard DOM externs when typing
  * inline callbacks. Type-only reachability treats compiler-loaded aliases as
@@ -479,7 +479,7 @@ typedef AreaProps = {
 
 @:genes.compilerInternal
 @:genes.semanticOnly
-typedef BaseProps = {
+typedef BaseElementProps = {
   > HtmlProps,
   @:optional var href: String;
   @:optional var target: String;
@@ -512,7 +512,7 @@ typedef ColProps = {
 
 @:genes.compilerInternal
 @:genes.semanticOnly
-typedef DataProps = {
+typedef DataElementProps = {
   > HtmlProps,
   @:optional var value: NumberLike;
 }
@@ -520,7 +520,7 @@ typedef DataProps = {
 /** The source and the time of a `del` or `ins`. */
 @:genes.compilerInternal
 @:genes.semanticOnly
-typedef ChangeProps = {
+typedef EditProps = {
   > HtmlProps,
   @:optional var cite: String;
   @:optional var dateTime: String;
@@ -555,7 +555,7 @@ typedef ListItemProps = {
 
 @:genes.compilerInternal
 @:genes.semanticOnly
-typedef MapProps = {
+typedef ImageMapProps = {
   > HtmlProps,
   @:optional var name: String;
 }
@@ -641,7 +641,7 @@ typedef SourceProps = {
 /** React 19 moves a `style` with `href` and `precedence` to the document head. */
 @:genes.compilerInternal
 @:genes.semanticOnly
-typedef StyleProps = {
+typedef StyleElementProps = {
   > HtmlProps,
   @:optional var blocking: String;
   @:optional var href: String;

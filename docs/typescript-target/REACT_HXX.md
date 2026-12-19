@@ -788,7 +788,7 @@ once on a field (`GTS-HXX-SCHEMA-010`).
 
 Give tags with the same properties the same typedef. Each module that contains
 HXX loads every provider. Within one load, HXX checks a typedef once and gives
-the result to every tag that names it, so the 90 bundled tags typed
+the result to every tag that names it, so all bundled tags typed
 `HtmlProps` cost one check. One compilation also keeps that result for the
 modules that load the provider later, so an application with many HXX modules
 checks each such typedef once. A tag declared with an inline structure, a
@@ -817,8 +817,8 @@ final done = <progress value={2} max={5} />;
 final wrong = <ul start={2} />; // GTS-HXX-PROP-001
 ```
 
-Attributes that the HTML standard calls obsolete, such as `cellPadding` on
-`table`, are left out. So is `default` on `track`, because `default` is a keyword
+Attributes that are obsolete or not in the HTML standard, such as `cellPadding`
+on `table`, are left out. So is `default` on `track`, because `default` is a keyword
 in Haxe. A test compares this list with `@types/react`.
 
 The common SVG contract uses React's camelCase authoring names and accepts the

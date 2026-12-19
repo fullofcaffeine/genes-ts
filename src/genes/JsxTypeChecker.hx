@@ -53,10 +53,10 @@ private typedef JsxDeclaredSchema = {
  * Keeps validated provider property schemas for one output generation.
  *
  * Why: every module that contains HXX creates its own `JsxTypeChecker`, and
- * each checker loads every intrinsic provider. The default provider declares
- * 20 distinct property typedefs. An application with 88 HXX modules built and
- * safety-checked those same 20 typedefs 88 times, which was 9% of a measured
- * web compile.
+ * each checker loads every intrinsic provider. The default provider declared
+ * 20 distinct property typedefs when this was measured. An application with 88
+ * HXX modules built and safety-checked them 88 times, which was 9% of a web
+ * compile.
  *
  * What: this catalog remembers the schema of a provider typedef, so the next
  * checker in the same generation can take it instead of building it again.
@@ -1119,9 +1119,8 @@ class JsxTypeChecker {
   /**
    * Returns one tag's property schema, built once per declared typedef.
    *
-   * Why: a provider normally gives many tags the same property typedef. The
-   * default provider declares 129 tags with 20 distinct types; 90 tags are
-   * plain `HtmlProps`. Building and safety-checking that same typedef once
+   * Why: a provider normally gives many tags the same property typedef. In the
+   * default provider, about half of the tags are plain `HtmlProps`. Building and safety-checking that same typedef once
    * for every tag was the largest measured cost of a module that contains
    * HXX, and every such module pays it again.
    *
