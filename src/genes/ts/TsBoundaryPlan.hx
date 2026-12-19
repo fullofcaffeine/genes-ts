@@ -562,7 +562,10 @@ class TsBoundaryPlan {
     return assignmentBridges.get(expression);
   }
 
-  /** Returns the bridge for this branch of a condition or array element. */
+  /**
+   * Returns the bridge for one part of a larger value: a branch of a condition
+   * or an element of an array literal.
+   */
   public function partBridge(value: TypedExpr): Null<TsValueBridge> {
     return partBridges.get(value);
   }
