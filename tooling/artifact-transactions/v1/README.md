@@ -128,8 +128,8 @@ these two cases:
   instead and deletes nothing.
 
 The phase `committed` is final. When the private clean-up fails after it,
-publication reports the error, but the new files stay. The next recovery
-finishes the clean-up and returns `committed`.
+publication reports the error and says that the commit is done, because the new
+files stay. The next recovery finishes the clean-up and returns `committed`.
 
 Journals and locks use RFC 8785 JSON Canonicalization Scheme bytes. Their
 declared digest is SHA-256 over the same closed object with only its own digest

@@ -3,7 +3,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 
-import { artifactFailure } from "./error.js";
+import { artifactFailure, CommittedPublicationError } from "./error.js";
 import {
   absolutePath,
   assertFileState,
@@ -355,6 +355,7 @@ export async function publishArtifacts(
   const transactionId = randomDigest();
   const lock = acquireLock(root, plan, transactionId);
   let journalPrepared = false;
+  let committed = false;
   try {
     // Close the preflight/write race after lock acquisition.
     verifyStage(root, plan);
@@ -406,6 +407,7 @@ export async function publishArtifacts(
       artifactFailure("unexpected-live-state", plan.commitMarker.path);
     }
     updateJournal(root, plan, transactionId, "committed");
+    committed = true;
 
     unlinkDurable(
       absolutePath(root, `${plan.transactionRoot}/${JOURNAL_TEMP_FILE}`),
@@ -422,7 +424,7 @@ export async function publishArtifacts(
   } catch (error) {
     if (!journalPrepared) {
       lock.release();
-    } else {
+    } else if (!committed) {
       let journalBytes: string;
       try {
         journalBytes = readFileSync(
@@ -433,13 +435,17 @@ export async function publishArtifacts(
         throw error;
       }
       const journal = parsePublicationJournal(journalBytes);
-      // A committed publication is final. Only private clean-up failed, and
-      // some backups can be gone, so a rollback would mix old and new files.
-      // The next recovery finishes the clean-up.
-      if (journal.phase !== "committed") {
+      // The write of the last phase can fail after its rename.
+      committed = journal.phase === "committed";
+      if (!committed) {
         rollbackTransaction(root, journal, lock.bytes);
       }
     }
-    throw error;
+    // A committed publication is final. Only private clean-up failed, and
+    // some backups can be gone, so a rollback would mix old and new files.
+    // The next recovery finishes the clean-up.
+    throw committed
+      ? new CommittedPublicationError(error, plan.transactionRoot)
+      : error;
   }
 }

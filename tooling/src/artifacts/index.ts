@@ -1,6 +1,7 @@
 export {
   ArtifactTransactionError,
   artifactFailure,
+  CommittedPublicationError,
 } from "./error.js";
 export {
   canonicalDigest,

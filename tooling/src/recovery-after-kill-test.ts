@@ -11,6 +11,7 @@ import { processStartTime } from "./artifacts/process-identity.js";
 import { createPublicationLock, encodeRecord } from "./artifacts/records.js";
 import {
   ArtifactTransactionError,
+  CommittedPublicationError,
   publishArtifacts,
   recoverArtifacts,
   type ArtifactFailureKind,
@@ -111,11 +112,14 @@ async function expectFailure(
   action: Promise<unknown>,
   kind: ArtifactFailureKind,
   message: string,
+  committed = false,
 ): Promise<void> {
   await assert.rejects(
     action,
     (error: unknown) =>
-      error instanceof ArtifactTransactionError && error.failure.kind === kind,
+      error instanceof ArtifactTransactionError &&
+      error.failure.kind === kind &&
+      error instanceof CommittedPublicationError === committed,
     message,
   );
 }
@@ -274,11 +278,13 @@ await inProject(async (root) => {
 });
 
 // After the commit, a failed clean-up never brings an old file back.
-type Operation = "unlinkSync" | "rmSync";
+type Operation = "renameSync" | "unlinkSync" | "rmSync";
 const cleanups: readonly {
   readonly operation: Operation;
   readonly target: string;
 }[] = [
+  // The commit itself is in place, but the call that wrote it still fails.
+  { operation: "renameSync", target: "journal.json" },
   { operation: "unlinkSync", target: "journal.json.tmp" },
   { operation: "rmSync", target: "work" },
   { operation: "unlinkSync", target: "lock" },
@@ -286,7 +292,7 @@ const cleanups: readonly {
 ];
 for (const { operation, target } of cleanups) {
   await inProject(async (root) => {
-    const { unlinkSync, rmSync } = fs;
+    const { renameSync, unlinkSync, rmSync } = fs;
     let failed = false;
     const failOnce = (file: unknown): void => {
       if (failed || path.basename(String(file)) !== target) return;
@@ -296,6 +302,15 @@ for (const { operation, target } of cleanups) {
         unlinkSync(path.join(String(file), "backup", FILES[0]!));
       }
       throw Object.assign(new Error("simulated"), { code: "EPERM" });
+    };
+    fs.renameSync = (from, to) => {
+      renameSync(from, to);
+      if (
+        operation === "renameSync" &&
+        fs.readFileSync(to, "utf8").includes('"phase":"committed"')
+      ) {
+        failOnce(to);
+      }
     };
     fs.unlinkSync = (file) => {
       if (operation === "unlinkSync") failOnce(file);
@@ -310,17 +325,19 @@ for (const { operation, target } of cleanups) {
       await expectFailure(
         publishArtifacts({ projectRoot: root, plan }),
         "filesystem-permission",
-        `clean-up of ${target}`,
+        `${operation} of ${target}`,
+        true,
       );
     } finally {
+      fs.renameSync = renameSync;
       fs.unlinkSync = unlinkSync;
       fs.rmSync = rmSync;
       syncBuiltinESMExports();
     }
-    assert(failed, `the clean-up of ${target} was reached`);
-    assertLive(root, "new", `clean-up of ${target}`);
-    assert.equal(await recover(root), "committed", `clean-up of ${target}`);
-    assertLive(root, "new", `recovery after the clean-up of ${target}`);
+    assert(failed, `${operation} of ${target} was reached`);
+    assertLive(root, "new", `${operation} of ${target}`);
+    assert.equal(await recover(root), "committed", `${operation} of ${target}`);
+    assertLive(root, "new", `recovery after ${operation} of ${target}`);
     assert.deepEqual(controlEntries(root), [], target);
   });
 }

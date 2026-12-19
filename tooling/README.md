@@ -1498,6 +1498,12 @@ to the optional host-owned `admitIntended` callback before committing. It reads
 every live file again after that callback, so an outside edit cannot be recorded
 as accepted. A rejection, caught filesystem error, or validator error rolls
 back immediately without overwriting outside bytes.
+
+After the commit the new files are final. When only the private clean-up then
+fails, `publishArtifacts` throws a `CommittedPublicationError`. Treat the plan
+as published, and call `recoverArtifacts` before the next publication. This
+also works in the same process.
+
 If the process exits, a later process calls
 `recoverArtifacts`:
 

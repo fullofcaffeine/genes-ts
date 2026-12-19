@@ -347,6 +347,12 @@ host admission             -> candidate is acceptable for this project
 tooling transaction        -> admitted candidate replaces public output
 ```
 
+The transaction can fail to delete its private files after the new output is
+final. The session then still accepts the generation. Before the next
+publication it deletes them, or it completes a rollback that stopped half way.
+When that fails too, the build ends with a recoverable `failed` event of the
+phase `publish`, and the next build tries again.
+
 Some generated Haxe declarations must exist before Haxe can check the authored
 program. `prepareRevision` supports that narrow case. The host returns exact
 file bytes plus the private class paths Haxe should see. Tooling, not the host,

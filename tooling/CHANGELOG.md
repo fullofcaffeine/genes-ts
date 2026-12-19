@@ -14,8 +14,13 @@ it.
   The conformance vector `reject-orphan-lock` is now `recover-orphan-lock`.
 - A publication that is already committed stays when its private clean-up fails
   (genes-umtd). Before, it was rolled back with incomplete backups, which could
-  leave old and new files side by side. The error is still reported, and the
-  next recovery finishes the clean-up.
+  leave old and new files side by side. `publishArtifacts` now throws a
+  `CommittedPublicationError`, and the next recovery finishes the clean-up.
+- A development session continues after such a failed clean-up (genes-qbqt).
+  Before, it reported the published generation as failed and could not publish
+  again until a restart. Now it accepts the generation and finishes the clean-up
+  before the next publication. It does the same for a rollback that stopped half
+  way.
 - A lock that a stopped process left behind no longer blocks the project when
   its process ID runs again (genes-a0vb). Session locks and artifact locks now
   also store when the writer started. A restarted container needs this most: its

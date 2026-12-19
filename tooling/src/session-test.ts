@@ -10,6 +10,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -24,11 +25,13 @@ import { fileURLToPath } from "node:url";
 import {
   ARTIFACT_PLAN_PROTOCOL,
   ARTIFACT_PLAN_VERSION,
+  ArtifactTransactionError,
   canonicalDigest,
   canonicalJson,
   publishArtifacts,
   recoverArtifacts,
   sha256Bytes,
+  type ArtifactCheckpoint,
   type CanonicalJson,
   type PublicationPlan,
 } from "./artifacts/index.js";
@@ -672,6 +675,71 @@ function currentWatch(harness: Harness): FakeWatch<unknown> {
 
 function eventKinds(harness: Harness): string[] {
   return harness.events.map((event) => event.event.kind);
+}
+
+/** Publishes normally, but gives publication `number` this fault injector. */
+function failingPublication(
+  number: number,
+  faultInjector: (checkpoint: ArtifactCheckpoint) => void,
+): typeof publishArtifacts {
+  let publications = 0;
+  return async (options) => {
+    publications += 1;
+    return await publishArtifacts(
+      publications === number ? { ...options, faultInjector } : options,
+    );
+  };
+}
+
+/** The private folder with the lock, journal and backups of a fixture. */
+function controlFolder(root: string, name: string): string {
+  const layout = resolveSessionLayout(
+    root,
+    `fixture-${name}`,
+    "src-gen/index.ts",
+    ".genes/dev",
+  );
+  return path.join(layout.projectRoot, layout.transactionRelative);
+}
+
+/**
+ * Publishes value 1, then value 2 with a fault, then value 3. `second` is the
+ * state after the fault. The third publication must leave no private files.
+ */
+async function publishTwiceMore(
+  harness: Harness,
+  name: string,
+  second: "ready" | "degraded",
+  repair: () => void = () => undefined,
+): Promise<void> {
+  harness.compiler.steps.push(
+    { content: "export const value = 1;\n" },
+    { content: "export const value = 2;\n" },
+    { content: "export const value = 3;\n" },
+  );
+  await harness.session.start();
+  await harness.session.waitForIdle();
+  currentWatch(harness).change(harness.source);
+  await harness.session.waitForIdle();
+  assert.equal(harness.session.state.kind, second, name);
+  const accepted = second === "ready" ? 2 : 1;
+  assert.equal(harness.session.inspect().accepted?.generation, accepted, name);
+  assert.equal(
+    readFileSync(path.join(harness.root, "src-gen/index.ts"), "utf8"),
+    "export const value = 2;\n",
+    name,
+  );
+  repair();
+  currentWatch(harness).change(harness.source);
+  await harness.session.waitForIdle();
+  assert.equal(harness.session.state.kind, "ready", name);
+  assert.equal(harness.session.inspect().accepted?.generation, accepted + 1, name);
+  assert.equal(
+    readFileSync(path.join(harness.root, "src-gen/index.ts"), "utf8"),
+    "export const value = 3;\n",
+    name,
+  );
+  assert.deepEqual(readdirSync(controlFolder(harness.root, name)), [], name);
 }
 
 function currentState(harness: Harness): DevelopmentSession<TestDiagnostic>["state"] {
@@ -2363,6 +2431,163 @@ await withHarness("rollback", async (harness) => {
     },
   };
 });
+
+// Each step of the private clean-up can fail after the commit. The new files
+// stay, so the session accepts the generation and cleans up before the next one.
+for (const step of ["journal", "work-root", "lock"] as const) {
+  const name = `clean-up-${step}`;
+  await withHarness(name, async (harness) => {
+    await publishTwiceMore(harness, name, "ready");
+    assert.equal(eventKinds(harness).includes("failed"), false, name);
+  }, (dependencies) => ({
+    ...dependencies,
+    publish: failingPublication(2, (checkpoint) => {
+      if (checkpoint === `after-cleanup:${step}`) {
+        throw new Error("injected clean-up failure");
+      }
+    }),
+  }));
+}
+
+// When the clean-up still fails later, the next build names the problem. The
+// build after it succeeds.
+await withHarness("clean-up-fails-again", async (harness) => {
+  harness.compiler.steps.push(
+    { content: "export const value = 1;\n" },
+    { content: "export const value = 2;\n" },
+    { content: "export const value = 3;\n" },
+    { content: "export const value = 4;\n" },
+  );
+  await harness.session.start();
+  await harness.session.waitForIdle();
+  for (const { value, state, generation } of [
+    { value: 2, state: "ready", generation: 2 },
+    { value: 2, state: "degraded", generation: 2 },
+    { value: 4, state: "ready", generation: 3 },
+  ]) {
+    currentWatch(harness).change(harness.source);
+    await harness.session.waitForIdle();
+    assert.equal(harness.session.state.kind, state);
+    assert.equal(harness.session.inspect().accepted?.generation, generation);
+    assert.equal(
+      readFileSync(path.join(harness.root, "src-gen/index.ts"), "utf8"),
+      `export const value = ${value};\n`,
+    );
+  }
+  const failures = harness.events.flatMap(({ event }) =>
+    event.kind === "failed" ? [event.failure] : [],
+  );
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0]!.phase, "publish");
+  assert.equal(failures[0]!.recoverable, true);
+  assert.match(
+    String(failures[0]!.diagnostic.message),
+    /filesystem-permission: .*work/u,
+  );
+}, (dependencies) => {
+  let refused = false;
+  return {
+    ...dependencies,
+    publish: failingPublication(2, (checkpoint) => {
+      if (checkpoint === "after-cleanup:journal") {
+        throw new Error("injected clean-up failure");
+      }
+    }),
+    recover: async (options) => {
+      const work = `${options.transactionRoot}/work`;
+      if (!refused && existsSync(path.join(options.projectRoot, work))) {
+        refused = true;
+        throw new ArtifactTransactionError("filesystem-permission", work);
+      }
+      return await recoverArtifacts(options);
+    },
+  };
+});
+
+// A rollback can stop too: before its first step, or half way. The next build
+// first completes it.
+for (const { name, at, obstruct } of [
+  {
+    name: "rollback-does-not-start",
+    at: "after-phase-published",
+    // The rollback cannot write its first journal text.
+    obstruct: (control: string) => {
+      const unfinished = path.join(control, "journal.json.tmp");
+      mkdirSync(unfinished);
+      return () => rmSync(unfinished, { recursive: true });
+    },
+  },
+  {
+    name: "rollback-stops",
+    at: "after-publish:src-gen/index.ts",
+    obstruct: (control: string) => {
+      const backup = path.join(control, "work/backup/src-gen/index.ts");
+      renameSync(backup, `${backup}.moved`);
+      return () => renameSync(`${backup}.moved`, backup);
+    },
+  },
+]) {
+  let repair = (): void => assert.fail("the rollback was not reached");
+  await withHarness(name, async (harness) => {
+    await publishTwiceMore(harness, name, "degraded", () => repair());
+  }, (dependencies, root) => ({
+    ...dependencies,
+    publish: failingPublication(2, (checkpoint) => {
+      if (checkpoint !== at) return;
+      repair = obstruct(controlFolder(root, name));
+      throw new Error("injected publication failure");
+    }),
+  }));
+}
+
+// Completing a rollback must not delete a file that became a source file.
+{
+  const name = "rollback-keeps-authored-input";
+  const receipt = "host/receipt.json";
+  let repair = (): void => assert.fail("the rollback was not reached");
+  let validations = 0;
+  await withHarness(name, async (harness) => {
+    await harness.session.start();
+    await harness.session.waitForIdle();
+    currentWatch(harness).change(harness.source);
+    await harness.session.waitForIdle();
+    repair();
+    const hxml = path.join(harness.root, "build.hxml");
+    const authored = readFileSync(hxml, "utf8");
+    const published = path.join(harness.root, receipt);
+    writeFileSync(hxml, `${authored}-cp host\n`, "utf8");
+    currentWatch(harness).change(hxml);
+    await harness.session.waitForIdle();
+    const { state } = harness.session;
+    if (state.kind !== "degraded") throw new Error(`unexpected state ${state.kind}`);
+    assert.equal(state.failure.phase, "publish");
+    assert.match(
+      String(state.failure.diagnostic.message),
+      /overlaps an authored compiler input: host\/receipt\.json/u,
+    );
+    assert.equal(readFileSync(published, "utf8"), "{}\n");
+    writeFileSync(hxml, authored, "utf8");
+    currentWatch(harness).change(hxml);
+    await harness.session.waitForIdle();
+    assert.equal(harness.session.state.kind, "ready");
+    assert.equal(existsSync(published), false);
+  }, (dependencies, root) => ({
+    ...dependencies,
+    publish: failingPublication(2, (checkpoint) => {
+      if (checkpoint !== "after-phase-published") return;
+      const unfinished = path.join(controlFolder(root, name), "journal.json.tmp");
+      mkdirSync(unfinished);
+      repair = () => rmSync(unfinished, { recursive: true });
+      throw new Error("injected publication failure");
+    }),
+  }), (options) => ({
+    ...options,
+    validate: async () =>
+      ++validations === 2
+        ? { ok: true, artifacts: [{ path: receipt, content: "{}\n" }] }
+        : { ok: true },
+  }));
+}
 
 await withHarness("stale-ownership", async (harness) => {
   harness.compiler.steps.push(
@@ -7184,6 +7409,42 @@ for (const checkpoint of ["after-journal-prepared", "after-publish:commit-marker
       assert.deepEqual(readPublishedMarker(layout).state, before.state, checkpoint);
       assert.equal(readFileSync(layout.publicOutputFile, "utf8"), "export const replacement = true;\n");
       assert.equal(eventKinds(second).includes("generation-accepted"), false);
+    } finally { await second.session.close(); }
+  });
+}
+
+// The publication of a replacement at the start can end the same way.
+{
+  const name = "replacement-clean-up";
+  await withHarness(name, async first => {
+    await first.session.start();
+    await first.session.waitForIdle();
+    await first.session.close();
+    const layout = resolveSessionLayout(first.root, `fixture-${name}`, "src-gen/index.ts", ".genes/dev");
+    const before = readPublishedMarker(layout).state;
+    if (before.kind !== "file") throw new Error("fixture needs prior acceptance");
+    const live = seedOwnedOutput(layout, "export const replacement = true;\n");
+    const second = makeHarness(name, dependencies => ({
+      ...dependencies,
+      publish: failingPublication(1, checkpoint => {
+        if (checkpoint === "after-cleanup:journal") throw new Error("injected clean-up failure");
+      }),
+    }), options => ({
+      ...options,
+      existingGeneration: {replace: {
+        previousMarkerSha256: before.sha256,
+        files: {genesFiles: [...live.files, live.manifestFile].map(file => ({
+          path: logicalOutputPath(layout, file.relativePath),
+          sha256: file.digest, sizeBytes: file.sizeBytes, mode: file.mode,
+        })), supplementalFiles: []},
+      }},
+    }), first.root);
+    try {
+      await second.session.start();
+      await second.session.waitForIdle();
+      assert.equal(second.session.state.kind, "ready");
+      assert.equal(eventKinds(second).filter(kind => kind === "generation-accepted").length, 2);
+      assert.deepEqual(readdirSync(controlFolder(first.root, name)), []);
     } finally { await second.session.close(); }
   });
 }

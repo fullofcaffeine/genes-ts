@@ -13,6 +13,7 @@ import path from "node:path";
 
 import {
   canonicalDigest,
+  CommittedPublicationError,
   publishArtifacts,
   sha256Bytes,
   recoverArtifacts,
@@ -938,6 +939,8 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
    * `PendingPreview.extraCheck`.
    */
   #publishedIsLastProgram = false;
+  /** True from the start of a publication until no private work is left. */
+  #publicationUnfinished = false;
   /**
    * The content digest of each source file as the last accepted program
    * request read it, for the rule "no build when each changed file has equal
@@ -1400,12 +1403,7 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
               supplementalFiles,
             ),
           );
-          const ticket = prepared.plan.authorizationDigest;
-          await this.#dependencies.publish({
-            projectRoot: this.#layout.projectRoot,
-            plan: prepared.plan,
-            admitIntended: (plan) => plan.authorizationDigest === ticket,
-          });
+          await this.#publish(prepared.plan);
           const recorded = readPublishedMarker(this.#layout);
           this.#publishedManifestDigest = recorded.manifestDigest;
           this.#publishedMarkerState = recorded.state;
@@ -1732,6 +1730,49 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
         (await this.#admitRecovered(plan)) && (await admitPlan(plan)),
     });
     return currentPlan;
+  }
+
+  /**
+   * Publishes an admitted plan. A publication that is committed counts as
+   * published, also when its private clean-up failed: its files stay.
+   */
+  async #publish(plan: PublicationPlan): Promise<void> {
+    this.#publicationUnfinished = true;
+    try {
+      await this.#dependencies.publish({
+        projectRoot: this.#layout.projectRoot,
+        plan,
+        admitIntended: (intended) =>
+          intended.authorizationDigest === plan.authorizationDigest,
+      });
+      this.#publicationUnfinished = false;
+    } catch (error) {
+      if (!(error instanceof CommittedPublicationError)) throw error;
+    }
+  }
+
+  /**
+   * Completes what a failed publication of this session left: the clean-up
+   * after its commit, or its rollback. Without this, the publisher refuses
+   * each later publication until a restart.
+   */
+  async #finishLastPublication(inventory: HxmlInventory): Promise<void> {
+    if (!this.#publicationUnfinished) return;
+    await this.#dependencies.recover({
+      projectRoot: this.#layout.projectRoot,
+      transactionRoot: this.#layout.transactionRelative,
+      projectIdentity: sessionProjectDigest(this.#layout),
+      admitPlan: (plan) => {
+        this.#assertSupplementalPaths(
+          inventory,
+          plan.artifacts.map((transition) => transition.path),
+        );
+        return true;
+      },
+      // The session reported an update that was not committed as failed.
+      admitIntended: () => false,
+    });
+    this.#publicationUnfinished = false;
   }
 
   async #admitLegacyRecovered(plan: PublicationPlan): Promise<boolean> {
@@ -2525,6 +2566,8 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
           });
           return;
         }
+        await this.#finishLastPublication(executionPlan.inventory);
+        if (this.#closing !== null || abort.signal.aborted) return;
         const prior = readGenesOutput(
           this.#layout.publicOutputRoot,
           this.#layout.outputIdentity,
@@ -2577,12 +2620,7 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
             ? "replayable"
             : "rebuild-required",
         );
-        const ticket = prepared.plan.authorizationDigest;
-        await this.#dependencies.publish({
-          projectRoot: this.#layout.projectRoot,
-          plan: prepared.plan,
-          admitIntended: (plan) => plan.authorizationDigest === ticket,
-        });
+        await this.#publish(prepared.plan);
         this.#accepted = prepared.accepted;
         published = prepared.accepted;
         this.#acceptedPreparedDigest = stagedPrepared?.digest ?? null;

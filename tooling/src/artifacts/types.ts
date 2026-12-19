@@ -145,8 +145,8 @@ export interface PublishOptions {
    * Host-owned validation after every intended live file exists and before
    * the transaction is committed. `false` or a thrown error rolls back.
    * After the commit nothing rolls back: when only the private clean-up
-   * fails, the error is thrown, the new files stay, and the next recovery
-   * finishes the clean-up.
+   * fails, a `CommittedPublicationError` is thrown, the new files stay, and
+   * the next recovery finishes the clean-up.
    */
   readonly admitIntended?: (
     plan: PublicationPlan,
