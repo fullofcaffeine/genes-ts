@@ -260,6 +260,13 @@ class SignatureCache {
   @:persistent static var declarationAnswers: Map<String, Int> = new Map();
 
   static inline final ENUM_ABSTRACT = -2;
+
+  /**
+   * The field names of each typedef that another typedef extends. `install()`
+   * replaces the map, so nothing passes to the next request.
+   */
+  static var fieldNames: Map<String, Map<String, Bool>> = new Map();
+
   static inline final BODY_WITHOUT_ENUM_ABSTRACT = -1;
   static inline final MAX_SOURCE_TYPE_DEPTH = 64;
 
@@ -643,25 +650,7 @@ class SignatureCache {
         TType(_.get() => {pack: [], name: "Null"}, [inner]):
         captureAnonFieldTypes(inner, owner, depth + 1);
       case TAnonymous(_.get() => anon):
-        for (field in anon.fields) {
-          // `@:ts.optional` means TS callers see omission/undefined, not null.
-          // Capture literal unions from that emitted contract so the later
-          // TypeEmitter cache does not reintroduce Haxe's optional-field Null.
-          final fieldType = NullishContract.forField(field).emittedType;
-          final sourceType = sourceTypeWithEnumAbstract(fieldType);
-          final tsType = literalUnionAfterWalk(fieldType, sourceType);
-          // A field that this typedef copies from another structure
-          // (`{> Frame<Tone>, ...}`) keeps the position of its declaration.
-          // Its facts name the copy, so that they never change how the
-          // declaration prints (genes-f8vc.14.31).
-          final key = declares(owner,
-            field.pos) ? posKey(field.pos) : copyKey(field.pos, owner.key);
-          if (tsType != null)
-            put(AnonFieldTsType(key, tsType));
-          if (sourceType != null)
-            put(AnonFieldSourceType(key, sourceType));
-          captureAnonFieldTypes(field.type, owner, depth + 1);
-        }
+        captureFieldTypes(anon.fields, owner, depth);
       case TInst(_, params) | TEnum(_, params) | TAbstract(_, params) |
         TType(_, params):
         // Visit only authored type arguments. Following a named typedef here
@@ -679,6 +668,93 @@ class SignatureCache {
         captureAnonFieldTypes(reference.get(), owner, depth + 1);
       default:
     }
+  }
+
+  /** Saves the exact types of some fields of one anonymous structure. */
+  static function captureFieldTypes(fields: Array<ClassField>,
+      owner: AnonOwner, depth: Int): Void {
+    for (field in fields) {
+      // `@:ts.optional` means TS callers see omission/undefined, not null.
+      // Capture literal unions from that emitted contract so the later
+      // TypeEmitter cache does not reintroduce Haxe's optional-field Null.
+      final fieldType = NullishContract.forField(field).emittedType;
+      final sourceType = sourceTypeWithEnumAbstract(fieldType);
+      final tsType = literalUnionAfterWalk(fieldType, sourceType);
+      // A field that this typedef copies from another structure
+      // (`{> Frame<Tone>, ...}`) keeps the position of its declaration.
+      // Its facts name the copy, so that they never change how the
+      // declaration prints (genes-f8vc.14.31).
+      if (tsType != null || sourceType != null) {
+        final key = declares(owner,
+          field.pos) ? posKey(field.pos) : copyKey(field.pos, owner.key);
+        if (tsType != null)
+          put(AnonFieldTsType(key, tsType));
+        if (sourceType != null)
+          put(AnonFieldSourceType(key, sourceType));
+      }
+      captureAnonFieldTypes(field.type, owner, depth + 1);
+    }
+  }
+
+  /**
+   * Returns the fields of a typedef body that this capture must read, or `null`
+   * for a body that does not extend another structure.
+   *
+   * Why: a typedef such as `typedef InputProps = {> HtmlProps, ...}` holds a
+   * copy of each field of `HtmlProps`. The React attribute types copy more than
+   * 200 fields into about 50 typedefs, and reading all of them was the largest
+   * part of the work after typing in a small build.
+   *
+   * What: the capture stores a fact only for a type that contains an enum
+   * abstract. When the complete extended type contains none, its copies have no
+   * fact and are left out. The type arguments count too: the copies of
+   * `Frame<Tone>` are read when `Tone` is an enum abstract.
+   *
+   * The names of the fields are enough to find the copies. Haxe rejects a
+   * typedef that gives a copied field another type, and two extended types that
+   * give one name different types.
+   *
+   * Limit: use this only for the body of a declaration. When Haxe fills in type
+   * arguments, the fields change, but the list of extended types does not.
+   */
+  static function fieldsWithoutCleanCopies(body: Type): Null<Array<ClassField>> {
+    return switch unlazy(body) {
+      case TAnonymous(_.get() => {
+        status: AExtend(_.get() => parents),
+        fields: fields
+      }):
+        final clean = [
+          for (parent in parents)
+            if (sourceTypeWithEnumAbstract(parent) == null && !walkWasCut)
+              fieldNamesOf(parent)
+        ];
+        [
+          for (field in fields)
+            if (!Lambda.exists(clean, names -> names.exists(field.name))) field
+        ];
+      default: null;
+    }
+  }
+
+  /** The field names of an extended structure, read once for each typedef. */
+  static function fieldNamesOf(parent: Type): Map<String, Bool> {
+    final key = switch parent {
+      case TType(reference, _): reference.toString();
+      default: null;
+    }
+    final known = key == null ? null : fieldNames.get(key);
+    if (known != null)
+      return known;
+    final names: Map<String, Bool> = [];
+    switch Context.follow(parent) {
+      case TAnonymous(_.get().fields => fields):
+        for (field in fields)
+          names.set(field.name, true);
+      default:
+    }
+    if (key != null)
+      fieldNames.set(key, names);
+    return names;
   }
 
   /**
@@ -1176,7 +1252,13 @@ class SignatureCache {
         }
       case TTypeDecl(ref):
         final definition = ref.get();
-        final sourceType = sourceTypeWithEnumAbstract(definition.type);
+        final ownFields = fieldsWithoutCleanCopies(definition.type);
+        final sourceType = if (ownFields == null) {
+          sourceTypeWithEnumAbstract(definition.type);
+        } else if (Lambda.exists(ownFields,
+          field -> sourceTypeWithEnumAbstract(field.type, 1) != null)) {
+          definition.type;
+        } else null;
         if (sourceType != null)
           put(TypedefSourceType(typedefKey(definition), sourceType));
         // Inspect the declaration as it was authored. In particular, do
@@ -1189,7 +1271,10 @@ class SignatureCache {
         // anonymous body owned directly by this typedef and can inspect
         // anonymous types supplied as its own type arguments.
         anonWriter = writerOf(definition);
-        captureAnonFieldTypes(definition.type, ownerOf(definition));
+        if (ownFields == null)
+          captureAnonFieldTypes(definition.type, ownerOf(definition));
+        else
+          captureFieldTypes(ownFields, ownerOf(definition), 0);
         anonWriter = null;
       case TAbstract(ref):
         captureEnumAbstract(ref);
@@ -1469,6 +1554,7 @@ class SignatureCache {
     // Reset for each compilation.
     facts = new SignatureFacts();
     declarationAnswers = new Map();
+    fieldNames = new Map();
     recording = null;
     capturing = null;
     currentStamp = null;

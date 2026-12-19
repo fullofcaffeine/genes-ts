@@ -35,6 +35,56 @@ typedef AnswerBox<T> = {
   final value: T;
 }
 
+/** No field holds a phase, so the capture can leave out the copy of `value`. */
+typedef CopyClean = {
+  > AnswerBox<String>,
+  final own: Int;
+}
+
+/** The copied field is clean, but the own field is not. */
+typedef CopyOwnPhase = {
+  > AnswerBox<String>,
+  final own: AnswerPhase;
+}
+
+/** `AnswerBox` alone is clean; its argument puts a phase into the copy. */
+typedef CopyArgument = {
+  > AnswerBox<AnswerPhase>,
+  final own: Int;
+}
+
+typedef AnswerPhaseBox = AnswerBox<AnswerPhase>;
+
+/** The same, but the extended name shows no argument. */
+typedef CopyAlias = {
+  > AnswerPhaseBox,
+  final own: Int;
+}
+
+typedef AnswerPhaseRecord = {
+  final phase: AnswerPhase;
+  final text: String;
+}
+
+/** The extended structure itself holds a phase. */
+typedef CopyBody = {
+  > AnswerPhaseRecord,
+  final own: Int;
+}
+
+/** One extended structure is clean and the other is not. */
+typedef CopyTwoParents = {
+  > AnswerPhaseRecord,
+  > CopyClean,
+  final last: AnswerPhase;
+}
+
+/** The phase is in a structure inside the copied field. */
+typedef CopyNested = {
+  > AnswerBox<{final inner: AnswerPhase;}>,
+  final own: Int;
+}
+
 /** Generic aliases that Haxe follows straight to their type argument. */
 typedef AnswerSameEarly<T> = T;
 

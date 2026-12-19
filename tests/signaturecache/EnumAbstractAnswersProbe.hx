@@ -2,6 +2,7 @@ package tests.signaturecache;
 
 #if macro
 import genes.ts.SignatureCache;
+import genes.ts.SignatureFacts;
 import haxe.macro.Context;
 import haxe.macro.Type;
 #end
@@ -29,6 +30,9 @@ import haxe.macro.Type;
  *   type argument. That "yes" must not be remembered for the same alias
  *   applied to `String`.
  *
+ * It checks that the copied fields which the capture leaves out have no fact;
+ * see `checkCopiedFields`.
+ *
  * It also checks the literal spelling (`"low" | "high"`) that the cache keeps
  * beside an answer; see `checkLiteralSpellings`.
  */
@@ -40,6 +44,7 @@ class EnumAbstractAnswersProbe {
     if (Context.defined('genes.disable'))
       return;
     Context.onGenerate(types -> {
+      checkCopiedFields(types);
       for (type in types) {
         switch type {
           case TInst(_.get() => cl, _)
@@ -74,6 +79,81 @@ class EnumAbstractAnswersProbe {
           cl.pos);
     }
     checkLiteralSpellings(cl);
+  }
+
+  /**
+   * Checks each typedef of the program: the capture, which leaves out copied
+   * fields without an enum abstract, stores the same facts as a capture that
+   * reads all fields.
+   *
+   * The typedefs `Copy...` of `EnumAbstractAnswers` are the cases where a wrong
+   * rule would lose a fact. Their number of field facts is written here, so the
+   * check cannot pass because both captures find nothing.
+   */
+  @:access(genes.ts.SignatureCache)
+  static function checkCopiedFields(types: Array<Type>): Void {
+    final expected = [
+      'CopyClean' => 0,
+      'CopyOwnPhase' => 1,
+      'CopyArgument' => 1,
+      'CopyAlias' => 1,
+      'CopyBody' => 1,
+      'CopyTwoParents' => 2,
+      'CopyNested' => 2
+    ];
+    final kept = SignatureCache.facts;
+    for (type in types)
+      switch type {
+        case TType(ref, _):
+          final definition = ref.get();
+          final all = captured(() -> {
+            final source = SignatureCache.sourceTypeWithEnumAbstract(definition.type);
+            if (source != null)
+              SignatureCache.put(TypedefSourceType(SignatureCache.typedefKey(definition),
+                source));
+            SignatureCache.captureAnonFieldTypes(definition.type,
+              SignatureCache.ownerOf(definition));
+          });
+          final answer = captured(() ->
+            SignatureCache.readDeclaration(TTypeDecl(ref)));
+          if (all.join('\n') != answer.join('\n'))
+            Context.error('The capture of ${definition.name} stored $answer; reading all fields gives $all',
+              definition.pos);
+          if (definition.module == 'tests.signaturecache.EnumAbstractAnswers') {
+            final count = expected.get(definition.name);
+            final fields = answer.filter(fact -> StringTools.startsWith(fact,
+              'source'));
+            if (count != null && fields.length != count)
+              Context.error('${definition.name} has ${fields.length} field facts; expected $count: $answer',
+                definition.pos);
+            expected.remove(definition.name);
+          }
+        default:
+      }
+    SignatureCache.facts = kept;
+    for (name in expected.keys())
+      Context.error('tests.signaturecache.EnumAbstractAnswers.$name was not typed',
+        Context.currentPos());
+  }
+
+  /** Runs one capture with empty facts and returns what it stored, sorted. */
+  @:access(genes.ts.SignatureCache)
+  static function captured(capture: () -> Void): Array<String> {
+    SignatureCache.facts = new SignatureFacts();
+    capture();
+    final facts = SignatureCache.facts;
+    final lines = [
+      for (key => type in facts.anonFieldSourceTypes)
+        'source $key ' + haxe.macro.TypeTools.toString(type)
+    ].concat([
+      for (key => text in facts.anonFieldTsTypes)
+        'text $key $text'
+    ]).concat([
+      for (key => type in facts.typedefSourceTypes)
+        'typedef $key'
+    ]);
+    lines.sort(Reflect.compare);
+    return lines;
   }
 
   /**
