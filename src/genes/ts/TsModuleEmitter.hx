@@ -3310,9 +3310,10 @@ class TsModuleEmitter extends JsModuleEmitter {
    * occurrence. This method only spells that decision as direct indexing,
    * `?? null`, `as T`, or a postfix assertion. Receiver presence is emitted
    * independently, and the receiver and index are each evaluated once.
+   * `missing` replaces the `null` of `?? null`.
    */
   function emitPlannedArrayAccess(e: TypedExpr, receiver: TypedExpr,
-      index: TypedExpr): Void {
+      index: TypedExpr, missing = 'null'): Void {
     final decision = indexedAccessPlan.readDecision(e);
     switch decision.resultProjection {
       case NormalizeMissingToHaxeNull | AssertExactTypeParameter(_):
@@ -3326,7 +3327,7 @@ class TsModuleEmitter extends JsModuleEmitter {
     switch decision.resultProjection {
       case DirectRead:
       case NormalizeMissingToHaxeNull:
-        write(' ?? null)');
+        write(' ?? ' + missing + ')');
       case AssertExactTypeParameter(type):
         write(' as ');
         TypeEmitter.emitType(this, type);
@@ -4340,9 +4341,7 @@ class TsModuleEmitter extends JsModuleEmitter {
       // object-boundary contract is omission/undefined. Normalize only while
       // emitting that marked field so ordinary Haxe optional fields still use
       // null as their source-level missing sentinel.
-      write('(');
-      emitValueWithExpectedType(expected, expr);
-      write(' ?? undefined)');
+      emitNullAsUndefined(expected, expr);
       return;
     }
     if (expected != null
@@ -4358,6 +4357,51 @@ class TsModuleEmitter extends JsModuleEmitter {
       return;
     }
     emitValueWithExpectedType(expected, expr);
+  }
+
+  /**
+   * Prints a value that can be null, and gives `undefined` in place of null.
+   *
+   * `(value ?? undefined)` is enough for most values. A ternary needs it in each
+   * branch, because `??` binds tighter than `?:`. A missing field or array
+   * element gets it in place of its usual `?? null`, because TypeScript 6
+   * rejects `(value ?? null) ?? undefined`.
+   */
+  function emitNullAsUndefined(expected: Null<Type>, value: TypedExpr): Void {
+    switch value.expr {
+      case _ if (!mayEmitNull(value)):
+        emitValueWithExpectedType(expected, value);
+      case TConst(TNull):
+        write('undefined');
+      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
+        // Haxe adds casts, for example from `Int` to `Float`. A cast without a
+        // type prints nothing in a value.
+        emitNullAsUndefined(expected, inner);
+      case TIf(condition, whenTrue, whenFalse) if (whenFalse != null):
+        emitExpressionPos(value);
+        write('(');
+        emitValue(condition);
+        write(' ? ');
+        emitNullAsUndefined(expected, whenTrue);
+        write(' : ');
+        emitNullAsUndefined(expected, whenFalse);
+        write(')');
+      case TArray(receiver, index)
+        if (indexedAccessPlan.readDecision(value)
+          .resultProjection.match(NormalizeMissingToHaxeNull)):
+        emitPlannedArrayAccess(value, receiver, index, 'undefined');
+      default:
+        final needsParens = value.expr.match(TBinop(OpAssign | OpAssignOp(_),
+          _, _))
+          || TypeUtil.rawSyntaxReceiverNeedsParens(value);
+        write(needsParens ? '((' : '(');
+        if (value.expr.match(TField(_, _)))
+          withoutOptionalFieldNullNormalization(() ->
+            emitValueWithExpectedType(expected, value));
+        else
+          emitValueWithExpectedType(expected, value);
+        write(needsParens ? ') ?? undefined)' : ' ?? undefined)');
+    }
   }
 
   static function typeUsesTypeParameter(type: Type): Bool {

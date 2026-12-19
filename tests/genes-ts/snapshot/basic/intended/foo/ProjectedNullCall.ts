@@ -30,7 +30,7 @@ export class ProjectedNullCall {
 	}
 	static demo(nullable: string | null): void {
 		ProjectedNullCall.acceptProjected(null);
-		ProjectedNullCall.acceptPair(null, {"function": "kept", "note": (null ?? undefined)});
+		ProjectedNullCall.acceptPair(null, {"function": "kept", "note": undefined});
 		ProjectedNullCall.acceptRequired(Register.unsafeCast<string>(nullable));
 		ProjectedNullCall.returnRequired(nullable);
 	}
