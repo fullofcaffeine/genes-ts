@@ -358,11 +358,12 @@ treats two kinds of warnings differently:
 For the second reason the event comes right after the request, before
 `candidate-generated`, also when the candidate is then refused or superseded.
 With module previews, the module request can be the one that prints the
-warning. The cold build of `generationReuse` sends no event.
+warning, or both requests of one revision print it. The cold build of
+`generationReuse` sends no event.
 
 Private paths are replaced as in a failure. Each text keeps its last 128,000
-characters and starts with a complete line. Like compiler error text, it is no
-secret filter: other text that a macro prints stays.
+characters, without an incomplete first line. Like compiler error text, it is
+no secret filter: other text that a macro prints stays.
 
 ## Private validation and last-good output
 

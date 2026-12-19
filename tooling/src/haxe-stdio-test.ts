@@ -650,6 +650,22 @@ async function testCompilerOutput(haxe: string, parent: string): Promise<void> {
     assert.match(loud, /^printed line \d+\n/u);
     assert.match(loud, /printed line 19999\n$/u);
 
+    // Without a line break, the whole text is one incomplete line.
+    source("Loud", [
+      "class Loud {",
+      "  public static macro function print() {",
+      '    Sys.print(StringTools.rpad("", "x", 130000));',
+      "    return macro null;",
+      "  }",
+      "}",
+    ]);
+    main("Loud.print();");
+    const oneLine = await compiler.compile(bound, "digest", new AbortController().signal, undefined, undefined, [
+      path.join(root, "src", "Main.hx"),
+      path.join(root, "src", "Loud.hx"),
+    ]);
+    assert.equal(oneLine.output, undefined, "a text that is one cut line is left out");
+
     // A macro that breaks the pipe on each request ends in a new process.
     main("run();");
     writeFileSync(path.join(root, "noise.always"), "");

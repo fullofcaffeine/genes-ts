@@ -35,7 +35,7 @@ const LOG_LIMIT = 128_000;
 
 /**
  * What Haxe printed for one request that compiled. Each text keeps its last
- * 128,000 characters and starts with a complete line.
+ * 128,000 characters, without an incomplete first line.
  */
 export interface CompilerOutput {
   /** What macros print, for example with `Sys.println`. */
@@ -288,13 +288,15 @@ function append(previous: string, chunk: Buffer | string): string {
 }
 
 /**
- * Returns the end of `text` within `LOG_LIMIT`, starting with a complete line.
- * The session replaces private paths in the text later, and it could not find
- * a path that was cut in the middle.
+ * Returns the end of `text` within `LOG_LIMIT`, without an incomplete first
+ * line. The session replaces private paths in the text later, and it could
+ * not find a path that was cut in the middle.
  */
 function lastLines(text: string): string {
   const end = text.slice(-LOG_LIMIT);
-  return end.length < LOG_LIMIT ? end : end.slice(end.indexOf("\n") + 1);
+  if (end.length < LOG_LIMIT) return end;
+  const firstBreak = end.indexOf("\n");
+  return firstBreak === -1 ? "" : end.slice(firstBreak + 1);
 }
 
 /** The `output` field of a request that compiled, or nothing to add. */
