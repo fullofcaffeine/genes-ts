@@ -85,6 +85,15 @@ class TsRuntimeByteCacheRead {
   }
 }
 
+/** How the output tells TypeScript that a value fits. Both keep the value. */
+enum TsAssertion {
+  /** `Register.unsafeCast<T>(value)`: TypeScript takes the type from Haxe. */
+  AsType(type: Type);
+
+  /** `value!`: only the null goes, so TypeScript still compares the types. */
+  NotNull;
+}
+
 /**
  * One Haxe-accepted value boundary that needs an explicit TypeScript type.
  *
@@ -97,15 +106,15 @@ class TsValueBridge {
   public final parent: TypedExpr;
   public final site: TsBoundarySite;
   public final source: TypedExpr;
-  public final target: Type;
+  public final assertion: TsAssertion;
   public final pos: Position;
 
   public function new(parent: TypedExpr, site: TsBoundarySite,
-      source: TypedExpr, target: Type) {
+      source: TypedExpr, assertion: TsAssertion) {
     this.parent = parent;
     this.site = site;
     this.source = source;
-    this.target = target;
+    this.assertion = assertion;
     this.pos = source.pos;
   }
 }
@@ -176,12 +185,12 @@ class TsEnumArgumentBridge {
 class TsCallArgumentBridge {
   public final index: Int;
   public final source: TypedExpr;
-  public final target: Type;
+  public final assertion: TsAssertion;
 
-  public function new(index: Int, source: TypedExpr, target: Type) {
+  public function new(index: Int, source: TypedExpr, assertion: TsAssertion) {
     this.index = index;
     this.source = source;
-    this.target = target;
+    this.assertion = assertion;
   }
 }
 
@@ -595,6 +604,15 @@ class TsBoundaryPlan {
     return retaggedLocalReads.exists(expression);
   }
 
+  static function addAssertedType(result: Array<TsBoundaryReference>,
+      assertion: TsAssertion, pos: Position, rule: String): Void {
+    switch assertion {
+      case AsType(type):
+        result.push({type: type, pos: pos, rule: rule});
+      case NotNull:
+    }
+  }
+
   /** Every planned type reference, in deterministic source order. */
   public function referencedTypes(): Array<TsBoundaryReference> {
     final result = new Array<TsBoundaryReference>();
@@ -620,24 +638,14 @@ class TsBoundaryPlan {
       });
     for (decision in callDecisions)
       for (bridge in decision.bridges)
-        result.push({
-          type: bridge.target,
-          pos: bridge.source.pos,
-          rule: CallArgument
-        });
+        addAssertedType(result, bridge.assertion, bridge.source.pos,
+          CallArgument);
     for (decision in constructorDecisions)
       for (bridge in decision.bridges)
-        result.push({
-          type: bridge.target,
-          pos: bridge.source.pos,
-          rule: ConstructorArgument
-        });
+        addAssertedType(result, bridge.assertion, bridge.source.pos,
+          ConstructorArgument);
     for (bridge in valueBridges)
-      result.push({
-        type: bridge.target,
-        pos: bridge.pos,
-        rule: bridge.site
-      });
+      addAssertedType(result, bridge.assertion, bridge.pos, bridge.site);
     for (decision in namedLocalDecisions)
       result.push({
         type: decision.type,
@@ -1489,7 +1497,8 @@ private class TsBoundaryPlanBuilder {
       || localBindingPlan.isReassigned(local))
       return false;
 
-    final bridge = new TsValueBridge(parent, ReturnValue, source, target);
+    final bridge = new TsValueBridge(parent, ReturnValue, source,
+      AsType(target));
     returnBridges.set(parent, bridge);
     valueBridges.push(bridge);
     return true;
@@ -1646,9 +1655,10 @@ private class TsBoundaryPlanBuilder {
     for (index in 0...arguments.length) {
       final source = erasedCastSource(arguments[index]);
       final target = argumentType(formal, index);
-      if (target != null && needsAssertion(target, source.t)
-        && !isKnownNonNull(arguments[index]))
-        bridges.push(new TsCallArgumentBridge(index, source, target));
+      final assertion = target == null ? null : neededAssertion(target,
+        source.t);
+      if (assertion != null && !isKnownNonNull(arguments[index]))
+        bridges.push(new TsCallArgumentBridge(index, source, assertion));
     }
     return bridges;
   }
@@ -1693,10 +1703,10 @@ private class TsBoundaryPlanBuilder {
   function planValueBridge(parent: TypedExpr, site: TsBoundarySite,
       source: TypedExpr, target: Null<Type>,
       index: ObjectMap<TypedExpr, TsValueBridge>, ?key: TypedExpr): Void {
-    if (target == null || !needsAssertion(target, source.t)
-      || isKnownNonNull(source))
+    final assertion = target == null ? null : neededAssertion(target, source.t);
+    if (assertion == null || isKnownNonNull(source))
       return;
-    final bridge = new TsValueBridge(parent, site, source, target);
+    final bridge = new TsValueBridge(parent, site, source, assertion);
     index.set(key == null ? parent : key, bridge);
     valueBridges.push(bridge);
   }
@@ -1721,7 +1731,7 @@ private class TsBoundaryPlanBuilder {
       || isKnownNonNull(branch))
       return;
     final bridge = new TsValueBridge(condition, ConditionBranch, branch,
-      withoutNull(branch.t));
+      NotNull);
     partBridges.set(branch, bridge);
     valueBridges.push(bridge);
   }
@@ -1736,20 +1746,23 @@ private class TsBoundaryPlanBuilder {
         && compareBoundaryTypes(branch.t, source.t) == NullabilityOnly);
   }
 
-  /** Whether TypeScript rejects a value for a destination that Haxe accepts. */
-  static function needsAssertion(target: Type, source: Type): Bool {
-    return dropsNull(target, source)
-      || (compareBoundaryTypes(target, source) == NullabilityOnly
-        && !isTypeScriptAcceptedTopLevelWidening(target, source));
+  /** Returns the assertion for a value that only Haxe accepts as it is. */
+  static function neededAssertion(target: Type,
+      source: Type): Null<TsAssertion> {
+    if (compareBoundaryTypes(target, source) == NullabilityOnly)
+      return isTypeScriptAcceptedTopLevelWidening(target,
+        source) ? null : AsType(target);
+    return dropsNull(target, source) ? NotNull : null;
   }
 
   /**
-   * Whether only the null of a value does not fit a structure or a number.
+   * Whether the null of a value does not fit a structure or a number.
    *
    * `compareBoundaryTypes` does not compare structures, and for it `Int` and
-   * `Float` are two types. Haxe has accepted the value, so without its null the
-   * value fits. Other destinations stay out: TypeScript can accept null for
-   * them although Haxe's type does not say so, as it does for a React node.
+   * `Float` are two types. `NotNull` removes only the null, so TypeScript still
+   * reports any other difference. Other destinations stay out: TypeScript can
+   * accept null for them although Haxe's type does not say so, as it does for a
+   * React node.
    */
   static function dropsNull(target: Type, source: Type): Bool {
     if (!allowsNull(source) || allowsNull(target)

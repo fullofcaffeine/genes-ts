@@ -33,6 +33,7 @@ import genes.TemplateLiteralPlan.TemplateLiteralIntent;
 import genes.JsonTypeSupport;
 import genes.ModuleFunctionPlan.ModuleFunctionEntry;
 import genes.CallableSignaturePlan;
+import genes.ts.TsBoundaryPlan.TsAssertion;
 import genes.ts.TsBoundaryPlan.TsRuntimeByteCacheRead;
 import genes.ts.TsBoundaryPlan.TsRuntimeByteCacheReadAction;
 import genes.ts.TsIndexedAccessPlan.TsIndexedReceiverProjection;
@@ -933,14 +934,9 @@ class TsModuleEmitter extends JsModuleEmitter {
         final expectedArg = i < callDecision.argumentTypes.length ? callDecision.argumentTypes[i] : null;
         final bridge = callDecision.bridgeAt(i);
         if (bridge != null) {
-          write(runtimeTypeAccessor(TypeUtil.registerType));
-          write('.unsafeCast<');
-          TypeEmitter.emitType(this, bridge.target);
-          write('>(');
           // Emit the source value using its own null/undefined rules first.
           // The assertion is a later TypeScript assignment boundary.
-          emitValueWithExpectedType(null, bridge.source);
-          write(')');
+          emitAssertedValue(bridge.source, bridge.assertion);
         } else {
           emitValueWithExpectedType(expectedArg, params[i]);
         }
@@ -2861,12 +2857,7 @@ class TsModuleEmitter extends JsModuleEmitter {
           emitValueWithExpectedType(null, runtimeGuardBridge.source);
           write(')');
         } else if (valueBridge != null) {
-          write(runtimeTypeAccessor(TypeUtil.registerType));
-          write('.unsafeCast<');
-          TypeEmitter.emitType(this, valueBridge.target);
-          write('>(');
-          emitValueWithExpectedType(null, valueBridge.source);
-          write(')');
+          emitAssertedValue(valueBridge.source, valueBridge.assertion);
         } else if (!emitGenericLocalValue(v, e)) {
           emitValueWithExpectedType(emittedType, e);
         }
@@ -3618,6 +3609,23 @@ class TsModuleEmitter extends JsModuleEmitter {
     }
   }
 
+  /** Prints a value with its own null rules, inside a planned assertion. */
+  function emitAssertedValue(source: TypedExpr, assertion: TsAssertion): Void {
+    switch assertion {
+      case AsType(type):
+        write(runtimeTypeAccessor(TypeUtil.registerType));
+        write('.unsafeCast<');
+        TypeEmitter.emitType(this, type);
+        write('>(');
+        emitValueWithExpectedType(null, source);
+        write(')');
+      case NotNull:
+        write('(');
+        emitValueWithExpectedType(null, source);
+        write(')!');
+    }
+  }
+
   /** Prints a branch of a condition or an array element. */
   function emitPart(value: TypedExpr, expected: Null<Type>): Void {
     final bridge = boundaryPlan == null ? null : boundaryPlan.partBridge(value);
@@ -3625,12 +3633,7 @@ class TsModuleEmitter extends JsModuleEmitter {
       emitValueWithExpectedType(expected, value);
       return;
     }
-    write(runtimeTypeAccessor(TypeUtil.registerType));
-    write('.unsafeCast<');
-    TypeEmitter.emitType(this, bridge.target);
-    write('>(');
-    emitValueWithExpectedType(null, bridge.source);
-    write(')');
+    emitAssertedValue(bridge.source, bridge.assertion);
   }
 
   override function emitArrayElement(value: TypedExpr,
@@ -3703,12 +3706,7 @@ class TsModuleEmitter extends JsModuleEmitter {
           if (bridge == null) {
             emitValueWithExpectedType(expected, values[index]);
           } else {
-            write(runtimeTypeAccessor(TypeUtil.registerType));
-            write('.unsafeCast<');
-            TypeEmitter.emitType(this, bridge.target);
-            write('>(');
-            emitValueWithExpectedType(null, bridge.source);
-            write(')');
+            emitAssertedValue(bridge.source, bridge.assertion);
           }
         }
         write(')');
@@ -3827,12 +3825,7 @@ class TsModuleEmitter extends JsModuleEmitter {
         writeSpace();
         writeBinop(op);
         writeSpace();
-        write(runtimeTypeAccessor(TypeUtil.registerType));
-        write('.unsafeCast<');
-        TypeEmitter.emitType(this, bridge.target);
-        write('>(');
-        emitValueWithExpectedType(null, bridge.source);
-        write(')');
+        emitAssertedValue(bridge.source, bridge.assertion);
       case TBinop(op = OpAssign | OpAssignOp(_), lhs, rhs):
         emitAssignmentTargetForOperation(e, lhs);
         writeSpace();
@@ -3925,14 +3918,9 @@ class TsModuleEmitter extends JsModuleEmitter {
               write('return ');
               final bridge = boundaryPlan == null ? null : boundaryPlan.returnBridge(e);
               if (bridge != null) {
-                write(runtimeTypeAccessor(TypeUtil.registerType));
-                write('.unsafeCast<');
-                TypeEmitter.emitType(this, bridge.target);
-                write('>(');
                 // Preserve the source expression's own null/undefined
                 // projection; the planned identity bridge is a later boundary.
-                emitValueWithExpectedType(null, bridge.source);
-                write(')');
+                emitAssertedValue(bridge.source, bridge.assertion);
               } else {
                 emitValueWithExpectedType(ret, e1);
               }

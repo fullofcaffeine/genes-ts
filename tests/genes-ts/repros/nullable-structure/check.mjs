@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -20,16 +20,26 @@ const method = (name) => {
   assert.notEqual(start, -1, `${name} is in the output`);
   return source.slice(start, source.indexOf("\n\t}", start));
 };
-assert.match(method("localStyle"), /styleColor\(Register\.unsafeCast<Style>\(value\)\)/,
-  "the assertion has the name that the destination has");
+/** Counts the assertions of both kinds: `unsafeCast<T>(value)` and `value!`. */
+const assertions = (name) => method(name).match(/unsafeCast|\)!/g)?.length ?? 0;
+assert.match(method("localStyle"), /styleColor\(\(value\)!\)/,
+  "only the null goes, so the local keeps its TypeScript type");
 for (const [name, count] of [["argument", 1], ["numberArgument", 1], ["built", 2], ["condition", 2]])
-  assert.equal(method(name).match(/unsafeCast/g)?.length, count, `${name} gets one assertion for each value`);
+  assert.equal(assertions(name), count, `${name} gets one assertion for each value`);
 for (const name of ["guarded", "nullable", "present", "wider", "shown", "opaque"])
-  assert.doesNotMatch(method(name), /unsafeCast/, `${name} needs no assertion`);
+  assert.equal(assertions(name), 0, `${name} needs no assertion`);
 
 run("haxe", [`${relative}/build-classic.hxml`]);
 const results = [`${relative}/out/runtime/out/typescript/index.js`, `${relative}/out/classic/index.js`]
   .map((file) => run(process.execPath, [file]).split(": ").slice(1).join(": ").trim());
 const expected = "red, nothing, red, red, red, red, green, red, no color, blue, no color, red, nothing, 2, 4, 2, 4, red, red, red, no color, 1.5, 4, grey3";
 assert.deepEqual(results, [expected, expected], "both outputs give the same results");
+// TypeScript must still report a difference that is not about null.
+run("haxe", [`${relative}/build-rejected.hxml`]);
+const rejected = readFileSync(path.join(fixture, "out/rejected/RejectedProbe.ts"), "utf8").split("\n");
+const check = spawnSync(process.execPath,
+  ["scripts/run-typescript.mjs", "apiBridge", "-p", `${relative}/tsconfig.rejected.json`], { cwd: root, encoding: "utf8" });
+const reported = [...check.stdout.matchAll(/RejectedProbe\.ts\((\d+),\d+\): error/g)]
+  .map((match) => rejected[Number(match[1]) - 1].match(/strict\(|half\(/)?.[0]);
+assert.deepEqual(reported, ["strict(", "half("], "a wrong field type and a wrong cast stay errors");
 console.log("Nullable structures and numbers: strict TypeScript and both runtimes passed.");

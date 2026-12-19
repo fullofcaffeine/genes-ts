@@ -1,10 +1,9 @@
 # A structure or a number that can be null
 
 Haxe accepts a nullable value where a plain value is expected. Genes states the
-difference for TypeScript with `Register.unsafeCast<T>(value)`, which returns
-the same value. It did this only when both sides had the same named type. It did
-not do it for a structure without a name, or for an `Int` where a `Float` is
-expected:
+difference for TypeScript. It did this only when both sides had the same named
+type. It did not do it for a structure without a name, or for an `Int` where a
+`Float` is expected:
 
 ```haxe
 static function color(value: {@:optional final color: String;}): String ...
@@ -20,17 +19,25 @@ color((props.plain ?? null));
 // error TS2345: Argument of type 'Plain | null' is not assignable to '{ color?: string | null; }'
 ```
 
-Haxe has already checked that the value fits, so only its null is the problem.
-Genes now writes the assertion with the type of the destination. This also
-helps a local without a written type, such as `final value = use ? props.plain :
-{}`: Haxe knows only its fields, and the destination has the name.
+Genes now writes `!` after the value, which tells TypeScript that the value is
+not null:
+
+```ts
+color(((props.plain ?? null))!);
+```
+
+The `!` changes nothing at runtime. It removes only the null, so TypeScript
+still compares the two types and reports any other difference. The folder
+`src-rejected` has two such values: a structure whose TypeScript type allows
+fewer numbers, and a string that a `cast` passes as a number.
 
 A value gets no assertion when it cannot be null, when a condition has already
 excluded `null`, when the destination accepts `null`, or when its type is
 `Dynamic`.
 
-Other types that differ keep their error, for example `Null<Int>` for
-`EitherType<Int, String>`. TypeScript can accept null for such a type although
+An optional `Int` for a `Float` still fails in a field of an object literal and
+for a type parameter `T: Float`. Other types that differ also keep their error,
+for example `Null<Int>` for `EitherType<Int, String>`. TypeScript can accept null for such a type although
 the Haxe type does not say so, as it does for a React node.
 
 Run `node tests/genes-ts/repros/nullable-structure/check.mjs` with the

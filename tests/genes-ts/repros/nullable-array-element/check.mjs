@@ -20,14 +20,16 @@ const method = (name) => {
   assert.notEqual(start, -1, `${name} is in the output`);
   return source.slice(start, source.indexOf("\n\t}", start));
 };
+/** Counts the assertions of both kinds: `unsafeCast<T>(value)` and `value!`. */
+const assertions = (name) => method(name).match(/unsafeCast|\)!/g)?.length ?? 0;
 assert.match(method("argument"), /sum\(\[1, Register\.unsafeCast<number>\(\(props\.count \?\? null\)\)\]\)/,
   "only the element that can be null gets the assertion");
 assert.match(method("rest"), /count\("rest", Register\.unsafeCast<number>\(.*\), 2, Register\.unsafeCast<number>\(/,
   "each rest argument that can be null gets the assertion");
 for (const name of ["coalesced", "condition"])
-  assert.equal(method(name).match(/unsafeCast/g)?.length, 1, `${name} gets one assertion`);
+  assert.equal(assertions(name), 1, `${name} gets one assertion`);
 for (const name of ["nullable", "inferred", "guarded", "opaque", "nullableRest", "spread"])
-  assert.doesNotMatch(method(name), /unsafeCast/, `${name} needs no assertion`);
+  assert.equal(assertions(name), 0, `${name} needs no assertion`);
 
 run("haxe", [`${relative}/build-classic.hxml`]);
 const results = [`${relative}/out/runtime/out/typescript/index.js`, `${relative}/out/classic/index.js`]

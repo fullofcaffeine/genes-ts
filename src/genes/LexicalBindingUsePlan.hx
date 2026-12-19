@@ -6,6 +6,7 @@ import genes.DynamicImportBindingPlan.DynamicImportBindingToken;
 import genes.Module.FieldKind;
 import genes.RuntimeTypeOccurrenceCollector.RuntimeTypeOccurrence;
 import genes.TypeAccessor.TypeAccessorImpl;
+import genes.ts.TsBoundaryPlan.TsAssertion;
 import genes.util.TypeUtil;
 import haxe.ds.ObjectMap;
 import haxe.macro.Context;
@@ -1082,7 +1083,8 @@ private final class LexicalBindingUsePlanBuilder {
     final enumDecision = boundary.enumCall(callee);
     final callDecision = boundary.call(callee);
     if ((enumDecision != null && enumDecision.bridges.length > 0)
-      || (callDecision != null && callDecision.bridges.length > 0))
+      || (callDecision != null
+        && Lambda.exists(callDecision.bridges, printsType)))
       recordAccessor(expression, TypeUtil.registerType, scopeId,
         TypeScriptProfileOnly, dynamicTokens);
     if (enumDecision == null && callDecision == null
@@ -1167,6 +1169,11 @@ private final class LexicalBindingUsePlanBuilder {
     }
   }
 
+  /** `value!` needs no runtime name; the other assertion calls the Genes class. */
+  static function printsType(bridge: Null<{final assertion: TsAssertion;}>): Bool {
+    return bridge != null && bridge.assertion.match(AsType(_));
+  }
+
   function registerTypeScriptLowering(expression: TypedExpr, scopeId: Int,
       dynamicTokens: Array<DynamicImportBindingToken>,
       suppressPromiseNullCast: Bool): Void {
@@ -1198,25 +1205,26 @@ private final class LexicalBindingUsePlanBuilder {
         false;
     };
     final needsInitializerBridge = switch expression.expr {
-      case TVar(_, initializer) if (initializer != null): boundary.initializerBridge(initializer) != null || boundary.runtimeGuardBridge(initializer) != null;
+      case TVar(_, initializer) if (initializer != null): printsType(boundary.initializerBridge(initializer)) || boundary.runtimeGuardBridge(initializer) != null;
       default:
         false;
     };
     final needsPartBridge = switch expression.expr {
       case TArrayDecl(values):
-        Lambda.exists(values, value -> boundary.partBridge(value) != null);
-      case TIf(_, left, right) if (right != null): boundary.partBridge(left) != null || boundary.partBridge(right) != null;
+        Lambda.exists(values, value -> printsType(boundary.partBridge(value)));
       default:
         false;
     };
+    final construction = boundary.constructor(expression);
     final needsRegister = needsNullCast
       || needsNullableNumberCast
       || needsFieldTypeOverride
       || needsInitializerBridge
       || boundary.enumPayloadRead(expression) != null
-      || boundary.constructor(expression) != null
-      || boundary.returnBridge(expression) != null
-      || boundary.assignmentBridge(expression) != null
+      || (construction != null
+        && Lambda.exists(construction.bridges, printsType))
+      || printsType(boundary.returnBridge(expression))
+      || printsType(boundary.assignmentBridge(expression))
       || needsPartBridge
       || boundary.hostCallbackBridge(expression) != null
       || boundary.runtimeByteCacheRead(expression) != null;

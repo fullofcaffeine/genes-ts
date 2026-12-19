@@ -1,8 +1,8 @@
 # A branch that can be null in a condition that cannot
 
 Haxe accepts a nullable value where a plain value is expected. Genes then
-states the difference for TypeScript with `Register.unsafeCast<T>(value)`, which
-returns the same value. It did not do this for one branch of a condition:
+states the difference for TypeScript. It did not do this for one branch of a
+condition:
 
 ```haxe
 twice(use ? props.count : 1);             // props.count is optional
@@ -18,20 +18,21 @@ twice((use) ? (props.count ?? null) : 1);
 // error TS2345: Argument of type 'number | null' is not assignable to 'number'
 ```
 
-Genes now puts the assertion on the branch that can be null:
+Genes now writes `!` after the branch that can be null. It tells TypeScript that
+the value is not null:
 
 ```ts
-twice((use) ? Register.unsafeCast<number>((props.count ?? null)) : 1);
+twice((use) ? ((props.count ?? null))! : 1);
 ```
 
-The assertion changes nothing at runtime: a branch that is null still gives
-`null`, as in the JavaScript output of Haxe.
+The `!` changes nothing at runtime: a branch that is null still gives `null`, as
+in the JavaScript output of Haxe.
 
-A branch gets no assertion when the destination accepts `null`, when the
+A branch gets no `!` when the destination accepts `null`, when the
 condition has already excluded `null`, or when its type is `Dynamic`.
 
 For `??` on two structures in a place without a written type, such as
-`{style: props.first ?? props.second}`, the assertion is always there. It is
+`{style: props.first ?? props.second}`, the `!` is always there. It is
 then not always necessary, but it does no harm.
 
 These forms are still rejected by strict TypeScript. They are not about one
