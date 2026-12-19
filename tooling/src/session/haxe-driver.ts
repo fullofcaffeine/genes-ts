@@ -272,7 +272,14 @@ class HaxeCommandError extends Error {
   readonly result: CommandResult;
 
   constructor(result: CommandResult, candidateRoot: string) {
-    const raw = `${result.stderr}\n${result.stdout}`.trim();
+    const raw = [result.stderr, result.stdout]
+      .map((text) =>
+        text.length >= LOG_LIMIT && lastLines(text) === ""
+          ? `Haxe printed one line of more than ${LOG_LIMIT} characters, which is left out`
+          : lastLines(text),
+      )
+      .join("\n")
+      .trim();
     const sanitized = raw.replaceAll(
       candidateRoot,
       "<private-candidate>",

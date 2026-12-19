@@ -666,6 +666,45 @@ async function testCompilerOutput(haxe: string, parent: string): Promise<void> {
     ]);
     assert.equal(oneLine.output, undefined, "a text that is one cut line is left out");
 
+    // A failed build keeps its error, also when a macro printed a lot before it.
+    source("Loud", [
+      "class Loud {",
+      "  public static macro function print() {",
+      '    for (line in 0...20000) Sys.println("printed line " + line);',
+      '    return haxe.macro.Context.error("stopped", haxe.macro.Context.currentPos());',
+      "  }",
+      "}",
+    ]);
+    main("Loud.print();");
+    const both = [path.join(root, "src", "Main.hx"), path.join(root, "src", "Loud.hx")];
+    const failure = async (): Promise<string> => {
+      try {
+        await compiler.compile(bound, "digest", new AbortController().signal, undefined, undefined, both);
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return assert.fail("the build must fail");
+    };
+    const [error, ...lines] = (await failure()).split("\n").filter((line) => line !== "");
+    assert.match(error!, /^src\/Main\.hx:3: characters \d+-\d+ : stopped$/u);
+    assert.equal(lines.length > 6_000, true, `kept ${lines.length} lines`);
+    assert.equal(lines.find((line) => !/^printed line \d+$/u.test(line)), undefined, "only complete lines");
+
+    // An error that is one cut line is left out, and the message says so.
+    source("Loud", [
+      "class Loud {",
+      "  public static macro function print() {",
+      '    Sys.println("printed before");',
+      '    return haxe.macro.Context.error(StringTools.rpad("", "x", 130000), haxe.macro.Context.currentPos());',
+      "  }",
+      "}",
+    ]);
+    main("Loud.print();");
+    assert.equal(
+      await failure(),
+      "Haxe printed one line of more than 128000 characters, which is left out\nprinted before",
+    );
+
     // A macro that breaks the pipe on each request ends in a new process.
     main("run();");
     writeFileSync(path.join(root, "noise.always"), "");

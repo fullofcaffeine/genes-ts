@@ -11,6 +11,9 @@ it.
   `compiler-output` with the text of each request, so that a host can show
   deprecation warnings and the warnings of macros. Before, the session dropped
   that text. Without the option nothing changes.
+- The message of a failed build no longer starts in the middle of a line when
+  Haxe printed more than 128,000 characters (genes-zyl1). A private path that
+  was cut there could not be replaced, so its end reached the host.
 - Measurements that stay valid on a busy host (genes-f8vc.14.33): with
   `processCounters: true` the development session reads the counters of its
   Haxe server before and after each program request and module request and
