@@ -548,6 +548,11 @@ that branch. The rules are in
 An element of an array literal gets its own assertion in the same way; see
 [`nullable-array-element`](../tests/genes-ts/repros/nullable-array-element/README.md).
 
+The comparator does not compare structures, and for it `Int` and `Float` are two
+types. Haxe has already accepted the value, so when only its null does not fit,
+the plan records the assertion with the type of the destination; see
+[`nullable-structure`](../tests/genes-ts/repros/nullable-structure/README.md).
+
 For `props.style ?? {}` Haxe makes a temporary local that has the fields of the
 typedef but not its name. When the typedef has its own TypeScript text
 (`@:ts.type`), the boundary plan takes the name from the values of the local, so

@@ -33,13 +33,8 @@ condition has already excluded `null`, or when its type is `Dynamic`. When the
 element is a condition, only one of them gets the assertion: the element or the
 branch that can be null.
 
-These forms are still rejected by strict TypeScript. They fail in the same way
-outside an array:
-
-- `Null<Int>` where a `Float` is expected, or a value for an `EitherType`;
-- a structure or null where the expected structure has no name, such as
-  `[props.style]` for `Array<{color: String}>`;
-- a local without a written type that holds a structure or null.
+A nullable value for an array of `EitherType` is still rejected by strict
+TypeScript, as it is outside an array.
 
 Run `node tests/genes-ts/repros/nullable-array-element/check.mjs` with the
 repository Haxe toolchain on `PATH`. The main TypeScript acceptance harness

@@ -1633,8 +1633,7 @@ private class TsBoundaryPlanBuilder {
     final count = arguments.length < formal.length ? arguments.length : formal.length;
     for (index in 0...count) {
       final source = erasedCastSource(arguments[index]);
-      if (compareBoundaryTypes(formal[index].t, source.t) == NullabilityOnly
-        && !isTypeScriptAcceptedTopLevelWidening(formal[index].t, source.t)
+      if (needsAssertion(formal[index].t, source.t)
         && !isKnownNonNull(arguments[index])) {
         bridges.push(new TsCallArgumentBridge(index, source, formal[index].t));
       }
@@ -1665,9 +1664,7 @@ private class TsBoundaryPlanBuilder {
   function planValueBridge(parent: TypedExpr, site: TsBoundarySite,
       source: TypedExpr, target: Null<Type>,
       index: ObjectMap<TypedExpr, TsValueBridge>, ?key: TypedExpr): Void {
-    if (target == null
-      || compareBoundaryTypes(target, source.t) != NullabilityOnly
-      || isTypeScriptAcceptedTopLevelWidening(target, source.t)
+    if (target == null || !needsAssertion(target, source.t)
       || isKnownNonNull(source))
       return;
     final bridge = new TsValueBridge(parent, site, source, target);
@@ -1689,9 +1686,7 @@ private class TsBoundaryPlanBuilder {
    */
   function planBranchBridge(condition: TypedExpr, branch: TypedExpr,
       expected: Null<Type>): Void {
-    final parentDecides = allowsNull(condition.t)
-      && !withoutNull(condition.t).match(TAnonymous(_));
-    if (parentDecides
+    if (allowsNull(condition.t)
       || allowsNull(expected == null ? condition.t : expected)
       || !branchAllowsNull(branch)
       || isKnownNonNull(branch))
@@ -1710,6 +1705,30 @@ private class TsBoundaryPlanBuilder {
     return allowsNull(branch.t)
       || (allowsNull(source.t)
         && compareBoundaryTypes(branch.t, source.t) == NullabilityOnly);
+  }
+
+  /** Whether TypeScript rejects a value for a destination that Haxe accepts. */
+  static function needsAssertion(target: Type, source: Type): Bool {
+    return dropsNull(target, source)
+      || (compareBoundaryTypes(target, source) == NullabilityOnly
+        && !isTypeScriptAcceptedTopLevelWidening(target, source));
+  }
+
+  /**
+   * Whether only the null of a value does not fit a structure or a number.
+   *
+   * `compareBoundaryTypes` does not compare structures, and for it `Int` and
+   * `Float` are two types. Haxe has accepted the value, so without its null the
+   * value fits. Other destinations stay out: TypeScript can accept null for
+   * them although Haxe's type does not say so, as it does for a React node.
+   */
+  static function dropsNull(target: Type, source: Type): Bool {
+    if (!allowsNull(source) || allowsNull(target)
+      || Context.follow(source).match(TDynamic(_)))
+      return false;
+    return Context.follow(target).match(TAnonymous(_))
+      || (TypeUtil.isHaxeNumberLike(target)
+        && TypeUtil.isHaxeNumberLike(source));
   }
 
   static function allowsNull(type: Type): Bool {
@@ -1960,8 +1979,7 @@ private class TsBoundaryPlanBuilder {
     final count = arguments.length < formal.length ? arguments.length : formal.length;
     for (index in 0...count) {
       final source = erasedCastSource(arguments[index]);
-      if (compareBoundaryTypes(formal[index].t, source.t) == NullabilityOnly
-        && !isTypeScriptAcceptedTopLevelWidening(formal[index].t, source.t)
+      if (needsAssertion(formal[index].t, source.t)
         && !isKnownNonNull(arguments[index])) {
         bridges.push(new TsCallArgumentBridge(index, source, formal[index].t));
       }

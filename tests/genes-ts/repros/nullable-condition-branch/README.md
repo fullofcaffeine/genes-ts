@@ -37,8 +37,6 @@ then not always necessary, but it does no harm.
 These forms are still rejected by strict TypeScript. They are not about one
 branch:
 
-- a local without a written type that holds a structure or null, such as
-  `final style = use ? props.first : {}`, as an argument for `Style`;
 - arithmetic on a nullable number, such as `1 + (use ? props.count : 2)`;
 - `Null` inside a type argument, such as `Array<Null<Int>>` for `Array<Int>`.
 

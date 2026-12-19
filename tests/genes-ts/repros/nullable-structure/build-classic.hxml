@@ -1,0 +1,4 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/nullable-structure/src
+-main NullableStructureProbe
+-js tests/genes-ts/repros/nullable-structure/out/classic/index.js
