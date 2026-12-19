@@ -154,6 +154,26 @@ private typedef JsxUnsafeWalk = {
   var reaches: Int;
 }
 
+/**
+ * What `JsxTypeChecker.checkLiteral` found in one inline object or list.
+ *
+ * Haxe gives values in the same position, such as the items of a list, one
+ * shared type. A type for a `null` is therefore a type for its neighbours too,
+ * so both are needed before any `null` gets a type.
+ */
+private typedef JsxLiteralParts = {
+  /** Each plain `null` without a type, with the type that the prop declares. */
+  final nulls: Array<{label: String, value: TypedExpr, expected: Type}>;
+
+  /**
+   * Each value that is not an inline object, an inline list or a `null`. Also
+   * each value, of any form, whose declared type is an open type parameter:
+   * the visit stops there. A `null` that Haxe has already typed is in neither
+   * list.
+   */
+  final others: Array<{value: TypedExpr, expected: Type}>;
+}
+
 private typedef JsxFunctionArgument = {
   var name: String;
   var opt: Bool;
@@ -344,8 +364,8 @@ class JsxTypeChecker {
                 typeName(value.t) + '`',
                 value.pos);
           } else if (field != null) {
-            rejectUndeclaredFields('$label property `$name`', value,
-              field.type);
+            checkLiteral('$label property `$name`', value, field.type,
+              bindings);
             requireAssignable(value.t, field.type, bindings,
               'GTS-HXX-PROP-002',
               '$label property `$name` expects `'
@@ -904,34 +924,74 @@ class JsxTypeChecker {
   }
 
   /**
-   * Rejects a name in an object literal that the type of the prop lacks.
+   * Compares an inline object or list with the type of its prop, part by part.
    *
-   * Why: Haxe accepts `{"--accent": "red"}`, but it leaves a field out of the
-   * object's type when the name is not a Haxe identifier. The comparison of
-   * types cannot see such a field. It would pass here and fail later in
-   * TypeScript, or not at all in classic JavaScript.
+   * Why: Haxe types `details={{note: null}}` before HXX compares it with the
+   * prop, so the type of the whole value does not say everything:
    *
-   * How: the names in the literal are compared with the declared names, also in
-   * objects and lists inside the literal. A type parameter declares no names,
-   * because its type comes from the literal itself, so it is skipped.
+   * - Haxe leaves a field out of the object's type when the name is not a Haxe
+   *   identifier, such as `{"--accent": "red"}`. The comparison of types cannot
+   *   see such a field. It would pass here and fail later in TypeScript, or not
+   *   at all in classic JavaScript.
+   * - Nothing tells Haxe the type of a `null` inside the value. That type stays
+   *   open, and an open type is rejected, although the prop declares the type.
+   *
+   * How: `visitLiteral` visits each object field and list item once. A name that
+   * the prop does not declare is an error. Then each plain `null` whose type is
+   * still open takes it from the prop; see `typeNestedNull`. In `["a", null]`
+   * Haxe has already given the `null` the type of its neighbour. Such a `null`
+   * is left alone, and only the check of the whole prop sees it.
+   *
+   * A `null` gets no type when another value in the literal has none of its
+   * own, such as a `Dynamic` value or a cast without a type. In `[null, value]`
+   * Haxe shares one open type between both items, so a type for the `null`
+   * would hide the weak `value`. The check of the whole prop then rejects the
+   * literal.
    */
-  function rejectUndeclaredFields(label: String, value: TypedExpr,
-      expected: Type): Void {
-    final present = withoutAbsence(expected);
-    if (present.match(TMono(_)))
+  function checkLiteral(label: String, value: TypedExpr, expected: Type,
+      bindings: Map<String, Type>): Void {
+    final parts: JsxLiteralParts = {nulls: [], others: []};
+    visitLiteral(label, value, expected, parts);
+    if (parts.nulls.length == 0
+      || Lambda.exists(parts.others,
+        other -> hasObservableUnsafeType(other.value.t, other.expected, 0)))
       return;
+    for (part in parts.nulls)
+      typeNestedNull(part.label, part.value, part.expected, bindings);
+  }
+
+  /**
+   * Checks the names in one inline value and collects its parts.
+   *
+   * `parts` is null inside a cast. There the author has already given the value
+   * a type. Nothing is checked inside a value whose type is a type parameter,
+   * because the parameter can take its type from that value.
+   */
+  function visitLiteral(label: String, value: TypedExpr, expected: Type,
+      parts: Null<JsxLiteralParts>): Void {
+    final present = withoutAbsence(expected);
+    if (present.match(TMono(_))) {
+      if (parts != null)
+        parts.others.push({value: value, expected: present});
+      return;
+    }
     switch value.expr {
-      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
-        rejectUndeclaredFields(label, inner, present);
+      case TParenthesis(inner) | TMeta(_, inner):
+        visitLiteral(label, inner, present, parts);
+      case TCast(inner, null):
+        if (parts != null)
+          parts.others.push({value: value, expected: present});
+        visitLiteral(label, inner, present, null);
       case TIf(_, whenTrue, whenFalse):
-        rejectUndeclaredFields(label, whenTrue, present);
+        visitLiteral(label, whenTrue, present, parts);
         if (whenFalse != null)
-          rejectUndeclaredFields(label, whenFalse, present);
+          visitLiteral(label, whenFalse, present, parts);
       case TArrayDecl(items):
         final element = listElement(present);
         if (element != null)
           for (index => item in items)
-            rejectUndeclaredFields('$label item ' + (index + 1), item, element);
+            visitLiteralPart('$label item ' + (index + 1), item, element,
+              parts);
       case TObjectDecl(fields):
         final declared = declaredFields(present, 0);
         // `{}` declares no names, and it accepts every object.
@@ -949,11 +1009,54 @@ class JsxTypeChecker {
                 '$label has the field `' + field.name + '`, ' + reason,
                 field.expr.pos);
             }
-            rejectUndeclaredFields('$label field `' + field.name + '`',
-              field.expr, target.type);
+            visitLiteralPart('$label field `' + field.name + '`', field.expr,
+              target.allowsUndefined ? target.presentType : target.type, parts);
           }
+      case TConst(TNull):
       default:
+        if (parts != null)
+          parts.others.push({value: value, expected: present});
     }
+  }
+
+  function visitLiteralPart(label: String, value: TypedExpr, expected: Type,
+      parts: Null<JsxLiteralParts>): Void {
+    if (!value.expr.match(TConst(TNull)))
+      visitLiteral(label, value, expected, parts);
+    else if (parts != null && isUnsafe(value.t))
+      parts.nulls.push({label: label, value: value, expected: expected});
+  }
+
+  /**
+   * Gives a plain `null` inside an inline object or list its type.
+   *
+   * It follows the rule for a `null` that is the whole prop value. Where the
+   * prop accepts it, the open type becomes the declared one. Where it does not,
+   * the error names the field or item.
+   *
+   * `null` says nothing about a type parameter. Where it fits only if it also
+   * decides one, its type stays open, and the check of the whole prop rejects
+   * it. This covers a value of type `T` while no earlier prop has decided that
+   * parameter of the component, and a parameter of the function around the HXX.
+   * A `null` fits `Null<T>` without a decision. There it takes that type, which
+   * can still be open.
+   */
+  function typeNestedNull(label: String, value: TypedExpr, expected: Type,
+      bindings: Map<String, Type>): Void {
+    final declared = substitute(expected, bindings);
+    if (resolveAliases(declared).match(TMono(_)))
+      return;
+    final decided = bindings.copy();
+    final fits = isAssignable(value.t, declared, decided, 0, false, true);
+    if (Lambda.count(decided) > Lambda.count(bindings))
+      return;
+    if (!fits)
+      fail('GTS-HXX-PROP-002',
+        '$label expects `' + typeName(declared) + '` but received `null`',
+        value.pos);
+    // This fills the open type. If it cannot, the type stays open and the
+    // check of the whole prop rejects it.
+    Context.unify(value.t, declared);
   }
 
   /**

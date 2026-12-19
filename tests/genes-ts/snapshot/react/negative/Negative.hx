@@ -94,6 +94,18 @@ typedef StyledProps = {
   @:optional final meta: {@:optional @:native("data-id") final dataId: String;};
 }
 
+typedef NestedNullProps = {
+  final details: {final note: String; final rows: Array<{final id: Int;}>;};
+  @:optional final names: Array<Null<String>>;
+  @:optional final labels: Array<{final text: Null<String>;}>;
+}
+
+typedef NestedNullGenericProps<T> = {
+  final first: T;
+  @:optional final list: Array<Null<T>>;
+  @:optional final box: {final value: T;};
+}
+
 typedef ToneProps = {
   final tone: ButtonTone;
 }
@@ -192,6 +204,22 @@ class Negative {
 
   static function Styled(props: StyledProps): Element {
     return <span style={props.style ?? {}}>styled</span>;
+  }
+
+  static function NestedNullTarget(props: NestedNullProps): Element {
+    return <span>{props.details.note}</span>;
+  }
+
+  static function NestedNullGeneric<T>(props: NestedNullGenericProps<T>): Element {
+    return <span>generic</span>;
+  }
+
+  static function nestedNullOfSurroundingParameter<T>(item: T): Element {
+    #if hxx_negative_nested_null_surrounding_parameter
+    return <NestedNullGeneric first={item} box={{value: null}} />;
+    #else
+    return <span>unused</span>;
+    #end
   }
 
   static function ToneButton(props: ToneProps): Element {
@@ -338,6 +366,32 @@ class Negative {
     final value = <div style={on ? {top: 1} : {"--accent": "red"}} />;
     #elseif hxx_negative_native_field_name
     final value = <Styled meta={{dataId: "1"}} />;
+    #elseif hxx_negative_style_null
+    final value = <div style={{color: null}} />;
+    #elseif hxx_negative_nested_null_required
+    final value = <NestedNullTarget details={{note: null, rows: [{id: 1}]}} />;
+    #elseif hxx_negative_nested_null_item
+    final value = <NestedNullTarget details={{note: "n", rows: [null]}} />;
+    #elseif hxx_negative_nested_null_cast
+    final value = <NestedNullTarget details={{note: cast null, rows: [{id: 1}]}} />;
+    #elseif hxx_negative_nested_null_beside_dynamic
+    final weak: Dynamic = 1;
+    final value = <NestedNullTarget details={{note: "n", rows: [{id: 1}]}} names={[null, weak]} />;
+    #elseif hxx_negative_nested_null_beside_cast
+    final value = <NestedNullTarget details={{note: "n", rows: [{id: 1}]}} names={[null, cast 1]} />;
+    #elseif hxx_negative_nested_null_beside_weak_field
+    final value = <NestedNullTarget details={{note: "n", rows: [{id: 1}]}} labels={[{text: null}, {text: cast 1}]} />;
+    #elseif hxx_negative_nested_null_beside_open_local
+    var open = null;
+    open = cast 1;
+    final value = <NestedNullTarget details={{note: "n", rows: [{id: 1}]}} names={[null, open]} />;
+    #elseif hxx_negative_nested_null_beside_weak_generic
+    final weak: Dynamic = 1;
+    final value = <NestedNullGeneric first={"a"} list={[null, weak]} />;
+    #elseif hxx_negative_nested_null_undecided_parameter
+    final value = <NestedNullGeneric box={{value: null}} first={"a"} />;
+    #elseif hxx_negative_nested_null_surrounding_parameter
+    final value = nestedNullOfSurroundingParameter(1);
     #elseif hxx_negative_details_open_type
     final value = <details open="yes">Invalid details</details>;
     #elseif hxx_negative_div_open

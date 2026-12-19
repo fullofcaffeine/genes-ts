@@ -1,0 +1,6 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/hxx-nested-null/src
+-main Main
+-D genes.react.inline_markup
+-D js-es=6
+-js tests/genes-ts/repros/hxx-nested-null/out/classic/index.js

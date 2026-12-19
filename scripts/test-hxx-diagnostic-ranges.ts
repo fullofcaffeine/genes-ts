@@ -54,6 +54,14 @@ const cases: ReadonlyArray<DiagnosticRangeCase> = [
     rangeMarker: "123"
   },
   {
+    name: "null inside a property object",
+    define: "hxx_negative_nested_null_required",
+    diagnostic: "GTS-HXX-PROP-002",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/Negative.hx",
+    lineMarker: "final value = <NestedNullTarget details={{note: null, rows: [{id: 1}]}} />;",
+    rangeMarker: "null"
+  },
+  {
     name: "details open value",
     define: "hxx_negative_details_open_type",
     diagnostic: "GTS-HXX-PROP-002",
