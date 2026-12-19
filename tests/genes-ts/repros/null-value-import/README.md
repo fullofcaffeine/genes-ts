@@ -20,9 +20,9 @@ GENES-IMPORT-BINDING-MISSING-001: no projected import exists for class:lib.Types
 ```
 
 Genes now plans the import for each `null` that prints a type. A comparison such
-as `label == null` and a parameter that accepts `null` print a plain `null`, so
-they add no import. The new imports are planned last, so the names of the
-imports that a module already had do not change.
+as `label == null`, `Promise.resolve(null)` and a parameter that accepts `null`
+print a plain `null`, so they add no import. The new imports are planned last, so
+the names of the imports that a module already had do not change.
 
 Run `node tests/genes-ts/repros/null-value-import/check.mjs` with the repository
 Haxe toolchain on `PATH`. The main TypeScript acceptance harness also runs this

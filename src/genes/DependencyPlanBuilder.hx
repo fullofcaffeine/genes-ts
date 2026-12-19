@@ -613,6 +613,19 @@ class DependencyPlanBuilder {
       final pos: Position;
     }> = [];
 
+    /** `label == null` and `Promise.resolve(null)` print a null without a type. */
+    function printsPlainNull(parent: TypedExpr, value: TypedExpr): Bool {
+      final inner = TypeUtil.unwrapTransparent(value);
+      if (!inner.expr.match(TConst(TNull)))
+        return false;
+      return switch parent.expr {
+        case TBinop(OpEq | OpNotEq, _, _): inner == value;
+        case TCall(callee,
+          _) if (TypeUtil.isJsPromiseResolveCallee(callee)): TypeUtil.isJsPromiseThenableType(inner.t);
+        default: false;
+      }
+    }
+
     // `null` for a type without null prints `Register.unsafeCast<Label>(null)`.
     final nullValues: Array<TypedExpr> = [];
 
@@ -657,10 +670,8 @@ class DependencyPlanBuilder {
         default:
       }
       genes.incremental.RequestMeasure.plannerNode();
-      // `label == null` prints a plain null, which needs no type.
-      final isComparison = expression.expr.match(TBinop(OpEq | OpNotEq, _, _));
       expression.iter(child -> {
-        if (!isComparison || !child.expr.match(TConst(TNull)))
+        if (!printsPlainNull(expression, child))
           visitExpressionTypes(child);
       });
     }

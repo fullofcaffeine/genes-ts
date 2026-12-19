@@ -9,6 +9,8 @@ class NullValueProbe {
       Returned.run(),
       Compare.run(),
       Optional.run(),
+      ResolvedPromise.run(),
+      ResolvedLabel.run(),
       Assign.run(),
       SameName.run()
     ].join(", "));

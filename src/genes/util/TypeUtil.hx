@@ -309,7 +309,8 @@ class TypeUtil {
     return {parameters: parameters, argumentTypes: argumentTypes};
   }
 
-  static function unwrapTransparent(expression: TypedExpr): TypedExpr {
+  /** Returns the expression inside metadata, parentheses and casts without a type. */
+  public static function unwrapTransparent(expression: TypedExpr): TypedExpr {
     return switch expression.expr {
       case TMeta(_, inner) | TCast(inner, null) | TParenthesis(inner):
         unwrapTransparent(inner);
