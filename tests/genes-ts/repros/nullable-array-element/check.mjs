@@ -22,14 +22,16 @@ const method = (name) => {
 };
 assert.match(method("argument"), /sum\(\[1, Register\.unsafeCast<number>\(\(props\.count \?\? null\)\)\]\)/,
   "only the element that can be null gets the assertion");
+assert.match(method("rest"), /count\("rest", Register\.unsafeCast<number>\(.*\), 2, Register\.unsafeCast<number>\(/,
+  "each rest argument that can be null gets the assertion");
 for (const name of ["coalesced", "condition"])
   assert.equal(method(name).match(/unsafeCast/g)?.length, 1, `${name} gets one assertion`);
-for (const name of ["nullable", "inferred", "guarded", "opaque"])
+for (const name of ["nullable", "inferred", "guarded", "opaque", "nullableRest", "spread"])
   assert.doesNotMatch(method(name), /unsafeCast/, `${name} needs no assertion`);
 
 run("haxe", [`${relative}/build-classic.hxml`]);
 const results = [`${relative}/out/runtime/out/typescript/index.js`, `${relative}/out/classic/index.js`]
   .map((file) => run(process.execPath, [file]).split(": ").slice(1).join(": ").trim());
-const expected = "label none 5 5 label 4 1 red own+label 6 4 4 label+generic 2 2 label 4";
+const expected = "label none 5 5 label 4 1 red own+label 6 4 4 label+generic 2 2 label rest4/2/4 sizes4/2 2 spread5/6 4";
 assert.deepEqual(results, [expected, expected], "both outputs give the same results");
 console.log("Nullable array elements: strict TypeScript and both runtimes passed.");

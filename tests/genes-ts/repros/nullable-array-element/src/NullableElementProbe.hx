@@ -7,12 +7,20 @@ class Label {
     this.text = text;
 }
 
+class Sizes {
+  public final text: String;
+
+  public function new(name: String, ...sizes: Int)
+    text = name + sizes.toArray().join("/");
+}
+
 typedef Style = {@:optional final color: String;}
 
 typedef Props = {
   @:optional final label: Label;
   @:optional final otherLabel: Label;
   @:optional final count: Int;
+  @:optional final sizes: Array<Int>;
   @:optional final style: Style;
 }
 
@@ -70,7 +78,29 @@ class NullableElementProbe {
   static function generic<T>(value: Null<T>, other: T): Array<T>
     return [value, other];
 
+  // A rest parameter takes elements too.
+
+  static function count(name: String, ...values: Int): String
+    return name + values.toArray().join("/");
+
+  static function rest(props: Props): String
+    return count("rest", props.count, 2, props.count);
+
+  static function restConstructor(props: Props): String
+    return new Sizes("sizes", props.count, 2).text;
+
   // These need no assertion.
+
+  static function countNullable(...values: Null<Int>): Int
+    return values.length;
+
+  static function nullableRest(props: Props): Int
+    return countNullable(props.count, null);
+
+  static function spread(props: Props): String {
+    final sizes = props.sizes;
+    return sizes == null ? "nothing" : count("spread", ...sizes);
+  }
 
   static function nullable(props: Props): Array<Null<Label>>
     return [props.label, null];
@@ -111,6 +141,12 @@ class NullableElementProbe {
       Std.string(nullable(props).length),
       Std.string(inferred(props)),
       guarded(props),
+      rest(props),
+      restConstructor(props),
+      Std.string(nullableRest(props)),
+      spread({
+        sizes: [5, 6]
+      }),
       Std.string(opaque(3))
     ].join(" "));
   }

@@ -1,4 +1,4 @@
-# An array element that can be null
+# An array element or a rest argument that can be null
 
 Haxe accepts a nullable value in an array for plain values. Genes states such a
 difference for TypeScript with `Register.unsafeCast<T>(value)`, which returns
@@ -17,7 +17,10 @@ return [(props.label ?? null)];
 // error TS2322: Type 'Label | null' is not assignable to type 'Label'
 ```
 
-Genes now puts the assertion on the element:
+A value for a rest parameter (`...values: Int`) had the same problem, because
+Genes compared it with the type of the complete list.
+
+Genes now puts the assertion on the element or the argument:
 
 ```ts
 return [Register.unsafeCast<Label>((props.label ?? null))];
@@ -33,8 +36,9 @@ condition has already excluded `null`, or when its type is `Dynamic`. When the
 element is a condition, only one of them gets the assertion: the element or the
 branch that can be null.
 
-A nullable value for an array of `EitherType` is still rejected by strict
-TypeScript, as it is outside an array.
+Two forms are still rejected by strict TypeScript. A nullable value for an array
+of `EitherType` fails as it does outside an array. A list that can be null in
+`count(...props.list)` fails at runtime too, so Genes does not hide it.
 
 Run `node tests/genes-ts/repros/nullable-array-element/check.mjs` with the
 repository Haxe toolchain on `PATH`. The main TypeScript acceptance harness

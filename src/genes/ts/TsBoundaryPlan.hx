@@ -1629,15 +1629,7 @@ private class TsBoundaryPlanBuilder {
     if (formal == null)
       return;
 
-    final bridges = new Array<TsCallArgumentBridge>();
-    final count = arguments.length < formal.length ? arguments.length : formal.length;
-    for (index in 0...count) {
-      final source = erasedCastSource(arguments[index]);
-      if (needsAssertion(formal[index].t, source.t)
-        && !isKnownNonNull(arguments[index])) {
-        bridges.push(new TsCallArgumentBridge(index, source, formal[index].t));
-      }
-    }
+    final bridges = planArguments(arguments, formal);
     if (bridges.length == 0)
       return;
 
@@ -1645,6 +1637,43 @@ private class TsBoundaryPlanBuilder {
       [for (argument in formal) argument.t], bridges);
     calls.set(callee, decision);
     callDecisions.push(decision);
+  }
+
+  /** Plans the assertions for the arguments of a call or a constructor. */
+  function planArguments(arguments: Array<TypedExpr>,
+      formal: Array<{name: String, opt: Bool, t: Type}>): Array<TsCallArgumentBridge> {
+    final bridges = new Array<TsCallArgumentBridge>();
+    for (index in 0...arguments.length) {
+      final source = erasedCastSource(arguments[index]);
+      final target = argumentType(formal, index);
+      if (target != null && needsAssertion(target, source.t)
+        && !isKnownNonNull(arguments[index]))
+        bridges.push(new TsCallArgumentBridge(index, source, target));
+    }
+    return bridges;
+  }
+
+  /**
+   * Returns the type that a call expects for one argument.
+   *
+   * A rest parameter takes any number of elements, so each of its arguments
+   * needs the type of one element. `...values` has the type of the list and
+   * cannot be null, so it never needs an assertion.
+   */
+  static function argumentType(formal: Array<{name: String, opt: Bool, t: Type}>,
+      index: Int): Null<Type> {
+    final last = formal.length - 1;
+    if (index < last || (index == last && !TypeUtil.isRest(formal[last].t)))
+      return formal[index].t;
+    if (last < 0)
+      return null;
+    return switch formal[last].t {
+      case TType(_, [element]) | TAbstract(_, [element])
+        if (TypeUtil.isRest(formal[last].t)):
+        element;
+      default:
+        null;
+    }
   }
 
   static function callableArgumentsAndReturn(type: Null<Type>): Null<{
@@ -1974,15 +2003,7 @@ private class TsBoundaryPlanBuilder {
     }>>): Void {
     if (formal == null)
       return;
-    final bridges = new Array<TsCallArgumentBridge>();
-    final count = arguments.length < formal.length ? arguments.length : formal.length;
-    for (index in 0...count) {
-      final source = erasedCastSource(arguments[index]);
-      if (needsAssertion(formal[index].t, source.t)
-        && !isKnownNonNull(arguments[index])) {
-        bridges.push(new TsCallArgumentBridge(index, source, formal[index].t));
-      }
-    }
+    final bridges = planArguments(arguments, formal);
     if (bridges.length == 0)
       return;
     final decision = new TsConstructorDecision(expression,
