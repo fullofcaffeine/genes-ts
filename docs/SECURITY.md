@@ -125,10 +125,11 @@ installed. `scripts/test-bundled-dependencies.ts` checks that no other installed
 package bundles copies of its dependencies.
 
 Some tests run the `npm` command, for example `test:css-module-companions` and
-`scripts/test-tooling-package.ts`. They use the `npm` that comes with Node, which
-is not in a lockfile here, so the two scans do not cover it. These tests install
-only pinned packages and archives that the test itself packed. A Node update
-also updates this `npm`.
+`scripts/test-tooling-package.ts`. They use the `npm` that comes with Node, so
+its version depends on the Node version of the test run. The two tooling release
+workflows first install the `npm` version that they pin. No lockfile here
+contains this `npm`, so the two scans do not cover it. These tests install only
+pinned packages and archives that the test itself packed.
 
 ### Exceptions / ignores
 
