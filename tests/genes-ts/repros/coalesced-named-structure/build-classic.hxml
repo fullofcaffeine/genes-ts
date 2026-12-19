@@ -1,0 +1,4 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/coalesced-named-structure/src
+-main CoalescedStructureProbe
+-js tests/genes-ts/repros/coalesced-named-structure/out/classic/index.js

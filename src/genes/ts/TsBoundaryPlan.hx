@@ -349,6 +349,13 @@ class TsEnumPayloadReadDecision {
   }
 }
 
+/** A local that is printed with `type` instead of its own Haxe type. */
+typedef TsNamedLocal = {
+  final variable: TVar;
+  final type: Type;
+  final pos: Position;
+}
+
 /** One type dependency introduced solely by a planned TypeScript boundary. */
 typedef TsBoundaryReference = {
   final type: Type;
@@ -394,6 +401,8 @@ class TsBoundaryPlan {
   final runtimeByteCacheReadDecisions: Array<TsRuntimeByteCacheRead>;
   final retaggedLocalReads: ObjectMap<TypedExpr, Bool>;
   final valueBridges: Array<TsValueBridge>;
+  final namedLocals: Map<Int, Type>;
+  final namedLocalDecisions: Array<TsNamedLocal>;
 
   public static function build(module: Module): TsBoundaryPlan {
     return new TsBoundaryPlanBuilder().build(module);
@@ -472,7 +481,7 @@ class TsBoundaryPlan {
       runtimeByteCacheReads: ObjectMap<TypedExpr, TsRuntimeByteCacheRead>,
       runtimeByteCacheReadDecisions: Array<TsRuntimeByteCacheRead>,
       retaggedLocalReads: ObjectMap<TypedExpr, Bool>,
-      valueBridges: Array<TsValueBridge>) {
+      valueBridges: Array<TsValueBridge>, namedLocals: Array<TsNamedLocal>) {
     this.enumCalls = enumCalls;
     this.enumDecisions = enumDecisions.copy();
     this.enumReferences = enumReferences;
@@ -493,6 +502,19 @@ class TsBoundaryPlan {
     this.runtimeByteCacheReadDecisions = runtimeByteCacheReadDecisions.copy();
     this.retaggedLocalReads = retaggedLocalReads;
     this.valueBridges = valueBridges.copy();
+    this.namedLocalDecisions = namedLocals.copy();
+    this.namedLocals = [
+      for (decision in namedLocals)
+        decision.variable.id => decision.type
+    ];
+  }
+
+  /**
+   * Returns the type to print for a local whose Haxe type lost its TypeScript
+   * name, or null when the type of the local itself is right.
+   */
+  public function namedLocalType(variable: TVar): Null<Type> {
+    return namedLocals.get(variable.id);
   }
 
   /** Returns the decision for this exact typed callee occurrence. */
@@ -603,6 +625,12 @@ class TsBoundaryPlan {
         pos: bridge.pos,
         rule: bridge.site
       });
+    for (decision in namedLocalDecisions)
+      result.push({
+        type: decision.type,
+        pos: decision.pos,
+        rule: "named-local"
+      });
     for (bridge in runtimeGuardDecisions)
       result.push({
         type: bridge.target,
@@ -657,6 +685,8 @@ private class TsBoundaryPlanBuilder {
   // the stable, function-local identity also used by Genes' name/flow plans.
   final exceptionUnwrapLocals = new Map<Int, Bool>();
   final valueBridges = new Array<TsValueBridge>();
+  final namedLocals = new Map<Int, Type>();
+  final namedLocalDecisions = new Array<TsNamedLocal>();
   final activeEnumNarrowings = new Array<{
     receiver: String,
     owner: Ref<EnumType>,
@@ -713,7 +743,8 @@ private class TsBoundaryPlanBuilder {
       calls, callDecisions, constructors, constructorDecisions, returnBridges,
       initializerBridges, assignmentBridges, hostCallbackBridges,
       runtimeGuardBridges, runtimeGuardDecisions, runtimeByteCacheReads,
-      runtimeByteCacheReadDecisions, retaggedLocalReads, valueBridges);
+      runtimeByteCacheReadDecisions, retaggedLocalReads, valueBridges,
+      namedLocalDecisions);
   }
 
   /**
@@ -757,6 +788,7 @@ private class TsBoundaryPlanBuilder {
             prototypeBackedLocals.set(variable.id, prototypeTarget);
           planValueBridge(expression, VariableInitializer, initializer,
             variable.t, initializerBridges, initializer);
+          planNamedLocal(variable, initializer, expression.pos);
           visit(initializer, variable.t, currentReturn, sourceReturn);
         }
       case TBinop(OpAssign, left, right):
@@ -832,6 +864,146 @@ private class TsBoundaryPlanBuilder {
         genes.incremental.RequestMeasure.plannerNode();
         expression.iter(child -> visit(child, null, currentReturn,
           sourceReturn));
+    }
+  }
+
+  /**
+   * Keeps the TypeScript name of a structure that Haxe has spelled out.
+   *
+   * Why: for `props.style ?? {}` Haxe makes a temporary local. It gives that
+   * local the fields of `Style`, but not the name `Style`. With
+   * `@:ts.type("import('react').CSSProperties") typedef Style = {...}` the
+   * fields are only Haxe's view of the TypeScript type, so a local that is
+   * printed with these fields accepts no `CSSProperties` value.
+   *
+   * What: a local that is written once takes the name from its initializer
+   * when it has exactly the fields of the named type. A local that is written
+   * again keeps the structure, because Haxe checks the later values only
+   * against the fields.
+   */
+  function planNamedLocal(variable: TVar, initializer: TypedExpr,
+      pos: Position): Void {
+    if (localBindingPlan == null || localBindingPlan.isReassigned(variable))
+      return;
+    var structure = resolveBoundaryShell(variable.t);
+    var nullType: Null<Ref<AbstractType>> = null;
+    // Haxe can wrap a conditional local in `Null` twice.
+    while (structure != null)
+      switch structure {
+        case TAbstract(reference, [inner]) if (reference.toString() == 'Null'):
+          nullType = reference;
+          structure = resolveBoundaryShell(inner);
+        default:
+          break;
+      }
+    if (structure == null || !structure.match(TAnonymous(_)))
+      return;
+    final name = structureName(initializer);
+    // A structure that the source writes out with other fields stays.
+    if (name == null
+      || fieldNames(structure) != fieldNames(Context.follow(name)))
+      return;
+    final type = nullType == null ? name : TAbstract(nullType, [name]);
+    namedLocals.set(variable.id, type);
+    namedLocalDecisions.push({variable: variable, type: type, pos: pos});
+  }
+
+  /** The sorted field names of a structure, to compare two structures. */
+  static function fieldNames(structure: Type): String {
+    return switch structure {
+      case TAnonymous(reference):
+        final names = [for (field in reference.get().fields) field.name];
+        names.sort(Reflect.compare);
+        names.join(" ");
+      default:
+        "";
+    }
+  }
+
+  /**
+   * Returns the one typedef with a TypeScript name that all results of
+   * `expression` have, without `Null`. An object literal and `null` fit any
+   * such type: Haxe has checked the fields, and the local keeps its own
+   * `Null`.
+   */
+  function structureName(expression: TypedExpr): Null<Type> {
+    return switch expression.expr {
+      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
+        structureName(inner);
+      case TLocal(variable) if (namedLocals.exists(variable.id)):
+        tsNamedStructure(namedLocals.get(variable.id));
+      case TIf(_, left, right) if (right != null):
+        if (fitsAnyStructure(left)) {
+          structureName(right);
+        } else {
+          final name = structureName(left);
+          if (name == null || fitsAnyStructure(right)) {
+            name;
+          } else {
+            final other = structureName(right);
+            if (other == null
+              || TypeTools.toString(name) != TypeTools.toString(other)) {
+              null;
+            } else {
+              name;
+            }
+          }
+        }
+      default:
+        tsNamedStructure(expression.t);
+    }
+  }
+
+  /** An object literal without nullable values, or `null`. */
+  static function fitsAnyStructure(expression: TypedExpr): Bool {
+    return switch expression.expr {
+      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
+        fitsAnyStructure(inner);
+      case TConst(TNull):
+        true;
+      case TObjectDecl(_):
+        !holdsNullable(expression);
+      default:
+        false;
+    }
+  }
+
+  /**
+   * Whether a value, or a value inside a literal, can be null. The casts that
+   * Haxe adds for an optional field do not count.
+   */
+  static function holdsNullable(expression: TypedExpr): Bool {
+    return switch expression.expr {
+      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
+        holdsNullable(inner);
+      case TObjectDecl(fields):
+        Lambda.exists(fields, field -> holdsNullable(field.expr));
+      case TArrayDecl(values):
+        Lambda.exists(values, holdsNullable);
+      default:
+        NullishContract.forType(expression.t).haxeAllowsNull;
+    }
+  }
+
+  /**
+   * Returns the typedef in `type` that names a structure and has its own
+   * TypeScript text (`@:ts.type`), without `Null` and ordinary aliases.
+   */
+  static function tsNamedStructure(type: Type): Null<Type> {
+    return switch resolveBoundaryShell(type) {
+      case TAbstract(reference, [inner]) if (reference.toString() == 'Null'):
+        tsNamedStructure(inner);
+      case TType(reference, parameters) if (reference.toString() != 'Null'):
+        final definition = reference.get();
+        if (TypeUtil.stringMetadata(definition.meta, ':ts.type') != null
+          || TypeUtil.stringMetadata(definition.meta, ':genes.type') != null) {
+          Context.follow(type).match(TAnonymous(_)) ? type : null;
+        } else {
+          tsNamedStructure(TypeTools.applyTypeParameters(definition.type,
+            definition.params, parameters));
+        }
+      default:
+        null;
     }
   }
 

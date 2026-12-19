@@ -2793,7 +2793,8 @@ class TsModuleEmitter extends JsModuleEmitter {
     final plan = localBindingPlan;
     final directSourceType = SignatureCache.getDirectEnumLocalSourceType(v);
     final capturedLocalSourceType = SignatureCache.getLocalSourceType(v) ?? directSourceType;
-    final declaredType = capturedLocalSourceType ?? v.t;
+    final namedType = boundaryPlan == null ? null : boundaryPlan.namedLocalType(v);
+    final declaredType = namedType ?? capturedLocalSourceType ?? v.t;
     final narrowedOptionalInit = eo != null
       && requireTempPlan().tempForLocal(v) != null
       && typeAllowsNull(declaredType)
