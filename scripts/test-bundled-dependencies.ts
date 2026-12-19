@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -215,52 +213,18 @@ function testSyntheticInventoryAndLockfile(): void {
   }
 }
 
-function testRepositoryBundledInventoryAndSelection(): void {
-  const inventory = collectBundledDependencyInventory(repoRoot);
+/**
+ * Yarn resolutions cannot change a copy that a package bundles, so a new
+ * bundler needs a decision. The last one was the npm program.
+ */
+function testNoInstalledPackageBundlesOthers(): void {
   assert.deepEqual(
-    inventory.bundlers.map((b) => `${b.name}@${b.version}`),
-    ["npm@11.21.3"],
-    "installed bundlers changed; audit any new bundled package and update the reviewed disposition"
+    collectBundledDependencyInventory(repoRoot).bundlers.map(
+      (bundler) => `${bundler.name}@${bundler.version}`
+    ),
+    [],
+    "an installed package now bundles others; remove it, or review its copies and update docs/SECURITY.md"
   );
-
-  const npmBundler = inventory.bundlers[0];
-  assert.ok(npmBundler.bundledPackages.length > 0, "npm must contain enumerated bundled packages");
-
-  const versionByPath = new Map(
-    npmBundler.bundledPackages.map((entry) => [entry.installPath, `${entry.name}@${entry.version}`])
-  );
-  // Patched bundled dependencies remediated by upgrading npm to 11.21.3 (genes-3k5k):
-  assert.equal(versionByPath.get("node_modules/npm/node_modules/undici"), "undici@6.29.1");
-  assert.equal(
-    versionByPath.get("node_modules/npm/node_modules/brace-expansion"),
-    "brace-expansion@5.0.12"
-  );
-  assert.equal(versionByPath.get("node_modules/npm/node_modules/ip-address"), "ip-address@10.7.5");
-
-  // Upstream-tracked remaining bundled dependencies (genes-x6hg):
-  assert.equal(versionByPath.get("node_modules/npm/node_modules/tar"), "tar@7.5.22");
-  assert.equal(versionByPath.get("node_modules/npm/node_modules/minimatch"), "minimatch@10.2.5");
-  assert.equal(versionByPath.get("node_modules/npm/node_modules/glob"), "glob@13.0.6");
-
-  // Make Yarn's `node_modules/.bin/npm` execution boundary explicit and verified.
-  const binNpmPath = path.join(
-    repoRoot,
-    "node_modules",
-    ".bin",
-    process.platform === "win32" ? "npm.cmd" : "npm"
-  );
-  assert.equal(existsSync(binNpmPath), true, `expected Yarn bin shim at ${binNpmPath}`);
-  if (process.platform !== "win32") {
-    const resolvedBin = realpathSync(binNpmPath);
-    const expectedTarget = realpathSync(
-      path.join(repoRoot, "node_modules", "npm", "bin", "npm-cli.js")
-    );
-    assert.equal(
-      resolvedBin,
-      expectedTarget,
-      "node_modules/.bin/npm must resolve to the audited installed npm@11.21.3 CLI"
-    );
-  }
 }
 
 function parseAffectedPackages(osvJsonStdout: string): Map<string, string[]> {
@@ -419,8 +383,8 @@ async function testNegativeOsvDetectionAndConfigIsolation(): Promise<void> {
 
 testEveryTrackedLockfileIsScanned();
 testSyntheticInventoryAndLockfile();
-testRepositoryBundledInventoryAndSelection();
+testNoInstalledPackageBundlesOthers();
 await testNegativeOsvDetectionAndConfigIsolation();
 console.log(
-  "Dependency scanner tests passed: every tracked lockfile, synthetic enumeration, npm@11.21.3 bundled provenance & CLI selection, OSV negative detection, and root/bundled config isolation."
+  "Dependency scanner tests passed: every tracked lockfile, synthetic enumeration, no installed bundler, OSV negative detection, and root/bundled config isolation."
 );
