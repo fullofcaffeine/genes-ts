@@ -40,6 +40,7 @@ enum abstract TsBoundarySite(String) to String {
   var ReturnValue = "return-value";
   var VariableInitializer = "variable-initializer";
   var AssignmentRhs = "assignment-rhs";
+  var ConditionBranch = "condition-branch";
   var CallArgument = "call-argument";
   var ConstructorArgument = "constructor-argument";
   var EnumConstructorArgument = "enum-constructor-argument";
@@ -394,6 +395,7 @@ class TsBoundaryPlan {
   final returnBridges: ObjectMap<TypedExpr, TsValueBridge>;
   final initializerBridges: ObjectMap<TypedExpr, TsValueBridge>;
   final assignmentBridges: ObjectMap<TypedExpr, TsValueBridge>;
+  final branchBridges: ObjectMap<TypedExpr, TsValueBridge>;
   final hostCallbackBridges: ObjectMap<TypedExpr, TsHostCallbackBridge>;
   final runtimeGuardBridges: ObjectMap<TypedExpr, TsRuntimeGuardBridge>;
   final runtimeGuardDecisions: Array<TsRuntimeGuardBridge>;
@@ -475,6 +477,7 @@ class TsBoundaryPlan {
       returnBridges: ObjectMap<TypedExpr, TsValueBridge>,
       initializerBridges: ObjectMap<TypedExpr, TsValueBridge>,
       assignmentBridges: ObjectMap<TypedExpr, TsValueBridge>,
+      branchBridges: ObjectMap<TypedExpr, TsValueBridge>,
       hostCallbackBridges: ObjectMap<TypedExpr, TsHostCallbackBridge>,
       runtimeGuardBridges: ObjectMap<TypedExpr, TsRuntimeGuardBridge>,
       runtimeGuardDecisions: Array<TsRuntimeGuardBridge>,
@@ -495,6 +498,7 @@ class TsBoundaryPlan {
     this.returnBridges = returnBridges;
     this.initializerBridges = initializerBridges;
     this.assignmentBridges = assignmentBridges;
+    this.branchBridges = branchBridges;
     this.hostCallbackBridges = hostCallbackBridges;
     this.runtimeGuardBridges = runtimeGuardBridges;
     this.runtimeGuardDecisions = runtimeGuardDecisions.copy();
@@ -555,6 +559,11 @@ class TsBoundaryPlan {
   /** Returns the bridge for this exact typed assignment expression. */
   public function assignmentBridge(expression: TypedExpr): Null<TsValueBridge> {
     return assignmentBridges.get(expression);
+  }
+
+  /** Returns the bridge for this exact branch of a condition. */
+  public function branchBridge(branch: TypedExpr): Null<TsValueBridge> {
+    return branchBridges.get(branch);
   }
 
   /** Returns the exact native-host callback decision for this assignment. */
@@ -682,6 +691,7 @@ private class TsBoundaryPlanBuilder {
   final returnBridges = new ObjectMap<TypedExpr, TsValueBridge>();
   final initializerBridges = new ObjectMap<TypedExpr, TsValueBridge>();
   final assignmentBridges = new ObjectMap<TypedExpr, TsValueBridge>();
+  final branchBridges = new ObjectMap<TypedExpr, TsValueBridge>();
   final hostCallbackBridges = new ObjectMap<TypedExpr, TsHostCallbackBridge>();
   final runtimeGuardBridges = new ObjectMap<TypedExpr, TsRuntimeGuardBridge>();
   final runtimeGuardDecisions = new Array<TsRuntimeGuardBridge>();
@@ -750,10 +760,10 @@ private class TsBoundaryPlanBuilder {
     return new TsBoundaryPlan(enumCalls, enumDecisions, enumReferences,
       enumReferenceDecisions, enumPayloadReads, enumPayloadReadDecisions,
       calls, callDecisions, constructors, constructorDecisions, returnBridges,
-      initializerBridges, assignmentBridges, hostCallbackBridges,
-      runtimeGuardBridges, runtimeGuardDecisions, runtimeByteCacheReads,
-      runtimeByteCacheReadDecisions, retaggedLocalReads, valueBridges,
-      nameStructureLocals());
+      initializerBridges, assignmentBridges, branchBridges,
+      hostCallbackBridges, runtimeGuardBridges, runtimeGuardDecisions,
+      runtimeByteCacheReads, runtimeByteCacheReadDecisions,
+      retaggedLocalReads, valueBridges, nameStructureLocals());
   }
 
   /**
@@ -832,9 +842,12 @@ private class TsBoundaryPlanBuilder {
           planImmediateRuntimeGuardedBinding(thenValue, guard.raw,
             guard.target, thenValue.pos);
         visit(thenValue, expected, currentReturn, sourceReturn, sourceExpected);
-        if (elseValue != null)
+        if (elseValue != null) {
+          planBranchBridge(expression, thenValue, expected);
+          planBranchBridge(expression, elseValue, expected);
           visit(elseValue, expected, currentReturn, sourceReturn,
             sourceExpected);
+        }
       case TSwitch(condition, cases, defaultValue):
         visit(condition, null, currentReturn, sourceReturn);
         for (entry in cases) {
@@ -1652,6 +1665,47 @@ private class TsBoundaryPlanBuilder {
     final bridge = new TsValueBridge(parent, site, source, target);
     index.set(key == null ? parent : key, bridge);
     valueBridges.push(bridge);
+  }
+
+  /**
+   * Plans an assertion for a branch that can be null when the destination of
+   * the condition cannot.
+   *
+   * Why: Haxe often gives the condition the type of its destination and keeps
+   * `Null` only on the branch, as in `take(flag ? props.count : 0)`. The parent
+   * then sees two equal types and plans nothing. A structure can also keep
+   * `Null` on the condition, but it has no name there, so the parent cannot
+   * compare it with the destination.
+   *
+   * In all other cases the parent plans the assertion for the whole condition.
+   */
+  function planBranchBridge(condition: TypedExpr, branch: TypedExpr,
+      expected: Null<Type>): Void {
+    final parentDecides = allowsNull(condition.t)
+      && !withoutNull(condition.t).match(TAnonymous(_));
+    if (parentDecides
+      || allowsNull(expected == null ? condition.t : expected)
+      || !branchAllowsNull(branch)
+      || isKnownNonNull(branch))
+      return;
+    final bridge = new TsValueBridge(condition, ConditionBranch, branch,
+      withoutNull(branch.t));
+    branchBridges.set(branch, bridge);
+    valueBridges.push(bridge);
+  }
+
+  /** TypeScript accepts `Dynamic` everywhere. A plain cast can hide `Null`. */
+  static function branchAllowsNull(branch: TypedExpr): Bool {
+    if (Context.follow(branch.t).match(TDynamic(_)))
+      return false;
+    final source = erasedCastSource(branch);
+    return allowsNull(branch.t)
+      || (allowsNull(source.t)
+        && compareBoundaryTypes(branch.t, source.t) == NullabilityOnly);
+  }
+
+  static function allowsNull(type: Type): Bool {
+    return NullishContract.forType(type).haxeAllowsNull;
   }
 
   /**

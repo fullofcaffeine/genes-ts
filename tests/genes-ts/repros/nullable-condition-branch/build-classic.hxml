@@ -1,0 +1,4 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/nullable-condition-branch/src
+-main NullableBranchProbe
+-js tests/genes-ts/repros/nullable-condition-branch/out/classic/index.js

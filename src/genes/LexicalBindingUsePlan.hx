@@ -1202,6 +1202,11 @@ private final class LexicalBindingUsePlanBuilder {
       default:
         false;
     };
+    final needsBranchBridge = switch expression.expr {
+      case TIf(_, left, right) if (right != null): boundary.branchBridge(left) != null || boundary.branchBridge(right) != null;
+      default:
+        false;
+    };
     final needsRegister = needsNullCast
       || needsNullableNumberCast
       || needsFieldTypeOverride
@@ -1210,6 +1215,7 @@ private final class LexicalBindingUsePlanBuilder {
       || boundary.constructor(expression) != null
       || boundary.returnBridge(expression) != null
       || boundary.assignmentBridge(expression) != null
+      || needsBranchBridge
       || boundary.hostCallbackBridge(expression) != null
       || boundary.runtimeByteCacheRead(expression) != null;
     if (needsRegister)
