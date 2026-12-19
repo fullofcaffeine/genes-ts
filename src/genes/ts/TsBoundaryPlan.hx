@@ -1727,8 +1727,7 @@ private class TsBoundaryPlanBuilder {
       || Context.follow(source).match(TDynamic(_)))
       return false;
     return Context.follow(target).match(TAnonymous(_))
-      || (TypeUtil.isHaxeNumberLike(target)
-        && TypeUtil.isHaxeNumberLike(source));
+      || TypeUtil.isHaxeNumberLike(target);
   }
 
   static function allowsNull(type: Type): Bool {

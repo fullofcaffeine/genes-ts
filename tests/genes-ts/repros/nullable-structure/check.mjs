@@ -24,12 +24,12 @@ assert.match(method("localStyle"), /styleColor\(Register\.unsafeCast<Style>\(val
   "the assertion has the name that the destination has");
 for (const [name, count] of [["argument", 1], ["numberArgument", 1], ["built", 2], ["condition", 2]])
   assert.equal(method(name).match(/unsafeCast/g)?.length, count, `${name} gets one assertion for each value`);
-for (const name of ["guarded", "nullable", "present", "wider", "opaque"])
+for (const name of ["guarded", "nullable", "present", "wider", "shown", "opaque"])
   assert.doesNotMatch(method(name), /unsafeCast/, `${name} needs no assertion`);
 
 run("haxe", [`${relative}/build-classic.hxml`]);
 const results = [`${relative}/out/runtime/out/typescript/index.js`, `${relative}/out/classic/index.js`]
   .map((file) => run(process.execPath, [file]).split(": ").slice(1).join(": ").trim());
-const expected = "red, nothing, red, red, red, red, green, red, no color, blue, no color, red, nothing, 2, 4, 4, red, red, red, no color, 1.5, grey3";
+const expected = "red, nothing, red, red, red, red, green, red, no color, blue, no color, red, nothing, 2, 4, 2, 4, red, red, red, no color, 1.5, 4, grey3";
 assert.deepEqual(results, [expected, expected], "both outputs give the same results");
 console.log("Nullable structures and numbers: strict TypeScript and both runtimes passed.");

@@ -4,6 +4,10 @@ typedef Plain = {@:optional final color: String;}
 @:ts.type("import('../../host.js').Style")
 typedef Style = {@:optional final color: String;}
 
+/** TypeScript accepts null here, but the Haxe type does not say so. */
+@:ts.type("string | number | null")
+abstract Shown(Dynamic) from String from Int {}
+
 class Named {
   public final color: String;
 
@@ -37,6 +41,9 @@ class NullableStructureProbe {
 
   static function styleColor(value: Style): String
     return value.color ?? "no color";
+
+  static function show(value: Shown): String
+    return Std.string(value);
 
   static function half(value: Float): Float
     return value / 2;
@@ -90,6 +97,9 @@ class NullableStructureProbe {
   static function numberReturned(props: Props): Float
     return props.count;
 
+  static function generic<T: Float>(value: Null<T>): Float
+    return half(value);
+
   static function built(props: Props): Holder
     return new Holder(props.count, props.plain);
 
@@ -108,6 +118,9 @@ class NullableStructureProbe {
 
   static function wider(value: Int): Float
     return half(value);
+
+  static function shown(props: Props): String
+    return show(props.count);
 
   static function opaque(value: Dynamic): String
     return color(value) + half(value.size);
@@ -136,12 +149,14 @@ class NullableStructureProbe {
       condition(props, false),
       Std.string(numberArgument(props)),
       Std.string(numberReturned(props)),
+      Std.string(generic(props.count)),
       Std.string(holder.size),
       color(holder.plain),
       guarded(props),
       color(nullable(props)),
       present({}),
       Std.string(wider(3)),
+      shown(props),
       opaque({
         color: "grey",
         size: 6
