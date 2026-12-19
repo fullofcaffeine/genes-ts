@@ -6,8 +6,10 @@ import {
   absolutePath,
   assertFileState,
   canonicalProjectRoot,
+  discardUnfinishedJournal,
   ensureDirectoryNoFollow,
   inspectParentsNoFollow,
+  listFilesNoFollow,
   lstatPresent,
   readFileState,
   removeTreeNoFollow,
@@ -35,6 +37,7 @@ import type {
   PublicationPlan,
   RecoverOptions,
   RecoveryOutcome,
+  Sha256,
 } from "./types.js";
 import { validatePortableRelativePath } from "./validate-plan.js";
 
@@ -77,9 +80,7 @@ function persistPhase(
     root,
     `${journal.plan.transactionRoot}/${JOURNAL_TEMP_FILE}`,
   );
-  if (lstatPresent(temporary) !== null) {
-    artifactFailure("control-path-collision", temporary);
-  }
+  discardUnfinishedJournal(temporary);
   writeDurableFile(
     temporary,
     encodeRecord(next),
@@ -170,6 +171,83 @@ function exactControlBytes(absolute: string, expected: string): void {
   if (actual !== expected) {
     artifactFailure("recovery-conflict", absolute);
   }
+}
+
+/**
+ * Reads the lock and returns its bytes when its writer has ended. Refuses the
+ * lock of a live writer, and a lock that does not belong to this host, this
+ * project, or the given transaction.
+ */
+function readEndedLock(
+  root: string,
+  transactionRoot: string,
+  projectIdentity: Sha256,
+  transactionId: Sha256 | null,
+): string {
+  const lockRelative = `${transactionRoot}/${LOCK_FILE}`;
+  const lockAbsolute = absolutePath(root, lockRelative);
+  const stats = lstatPresent(lockAbsolute);
+  if (stats === null) {
+    artifactFailure("recovery-conflict", lockRelative);
+  }
+  if (stats.isSymbolicLink()) {
+    artifactFailure("symlink-traversal", transactionRoot);
+  }
+  if (!stats.isFile()) {
+    artifactFailure("control-path-collision", transactionRoot);
+  }
+  let lockBytes: string;
+  try {
+    lockBytes = readFileSync(lockAbsolute, "utf8");
+  } catch {
+    artifactFailure("filesystem-permission", transactionRoot);
+  }
+  let lock: ReturnType<typeof parsePublicationLock>;
+  try {
+    lock = parsePublicationLock(lockBytes);
+  } catch {
+    artifactFailure("untrusted-lock", lockRelative);
+  }
+  if (
+    lock.projectIdentity !== projectIdentity ||
+    (transactionId !== null && lock.transactionId !== transactionId) ||
+    lock.hostIdentity !== currentHostIdentity()
+  ) {
+    artifactFailure("untrusted-lock", lockRelative);
+  }
+  if (lock.pid !== process.pid && recordedProcessIsLive(lock)) {
+    artifactFailure("active-writer", lockRelative);
+  }
+  return lockBytes;
+}
+
+/**
+ * Clears what a writer left that ended between its lock and its journal. The
+ * journal is durable before the first public change and before the first
+ * backup, so without a journal no public file has changed. A backup without a
+ * journal has another origin and is refused.
+ */
+function clearLockWithoutJournal(
+  root: string,
+  transactionRoot: string,
+  lockBytes: string,
+): void {
+  const work = `${transactionRoot}/${WORK_DIRECTORY}`;
+  const lockAbsolute = absolutePath(root, `${transactionRoot}/${LOCK_FILE}`);
+  if (
+    listFilesNoFollow(root, work).length > 0 ||
+    lstatPresent(absolutePath(root, `${transactionRoot}/${JOURNAL_FILE}`)) !==
+      null
+  ) {
+    artifactFailure("orphan-control-state", transactionRoot);
+  }
+  exactControlBytes(lockAbsolute, lockBytes);
+  discardUnfinishedJournal(
+    absolutePath(root, `${transactionRoot}/${JOURNAL_TEMP_FILE}`),
+  );
+  removeTreeNoFollow(absolutePath(root, work));
+  exactControlBytes(lockAbsolute, lockBytes);
+  unlinkDurable(lockAbsolute);
 }
 
 function cleanupTerminal(
@@ -264,10 +342,12 @@ export async function recoverArtifacts(
     return { action: "none", transactionId: null };
   }
   if (journalPresent === null) {
-    artifactFailure(
-      "orphan-control-state",
-      `${transactionRoot}/${LOCK_FILE}`,
+    clearLockWithoutJournal(
+      root,
+      transactionRoot,
+      readEndedLock(root, transactionRoot, options.projectIdentity, null),
     );
+    return { action: "none", transactionId: null };
   }
   if (journalPresent.isSymbolicLink()) {
     artifactFailure("symlink-traversal", transactionRoot);
@@ -345,34 +425,12 @@ export async function recoverArtifacts(
       transactionId: journal.transactionId,
     };
   }
-  if (lockPresent.isSymbolicLink()) {
-    artifactFailure("symlink-traversal", transactionRoot);
-  }
-  if (!lockPresent.isFile()) {
-    artifactFailure("control-path-collision", transactionRoot);
-  }
-  let lockBytes: string;
-  try {
-    lockBytes = readFileSync(lockAbsolute, "utf8");
-  } catch {
-    artifactFailure("filesystem-permission", transactionRoot);
-  }
-  let lock: ReturnType<typeof parsePublicationLock>;
-  try {
-    lock = parsePublicationLock(lockBytes);
-  } catch {
-    artifactFailure("untrusted-lock", `${transactionRoot}/${LOCK_FILE}`);
-  }
-  if (
-    lock.projectIdentity !== options.projectIdentity ||
-    lock.transactionId !== journal.transactionId ||
-    lock.hostIdentity !== currentHostIdentity()
-  ) {
-    artifactFailure("untrusted-lock", `${transactionRoot}/${LOCK_FILE}`);
-  }
-  if (lock.pid !== process.pid && recordedProcessIsLive(lock)) {
-    artifactFailure("active-writer", `${transactionRoot}/${LOCK_FILE}`);
-  }
+  const lockBytes = readEndedLock(
+    root,
+    transactionRoot,
+    options.projectIdentity,
+    journal.transactionId,
+  );
   if (
     options.admitPlan !== undefined &&
     !(await options.admitPlan(journal.plan))

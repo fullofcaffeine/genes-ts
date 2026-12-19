@@ -8,6 +8,7 @@ import {
   absolutePath,
   assertFileState,
   canonicalProjectRoot,
+  discardUnfinishedJournal,
   ensureDirectoryNoFollow,
   inspectParentsNoFollow,
   listFilesNoFollow,
@@ -252,9 +253,7 @@ function persistJournal(
       `${plan.transactionRoot}/${JOURNAL_FILE}`,
     );
   }
-  if (lstatPresent(temporaryAbsolute) !== null) {
-    artifactFailure("control-path-collision", temporaryAbsolute);
-  }
+  discardUnfinishedJournal(temporaryAbsolute);
   writeDurableFile(
     temporaryAbsolute,
     encodeRecord(journal),
@@ -434,7 +433,12 @@ export async function publishArtifacts(
         throw error;
       }
       const journal = parsePublicationJournal(journalBytes);
-      rollbackTransaction(root, journal, lock.bytes);
+      // A committed publication is final. Only private clean-up failed, and
+      // some backups can be gone, so a rollback would mix old and new files.
+      // The next recovery finishes the clean-up.
+      if (journal.phase !== "committed") {
+        rollbackTransaction(root, journal, lock.bytes);
+      }
     }
     throw error;
   }

@@ -333,6 +333,23 @@ export function unlinkDurable(absolute: string): void {
   syncDirectory(path.dirname(absolute));
 }
 
+/**
+ * Removes a journal text that was written but never renamed into place. It has
+ * no authority: `journal.json`, or its absence, still describes the
+ * transaction. Call this only as the owner of the transaction root, or after
+ * the recorded writer is proven to have ended.
+ */
+export function discardUnfinishedJournal(absolute: string): void {
+  const stats = lstatPresent(absolute);
+  if (stats === null) {
+    return;
+  }
+  if (!stats.isFile()) {
+    artifactFailure("control-path-collision", absolute);
+  }
+  unlinkDurable(absolute);
+}
+
 export function removeTreeNoFollow(absolute: string): void {
   const stats = lstatPresent(absolute);
   if (stats === null) {

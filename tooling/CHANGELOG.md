@@ -6,6 +6,16 @@ it.
 
 ## Unreleased
 
+- A process that is killed while it writes its publication journal no longer
+  blocks the project (genes-qq3d). Before, each later recovery failed with
+  `orphan-control-state` or `control-path-collision` until somebody deleted the
+  files by hand. Recovery now removes a lock without a journal and an
+  unfinished journal text, but only after it has proven that the writer ended.
+  The conformance vector `reject-orphan-lock` is now `recover-orphan-lock`.
+- A publication that is already committed stays when its private clean-up fails
+  (genes-umtd). Before, it was rolled back with incomplete backups, which could
+  leave old and new files side by side. The error is still reported, and the
+  next recovery finishes the clean-up.
 - A lock that a stopped process left behind no longer blocks the project when
   its process ID runs again (genes-a0vb). Session locks and artifact locks now
   also store when the writer started. A restarted container needs this most: its

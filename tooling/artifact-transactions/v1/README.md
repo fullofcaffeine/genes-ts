@@ -116,6 +116,20 @@ files recovery will apply.
 An interrupted rollback is itself journaled and resumable. Repeating recovery
 after a terminal outcome is a no-op.
 
+A writer can also end inside a journal write. Once recovery has proven that the
+writer ended (see [When a lock is stale](#when-a-lock-is-stale)), it handles
+these two cases:
+
+- A journal text that was not yet renamed to `journal.json` has no authority.
+  Recovery removes it and follows `journal.json`.
+- A lock without a journal means that no public file has changed, because the
+  journal is durable before the first change. Recovery removes the lock and
+  returns `none`. When backups exist without a journal, it refuses instead.
+
+The phase `committed` is final. When the private clean-up fails after it,
+publication reports the error, but the new files stay. The next recovery
+finishes the clean-up and returns `committed`.
+
 Journals and locks use RFC 8785 JSON Canonicalization Scheme bytes. Their
 declared digest is SHA-256 over the same closed object with only its own digest
 field omitted. The journal separately binds the canonical plan digest,
@@ -166,7 +180,7 @@ The runtime reports facts; a host turns those facts into its own diagnostics.
 | `active-writer` | A verifiably live same-project writer owns the lock. |
 | `untrusted-lock` | Lock identity, host, project, nonce, or transaction binding cannot be trusted. |
 | `malformed-journal` | Journal shape, canonical bytes, digest, authorization, or plan binding is invalid. |
-| `orphan-control-state` | A lock or journal exists without the exact companion state required to interpret it. |
+| `orphan-control-state` | A journal exists without its lock before the commit, or backups exist without a journal. |
 | `recovery-conflict` | Recovery found contradictory live state, or the host rejected the saved plan before mutation. |
 | `filesystem-unsupported` | Required durable or same-device filesystem semantics are unavailable. |
 | `filesystem-permission` | Metadata, synchronization, rename, or cleanup was denied. |

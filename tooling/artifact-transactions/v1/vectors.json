@@ -876,7 +876,7 @@
       ]
     },
     {
-      "id": "reject-orphan-lock",
+      "id": "recover-orphan-lock",
       "covers": ["orphan-lock"],
       "plan": "mixed",
       "planMutation": "none",
@@ -890,7 +890,7 @@
           "admitPlan": true,
           "admitIntended": false,
           "fault": null,
-          "expect": { "outcome": "failed", "failure": { "kind": "orphan-control-state", "subject": ".genes-tooling/transactions/lock" }, "live": "prior", "control": "preserved" }
+          "expect": { "outcome": "none", "failure": null, "live": "prior", "control": "absent" }
         }
       ]
     },
