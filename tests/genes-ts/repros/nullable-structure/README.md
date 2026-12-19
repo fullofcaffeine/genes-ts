@@ -38,10 +38,9 @@ A value gets no assertion when it cannot be null, when a condition has already
 excluded `null`, when the destination accepts `null`, or when its type is
 `Dynamic`.
 
-A nullable value still fails for a type parameter with a constraint, such as
-`T: Float`. Other types that differ also keep their error, for example
-`Null<Int>` for `EitherType<Int, String>`. TypeScript can accept null for such a
-type although the Haxe type does not say so, as it does for a React node.
+Other types that differ keep their error, for example `Null<Int>` for
+`EitherType<Int, String>`. TypeScript can accept null for such a type although
+the Haxe type does not say so, as it does for a React node.
 
 Run `node tests/genes-ts/repros/nullable-structure/check.mjs` with the
 repository Haxe toolchain on `PATH`. The main TypeScript acceptance harness

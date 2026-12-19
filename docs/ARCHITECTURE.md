@@ -549,9 +549,15 @@ An element of an array literal gets its own assertion in the same way; see
 [`nullable-array-element`](../tests/genes-ts/repros/nullable-array-element/README.md).
 
 The comparator does not compare structures, and for it `Int` and `Float` are two
-types. Haxe has already accepted the value, so when only its null does not fit,
-the plan records the assertion with the type of the destination; see
+types. When such a value can be null and its destination cannot, the plan records
+`value!` instead of a type. It removes only the null, so TypeScript still
+compares the two types; see
 [`nullable-structure`](../tests/genes-ts/repros/nullable-structure/README.md).
+
+For a type parameter with a constraint, Haxe puts the null into the type of the
+call, but TypeScript compares with the constraint. The plan then reads the
+parameter as it is written; see
+[`nullable-type-parameter`](../tests/genes-ts/repros/nullable-type-parameter/README.md).
 
 For `props.style ?? {}` Haxe makes a temporary local that has the fields of the
 typedef but not its name. When the typedef has its own TypeScript text

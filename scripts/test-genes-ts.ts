@@ -175,6 +175,7 @@ run("node", ["tests/genes-ts/repros/nullable-array-element/check.mjs"]);
 run("node", ["tests/genes-ts/repros/nullable-condition-branch/check.mjs"]);
 run("node", ["tests/genes-ts/repros/nullable-record-widening/check.mjs"]);
 run("node", ["tests/genes-ts/repros/nullable-structure/check.mjs"]);
+run("node", ["tests/genes-ts/repros/nullable-type-parameter/check.mjs"]);
 
 rmrf("tests/genes-ts/snapshot/resource-imports/out");
 run("haxe", ["tests/genes-ts/snapshot/resource-imports/build.hxml"]);

@@ -1,0 +1,4 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/nullable-type-parameter/src
+-main TypeParameterProbe
+-js tests/genes-ts/repros/nullable-type-parameter/out/classic/index.js

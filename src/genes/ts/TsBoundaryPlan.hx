@@ -843,7 +843,7 @@ private class TsBoundaryPlanBuilder {
             currentReturn, sourceReturn);
       case TNew(owner, parameters, arguments):
         final formal = constructorArguments(owner.get(), parameters);
-        planConstructor(expression, arguments, formal);
+        planConstructor(expression, owner.get(), arguments, formal);
         for (index in 0...arguments.length)
           visit(arguments[index], formal != null && index < formal.length ? formal[index].t : null,
             currentReturn, sourceReturn);
@@ -1638,7 +1638,13 @@ private class TsBoundaryPlanBuilder {
     if (formal == null)
       return;
 
-    final bridges = planArguments(arguments, formal);
+    final declared = switch callee.expr {
+      case TField(_,
+        FStatic(_, field) | FInstance(_, _, field)): field.get().type;
+      default: callee.t;
+    };
+    final bridges = planArguments(arguments,
+      acceptedArguments(declared, formal));
     if (bridges.length == 0)
       return;
 
@@ -1661,6 +1667,48 @@ private class TsBoundaryPlanBuilder {
         bridges.push(new TsCallArgumentBridge(index, source, assertion));
     }
     return bridges;
+  }
+
+  /**
+   * Returns the parameter types that the printed signature accepts.
+   *
+   * For `keep<T: Named>(value: T)` and an optional value, Haxe gives `T` the
+   * type `Null<Named>` in this call. TypeScript compares with the constraint
+   * `T extends Named`, which has no null.
+   */
+  static function acceptedArguments(declared: Type,
+      formal: Array<{name: String, opt: Bool, t: Type}>): Array<{name: String, opt: Bool, t: Type}> {
+    final parameters = callableArguments(declared);
+    return parameters == null ? formal : [
+      for (index in 0...formal.length)
+        {
+          name: formal[index].name,
+          opt: formal[index].opt,
+          t: acceptedType(parameters[index].t, formal[index].t)
+        }
+    ];
+  }
+
+  static function acceptedType(declared: Type, applied: Type): Type {
+    function each(applied: Array<Type>, declared: Array<Type>): Array<Type>
+      return [
+        for (index in 0...applied.length)
+          acceptedType(declared[index], applied[index])
+      ];
+    return switch [declared, applied] {
+      case [TInst(_.get() => {kind: KTypeParameter(constraints)}, _), _]:
+        final acceptsNull = Lambda.foreach(constraints, allowsNull);
+        acceptsNull ? applied : withoutNull(applied);
+      case [TInst(_, from), TInst(reference, to)] if (from.length == to.length):
+        TInst(reference, each(to, from));
+      case [TAbstract(_, from), TAbstract(reference, to)]
+        if (from.length == to.length):
+        TAbstract(reference, each(to, from));
+      case [TType(_, from), TType(reference, to)] if (from.length == to.length):
+        TType(reference, each(to, from));
+      default:
+        applied;
+    }
   }
 
   /**
@@ -2008,15 +2056,16 @@ private class TsBoundaryPlanBuilder {
     }
   }
 
-  function planConstructor(expression: TypedExpr, arguments: Array<TypedExpr>,
-      formal: Null<Array<{
+  function planConstructor(expression: TypedExpr, owner: ClassType,
+      arguments: Array<TypedExpr>, formal: Null<Array<{
       name: String,
       opt: Bool,
       t: Type
     }>>): Void {
     if (formal == null)
       return;
-    final bridges = planArguments(arguments, formal);
+    final bridges = planArguments(arguments,
+      acceptedArguments(owner.constructor.get().type, formal));
     if (bridges.length == 0)
       return;
     final decision = new TsConstructorDecision(expression,
