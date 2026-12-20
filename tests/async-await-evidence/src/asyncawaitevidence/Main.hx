@@ -368,8 +368,8 @@ class Main {
    * from the Promise, match no case, and return "allowed" for `Denied`: the
    * check would fail open.
    *
-   * What/How: the report must hold "allowed|denied" in every profile, and
-   * the harness requires the grouped `(await ...)._hx_index` source.
+   * The harness checks `(await ...)._hx_index` in all three source outputs.
+   * The classic JS and compiled TypeScript runs must report "allowed|denied".
    */
   @:async
   static function awaitedEnumStatementAsync(decision: AwaitedDecision): Promise<String> {

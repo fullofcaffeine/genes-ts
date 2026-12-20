@@ -104,8 +104,9 @@ If a library exposes another Promise abstraction, convert it to
 ## An awaited value as an operand
 
 In JavaScript, a member read (`.name`), an index read (`[index]`), and a call
-bind more tightly than `await`. Both Genes profiles therefore put an awaited
-value in parentheses when one of these operations follows it:
+bind more tightly than `await`. Both Genes profiles put parentheses around
+the awaited value before these operations. In this example, `Decision`
+declares `Allowed` first and `Denied` second.
 
 ```haxe
 switch await(loadDecision()) {
@@ -118,6 +119,12 @@ final result = await(loadHandler())(41);
 
 ```ts
 switch ((await Main.loadDecision())._hx_index) {
+  case 0:
+    Main.grant();
+    break;
+  case 1:
+    return Main.deny();
+}
 const size = (await Main.loadNames()).length;
 const result = (await Main.loadHandler())(41);
 ```
@@ -175,9 +182,10 @@ that hold a function, the same as in a cold compile.
 
 ## Evidence boundary
 
-`yarn test:async-await:evidence` runs one source through classic Genes,
-TypeScript, and TSX. It checks the generated TypeScript with the pinned
-TypeScript 5, 6, and 7 lanes and compares exact runtime JSON. The fixture covers
+`yarn test:async-await:evidence` generates classic JavaScript, TypeScript,
+and TSX from one Haxe source. It checks TypeScript and TSX with TypeScript
+5, 6, and 7. It runs the classic JavaScript and the JavaScript compiled from
+TypeScript and compares each JSON report with the expected values. The fixture covers
 static and instance methods, anonymous and nested functions, parameter
 defaults, authored casts, copied-name and raw-string controls, value and
 `Void` promises, exception propagation, and evaluation order. Awaited values
