@@ -160,14 +160,15 @@ class Async {
    * `@:await promise` is desugared to a call to this macro later, after the
    * build macro has returned and method locals are in scope.
    *
-   * What/How: Haxe still sees a typed expression. The emitted primitive is
-   * `await <promise>`, check-typed to the Promise element type when possible.
-   * Because the primitive is carried through `js.Syntax.code`, both emitters'
-   * shared raw-syntax receiver rule must add an expression boundary when the
-   * result is followed by member/index access: `(await promise).field`, never
-   * `await promise.field`. The only Dynamic fallback is the existing
-   * js.Syntax boundary for cases where Haxe cannot materialize a ComplexType
-   * from the awaited expression.
+   * Genes uses `NativeAsyncMarker.awaitValue` to mark the expression for
+   * native `await` emission. Stock Haxe uses `js.Syntax.code` for the
+   * anonymous function fallback. Both Genes emitters group the awaited
+   * value before a member read, an index read, or a call. For example,
+   * `(await promise)._hx_index` reads the case number from the resolved enum.
+   *
+   * Haxe checks the result against the Promise element type when possible.
+   * A void result needs no value check. If the type cannot be expressed
+   * at the call site, the macro keeps the marker's Dynamic return type.
    */
   static function awaitExpression(expr: Expr): Expr {
     final expected = expectedAwaitedType();
