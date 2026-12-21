@@ -701,9 +701,9 @@ class SignatureCache {
    * for a body that does not extend another structure.
    *
    * Why: a typedef such as `typedef InputProps = {> HtmlProps, ...}` holds a
-   * copy of each field of `HtmlProps`. The React attribute types copy more than
-   * 200 fields into about 50 typedefs, and reading all of them was the largest
-   * part of the work after typing in a small build.
+   * copy of each field of `HtmlProps`. The React attribute types copy many
+   * fields into many typedefs, and reading all of them was the largest part of
+   * the work after typing in a small build.
    *
    * What: the capture stores a fact only for a type that contains an enum
    * abstract. When the complete extended type contains none, its copies have no
@@ -736,10 +736,16 @@ class SignatureCache {
     }
   }
 
-  /** The field names of an extended structure, read once for each typedef. */
+  /**
+   * The field names of an extended structure, read once for each typedef.
+   *
+   * A typedef with type arguments is read each time, because its fields can
+   * depend on them: `Same<A>` and `Same<B>` of `typedef Same<T> = T` have the
+   * fields of `A` and of `B`.
+   */
   static function fieldNamesOf(parent: Type): Map<String, Bool> {
     final key = switch parent {
-      case TType(reference, _): reference.toString();
+      case TType(reference, []): reference.toString();
       default: null;
     }
     final known = key == null ? null : fieldNames.get(key);

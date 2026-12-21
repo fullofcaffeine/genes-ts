@@ -88,6 +88,22 @@ typedef CopyNested = {
 /** Generic aliases that Haxe follows straight to their type argument. */
 typedef AnswerSameEarly<T> = T;
 
+/**
+ * The fields of `AnswerSameEarly` depend on its argument. `CopySameFirst` copies
+ * `one` and `CopySameSecond` copies `two`, and each has its own phase with the
+ * name that the other one copies. So names that are remembered for the alias
+ * alone lose a fact in one of them, whichever Haxe reads first.
+ */
+typedef CopySameFirst = {
+  > AnswerSameEarly<{final one: String;}>,
+  final two: AnswerPhase;
+}
+
+typedef CopySameSecond = {
+  > AnswerSameEarly<{final two: String;}>,
+  final one: AnswerPhase;
+}
+
 typedef AnswerSameLate<T> = T;
 
 /**

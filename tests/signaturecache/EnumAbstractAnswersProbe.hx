@@ -99,7 +99,9 @@ class EnumAbstractAnswersProbe {
       'CopyAlias' => 1,
       'CopyBody' => 1,
       'CopyTwoParents' => 2,
-      'CopyNested' => 2
+      'CopyNested' => 2,
+      'CopySameFirst' => 1,
+      'CopySameSecond' => 1
     ];
     final kept = SignatureCache.facts;
     for (type in types)
