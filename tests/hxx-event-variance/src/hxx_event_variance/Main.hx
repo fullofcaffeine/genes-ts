@@ -80,7 +80,8 @@ private typedef InterfaceEventProps = {
  *
  * What: the handlers below broaden the event family, the target element, both
  * at once, and the equivalent standard Haxe DOM element facade. The general
- * browser classes accept every HTML and SVG element. Two component examples also prove ordinary class and generic-interface inheritance.
+ * browser classes accept every HTML and SVG element. Two component examples
+ * also prove ordinary class and generic-interface inheritance.
  *
  * How: both output profiles render the elements without invoking the handlers.
  * The TypeScript lane also checks the emitted canonical React/DOM type names.

@@ -1810,7 +1810,9 @@ class JsxTypeChecker {
    * same directional element-subtype relationship used by React events. When
    * only one side is a browser identity, ordinary assignability must continue:
    * a deliberately smaller structural callback parameter can safely consume
-   * an element or event target that provides every field it requires.
+   * an element or event target that provides every field it requires. A browser
+   * element is always accepted where the general class `EventTarget`, `Node` or
+   * `DOMElement` of `js.html` is expected; those classes have no browser identity.
    *
    * How: the comparison reads Haxe compiler identities only. It does not use
    * generated TypeScript names, structural unification, reflection, or a
