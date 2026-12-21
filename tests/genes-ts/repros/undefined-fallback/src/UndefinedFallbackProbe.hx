@@ -33,6 +33,10 @@ class UndefinedFallbackProbe {
   static function nested(props: Props, active: Bool, strong: Bool): Css
     return {color: active ? props.name : strong ? "strong" : null};
 
+  /** Haxe puts a ternary in the first branch into a block. */
+  static function nestedFirst(props: Props, active: Bool, strong: Bool): Css
+    return {color: active ? strong ? props.name : "weak" : null};
+
   static function cast_(props: Props, active: Bool): Css
     return {color: cast(active ? props.name : null)};
 
@@ -113,7 +117,8 @@ class UndefinedFallbackProbe {
           parentheses(props, active),
           metadata(props, active),
           array(props, active),
-          any(props, active)
+          any(props, active),
+          nestedFirst(props, active, true)
         ])
           results.push(css);
     }
