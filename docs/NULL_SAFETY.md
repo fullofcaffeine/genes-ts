@@ -76,7 +76,8 @@ Genes therefore keeps a separate compiler contract:
 - `genes.ts.Undefinable<T>` projects to `T | undefined`.
 - an ordinary Haxe optional field keeps Haxe's nullable-value behavior;
 - `@:ts.optional` explicitly models a TypeScript property that can be omitted
-  or contain `undefined`; a null that Haxe writes to it becomes `undefined`;
+  or contain `undefined`; in TypeScript output, a null that Haxe writes to it
+  becomes `undefined`, unless the code uses the result of the assignment;
 - `NullishContract` and the TypeScript boundary plan add a conversion or a
   contained type assertion only where the typed Haxe and target contracts
   differ.

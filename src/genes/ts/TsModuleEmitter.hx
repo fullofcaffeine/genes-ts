@@ -156,6 +156,9 @@ class TsModuleEmitter extends JsModuleEmitter {
       super.emitPos(pos);
   }
 
+  /** The assignment that is being printed as a value, because its result is used. */
+  var usedAssignment: Null<TypedExpr> = null;
+
   var jsxEmitTsx: Bool = false;
   var inAssignTarget: Bool = false;
   var currentAssignmentTarget: Null<TypedExpr> = null;
@@ -3453,6 +3456,13 @@ class TsModuleEmitter extends JsModuleEmitter {
       activeBindingExpression = previous;
       return;
     }
+    if (usedAssignment != e && e.expr.match(TBinop(OpAssign, _, _))) {
+      final previous = usedAssignment;
+      usedAssignment = e;
+      emitValue(e);
+      usedAssignment = previous;
+      return;
+    }
     // Emit only the carried value while its exact generic witness is in scope.
     final explicitTypeArgumentCall = ExplicitTypeArguments.callSiteMarker(e);
     if (explicitTypeArgumentCall != null) {
@@ -3797,17 +3807,18 @@ class TsModuleEmitter extends JsModuleEmitter {
         // If the override is `any`, no cast is required and emitting `<any>`
         // would leak `any` into user modules.
         if (typeOverride == null || typeOverride == 'any') {
-          emitAssignedValue(lhs, rhs);
+          emitAssignedValue(e, lhs, rhs);
         } else {
           write(runtimeTypeAccessor(TypeUtil.registerType));
           write('.unsafeCast<');
           write(typeOverride);
           write('>(');
-          emitAssignedValue(lhs, rhs);
+          emitAssignedValue(e, lhs, rhs);
           write(')');
         }
       case TBinop(op = OpAssign, lhs, rhs)
-        if (storesUndefined(lhs) && mayEmitNull(rhs) && !isNarrowedNonNull(rhs)):
+        if (writesUndefined(e, lhs) && mayEmitNull(rhs)
+          && !isNarrowedNonNull(rhs)):
         emitAssignmentTargetForOperation(e, lhs);
         writeSpace();
         writeBinop(op);
@@ -4379,8 +4390,19 @@ class TsModuleEmitter extends JsModuleEmitter {
     }
   }
 
-  function emitAssignedValue(target: TypedExpr, value: TypedExpr): Void {
-    if (storesUndefined(target) && !isNarrowedNonNull(value))
+  /**
+   * Whether this assignment gives a marked field `undefined` in place of null.
+   *
+   * In TypeScript, the result of an assignment is the assigned value. When
+   * Haxe code uses the result, it expects null. So that form keeps the value,
+   * and strict TypeScript reports a null that the field cannot have.
+   */
+  function writesUndefined(assignment: TypedExpr, target: TypedExpr): Bool
+    return usedAssignment != assignment && storesUndefined(target);
+
+  function emitAssignedValue(assignment: TypedExpr, target: TypedExpr,
+      value: TypedExpr): Void {
+    if (writesUndefined(assignment, target) && !isNarrowedNonNull(value))
       emitNullAsUndefined(target.t, value);
     else
       emitValueWithExpectedType(target.t, value);
@@ -4420,9 +4442,10 @@ class TsModuleEmitter extends JsModuleEmitter {
           .resultProjection.match(NormalizeMissingToHaxeNull)):
         emitPlannedArrayAccess(value, receiver, index, 'undefined');
       case TBinop(OpAssign, target, _) if (storesUndefined(target)):
-        // The inner assignment already gives `undefined`.
+        // Only a marked field gets this result, so the inner assignment can give
+        // `undefined` too. `emitValue` would keep its null.
         write('(');
-        emitValue(value);
+        emitExpr(value);
         write(')');
       default:
         final needsParens = value.expr.match(TBinop(OpAssign | OpAssignOp(_),

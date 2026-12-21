@@ -32,10 +32,12 @@ A value that cannot be null stays as it is, also after a check such as
 `if (name != null) options.color = name`. So does a field without
 `@:ts.optional`, because its TypeScript type has `null`.
 
-An assignment that is itself used as a value, such as
-`return options.color = name`, is still rejected by TypeScript: the result has
-`undefined`, and the function promises `null`. Write the field first and return
-`name`. TypeScript 6 also rejects `(options.color = (name ?? undefined)) ?? null`.
+An assignment whose result is used, such as `return options.color = name`, does
+not change. In TypeScript the result is the assigned value, so `undefined` would
+reach Haxe code that expects `null`. TypeScript still rejects the null for the
+field. When `name` is `Dynamic`, TypeScript cannot see the null, and the field
+stores it. Write the field first and then use `name`. TypeScript 6 also rejects
+`(options.color = (name ?? undefined)) ?? null`.
 A chain such as `options.color = other.color = name` works when both fields are
 marked.
 

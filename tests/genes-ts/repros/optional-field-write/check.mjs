@@ -26,8 +26,9 @@ for (const name of ["literal", "guarded", "guardedLine", "present", "plainField"
 
 const missing = "color=undefined";
 const expected = [missing, "color=new", missing, missing, "color=red", missing, "color=new", missing, missing,
-  "color=old&size=undefined", "color=old&size=2", "color=old&line=undefined", "color=old&line=thin", "color=old",
-  missing, missing, missing, "color=red", "color=old", "color=new", "color=old&line=thin", "color=new", "color=old&plain=null", "undefined"];
-assert.deepEqual(result("out/runtime/index.js"), expected, "a marked field never stores null");
+  "color=old&size=undefined", "color=old&size=2", "color=old&line=undefined", "color=old&line=thin", "color=old", missing,
+  missing, missing, missing, "color=red", "color=old", "color=new", "color=old&line=thin", "color=new", "color=old&plain=null",
+  "null", "color=null&plain=null", "undefined"];
+assert.deepEqual(result("out/runtime/index.js"), expected, "a marked field stores null only when the result of the assignment is used");
 assert.equal(result("out/classic/index.js").length, expected.length, "the JavaScript output runs");
 console.log("Writes to marked optional fields: strict TypeScript and both runtimes passed.");

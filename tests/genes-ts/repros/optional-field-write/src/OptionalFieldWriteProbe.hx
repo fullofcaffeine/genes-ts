@@ -47,6 +47,15 @@ class OptionalFieldWriteProbe {
       name: Null<String>): Void
     options.color = other.color = name;
 
+  /** The result of the assignment is used, so it keeps the null of `name`. */
+  static function used(options: Options, name: Dynamic): Null<String> {
+    final result: Null<String> = options.color = name;
+    return result;
+  }
+
+  static function usedByPlain(options: Options, name: Dynamic): Void
+    options.plain = options.color = name;
+
   static function inCallback(options: Options, names: Array<Null<String>>): Void
     for (name in names)
       options.color = name;
@@ -101,6 +110,10 @@ class OptionalFieldWriteProbe {
       after(options -> named(options, null)),
       after(options -> named(options, "thin")),
       after(options -> coalesced(options, null)),
+      after(options -> {
+        js.Syntax.code("delete {0}.color", options);
+        coalesced(options, null);
+      }),
       after(options -> chained(options, other, null)),
       stored(other),
       after(options -> inCallback(options, ["one", null])),
@@ -113,6 +126,8 @@ class OptionalFieldWriteProbe {
     ];
     final holder = new Holder();
     holder.rename(null);
+    results.push(js.Syntax.code("String({0})", used({}, null)));
+    results.push(after(options -> usedByPlain(options, null)));
     trace(results.join(", ")
       + ", "
       + js.Syntax.code("String({0}.label)", holder));
