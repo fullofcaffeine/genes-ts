@@ -36,6 +36,9 @@ These forms stay as they are:
   `canvas.getContext("2d").fillRect(...)` without a type, is still rejected:
   give the value a type.
 - A value that is only compared, as in `canvas.getContext("2d") == null`.
+- A value in arithmetic, in `>` or `<`, as an array index, or spread into
+  arguments, as in `reader.result * 2`. Strict TypeScript rejects these: store
+  the value in a typed local first.
 - `Dynamic` results outside `js.html`. TypeScript also knows most results of
   `js.lib` only as `any`.
 
