@@ -3269,6 +3269,79 @@ class TsModuleEmitter extends JsModuleEmitter {
     return loop(e);
   }
 
+  /**
+   * Finds the planned cast that makes an access receiver writable.
+   *
+   * Receivers normally print without their casts. A write such as
+   * `(cast values : Array<String>).push("x")` needs this one in TypeScript.
+   */
+  function writableArrayCast(receiver: TypedExpr): Null<TypedExpr> {
+    return switch receiver.expr {
+      case TCast(_, null)
+        if (boundaryPlan != null
+          && boundaryPlan.writableArrayCast(receiver) != null):
+        receiver;
+      case TCast(inner, null) | TParenthesis(inner) | TMeta(_, inner):
+        writableArrayCast(inner);
+      default:
+        null;
+    }
+  }
+
+  /**
+   * Prints `(values as string[])`, which has no effect at runtime.
+   *
+   * `conversion` is a cast that the boundary plan selected. The plan also says
+   * whether the output goes through `unknown`; see `TsWritableArrayCast`.
+   */
+  function emitWritableArray(conversion: TypedExpr, type: Type): Void {
+    final source = switch conversion.expr {
+      case TCast(inner, null): inner;
+      default: conversion;
+    }
+    final grouped = assertionNeedsParens(source);
+    write(grouped ? '((' : '(');
+    emitValue(source);
+    if (grouped)
+      write(')');
+    if (boundaryPlan.writableArrayCast(conversion) == ThroughUnknown)
+      write(' as unknown');
+    write(' as ');
+    TypeEmitter.emitType(this, type);
+    write(')');
+  }
+
+  /**
+   * Whether `value` needs parentheses before ` as T`.
+   *
+   * `as` binds tighter than `?:`, `??` and `=>`. Without parentheses,
+   * `flag ? a : b as string[]` converts only `b`.
+   */
+  static function assertionNeedsParens(value: TypedExpr): Bool {
+    return switch value.expr {
+      case TCast(inner, null) | TParenthesis(inner) | TMeta(_, inner):
+        assertionNeedsParens(inner);
+      case TIf(_, _, _) | TSwitch(_, _, _) | TBinop(_, _, _) | TFunction(_):
+        true;
+      default:
+        TypeUtil.rawSyntaxReceiverNeedsParens(value);
+    }
+  }
+
+  /** Removes an outer `Null`, but keeps the name of the type behind it. */
+  static function presentType(type: Type): Type {
+    return typeAllowsNull(type) ? stripNull(type) : type;
+  }
+
+  override function emitBoundReceiver(authored: TypedExpr,
+      receiver: TypedExpr): Void {
+    final conversion = writableArrayCast(authored);
+    if (conversion == null)
+      super.emitBoundReceiver(authored, receiver);
+    else
+      emitWritableArray(conversion, presentType(conversion.t));
+  }
+
   function emitTsFieldAccess(field: FieldAccess) {
     switch field {
       case FStatic(_.get() => c, _):
@@ -3344,11 +3417,15 @@ class TsModuleEmitter extends JsModuleEmitter {
   /** Prints the receiver proof separately from the indexed-slot proof. */
   function emitPlannedIndexedReceiver(receiver: TypedExpr,
       projection: TsIndexedReceiverProjection): Void {
-    emitChainedAccessReceiver(receiver, switch projection {
-      case AssertOrdinaryHaxeNullableReceiver: true;
-      case DirectReceiver | FlowAlreadyProvesPresent |
-        BoundaryAlreadyAssertsExactRead: false;
-    });
+    final conversion = writableArrayCast(receiver);
+    if (conversion == null)
+      emitChainedAccessReceiver(receiver, switch projection {
+        case AssertOrdinaryHaxeNullableReceiver: true;
+        case DirectReceiver | FlowAlreadyProvesPresent |
+          BoundaryAlreadyAssertsExactRead: false;
+      });
+    else
+      emitWritableArray(conversion, presentType(conversion.t));
   }
 
   /**
@@ -3426,6 +3503,11 @@ class TsModuleEmitter extends JsModuleEmitter {
       switch value.expr {
         case TBlock([]):
           write('return null');
+        case TCast(_, null)
+          if (boundaryPlan != null
+            && boundaryPlan.writableArrayCast(value) != null):
+          write('return ');
+          emitValueWithExpectedType(expected, value);
         case TBlock([single]) | TParenthesis(single) | TCast(single, null):
           emitReturnLeaf(single);
         case TBlock(el):
@@ -3569,6 +3651,9 @@ class TsModuleEmitter extends JsModuleEmitter {
         // honestly nullable at the public boundary.
         emitCall(callee, params, true);
         write('!');
+      case TCast(_, null)
+        if (boundaryPlan != null && boundaryPlan.writableArrayCast(e) != null):
+        emitWritableArray(e, e.t);
       case TBinop(op = OpGt | OpGte | OpLt | OpLte, e1, e2)
         if ((typeAllowsNull(e1.t) && isNumberLike(e1.t))
           || (typeAllowsNull(e2.t) && isNumberLike(e2.t))):
@@ -3844,6 +3929,13 @@ class TsModuleEmitter extends JsModuleEmitter {
         emitNarrowedOptionalField(e);
       case TArray(receiver, index):
         emitPlannedArrayAccess(e, receiver, index);
+      case TField(x, f = FInstance(_, _, _) | FAnon(_) | FDynamic(_))
+        if (writableArrayCast(x) != null
+          && !(fieldAccessName(f) == "iterator"
+            && genes.util.TypeUtil.isDynamicIterator(x))):
+        final conversion = writableArrayCast(x);
+        emitWritableArray(conversion, presentType(conversion.t));
+        emitTsFieldAccess(f);
       case TField(x,
         f) // If the receiver type is nullable in TS (`T | null`), TS does not
         // reliably narrow property accesses across statements (e.g. `this.pos`).
