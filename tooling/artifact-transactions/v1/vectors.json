@@ -781,6 +781,63 @@
       ]
     },
     {
+      "id": "reject-active-writer-lock-v1",
+      "covers": ["active-writer", "lock-v1-writer"],
+      "plan": "mixed",
+      "planMutation": "none",
+      "initial": "prior",
+      "stage": "complete",
+      "control": { "lock": "active-same-host-lock-v1", "journal": "none" },
+      "mutations": [],
+      "steps": [
+        {
+          "action": "publish",
+          "admitPlan": true,
+          "admitIntended": true,
+          "fault": null,
+          "expect": { "outcome": "failed", "failure": { "kind": "active-writer", "subject": ".genes-tooling/transactions/lock" }, "live": "prior", "control": "preserved" }
+        }
+      ]
+    },
+    {
+      "id": "publish-after-reused-process-id",
+      "covers": ["dead-same-host-writer", "reused-process-id"],
+      "plan": "mixed",
+      "planMutation": "none",
+      "initial": "prior",
+      "stage": "complete",
+      "control": { "lock": "reused-pid-same-host", "journal": "none" },
+      "mutations": [],
+      "steps": [
+        {
+          "action": "publish",
+          "admitPlan": true,
+          "admitIntended": true,
+          "fault": null,
+          "expect": { "outcome": "published", "failure": null, "live": "next", "control": "absent" }
+        }
+      ]
+    },
+    {
+      "id": "recover-after-reused-process-id",
+      "covers": ["dead-same-host-writer", "reused-process-id"],
+      "plan": "mixed",
+      "planMutation": "none",
+      "initial": "prior",
+      "stage": "complete",
+      "control": { "lock": "reused-pid-same-host", "journal": "publishing" },
+      "mutations": [],
+      "steps": [
+        {
+          "action": "recover",
+          "admitPlan": true,
+          "admitIntended": false,
+          "fault": null,
+          "expect": { "outcome": "rolled-back", "failure": null, "live": "prior", "control": "absent" }
+        }
+      ]
+    },
+    {
       "id": "reject-foreign-writer",
       "covers": ["foreign-writer"],
       "plan": "mixed",
