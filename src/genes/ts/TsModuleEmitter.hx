@@ -4373,9 +4373,11 @@ class TsModuleEmitter extends JsModuleEmitter {
         emitValueWithExpectedType(expected, value);
       case TConst(TNull):
         write('undefined');
-      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
-        // Haxe adds casts, for example from `Int` to `Float`. A cast without a
-        // type prints nothing in a value.
+      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null) |
+        TBlock([inner]):
+        // Haxe adds casts, for example from `Int` to `Float`, and puts a ternary
+        // in the first branch of another one into a block. Neither may hide the
+        // branches.
         emitNullAsUndefined(expected, inner);
       case TIf(condition, whenTrue, whenFalse) if (whenFalse != null):
         emitExpressionPos(value);

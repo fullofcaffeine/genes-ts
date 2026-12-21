@@ -21,6 +21,7 @@ for (const value of [
   `{"color": ((active) ? (props.name ?? undefined) : undefined)}`,
   `{"width": (props.count ?? undefined)}`,
   `{"any": ((active) ? (props.count ?? undefined) : undefined)}`,
+  `{"color": ((active) ? ((strong) ? (props.name ?? undefined) : "weak") : undefined)}`,
   `{"colors": ((active) ? [(props.name ?? null)] : undefined)}`,
 ])
   assert.ok(source.includes(`return ${value};`), `the output has ${value}`);
@@ -32,8 +33,8 @@ const [typescript, classic] = ["runtime", "classic"].map((output) =>
 const full = "red green blue red red red red none/2 red";
 const empty = "none none none other none second none none none";
 assert.equal(typescript[0], ["none none",
-  full, "red red red red red red none/red none/2", "none strong none none none none none none",
-  empty, "none none none none none none none/none none", "none strong none none none none none none"].join(" "));
+  full, "red red red red red red none/red none/2 red", "none strong none none none none none none none",
+  empty, "none none none none none none none/none none none", "none strong none none none none none none none"].join(" "));
 assert.equal(typescript[0], classic[0], "both outputs give the same values");
 assert.equal(typescript[1], "0, true", "no field with @:ts.optional holds null in TypeScript output, and `last` does");
 console.log("Nullable values in fields with @:ts.optional: strict TypeScript and both runtimes passed.");

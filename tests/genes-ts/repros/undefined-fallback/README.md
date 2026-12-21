@@ -26,6 +26,10 @@ Now each branch gets its own fallback, and a missing field or array element give
 {"color": ((active) ? (props.name ?? undefined) : undefined)}
 ```
 
+One form is still rejected: `{color: last = props.name}`, where `last` is an
+ordinary variable. TypeScript looks through the assignment and reports TS2871.
+The stored values are right.
+
 A template such as `js.Syntax.code("{0} || {1}", a, b)` now gets parentheses.
 Without them, `a || b ?? undefined` is a syntax error in JavaScript.
 
