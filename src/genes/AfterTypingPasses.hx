@@ -219,7 +219,10 @@ typedef AfterTypingDeclarations = {
  * audit), then the declaration functions, then `ModuleDirectivePlan`, then
  * `TypedModuleInventory`. No pass reads a fact of another pass during the
  * walk. The class functions of `PublicSurface` and `SignatureCache` raise no
- * errors, and the audit adds no metadata.
+ * errors, and the audit adds no metadata. A build that leaves the audit out
+ * can add the list-key check as its own pass
+ * (`genes.react.ReactListKeysMacro.install()`); it runs in the place of its
+ * `add` call, reports like the audit, and adds no metadata.
  *
  * Why `ModuleDirectivePlan` and `TypedModuleInventory` keep callbacks of
  * their own: Haxe isolates callbacks, not statements. `Context.error`

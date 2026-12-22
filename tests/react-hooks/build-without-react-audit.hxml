@@ -1,0 +1,16 @@
+# Genes as a project installs it when it leaves out the React audit of
+# extraParams.hxml (genes.react.ReactDiagnosticsMacro), for example a
+# framework that replaces the Hook and component rules with rules of its own.
+# Nothing in this file checks list keys.
+#
+# scripts/test-react-hooks.ts adds --main and -js, and then the standalone
+# list-key pass (--macro genes.react.ReactListKeysMacro.install()), the full
+# audit, both, or neither.
+-lib helder.set
+-cp src
+-cp tests/react-hooks/src
+-D genes.react.inline_markup
+-D js-es=6
+-dce full
+--macro genes.Generator.use()
+--macro genes.react.InlineMarkup.enable()
