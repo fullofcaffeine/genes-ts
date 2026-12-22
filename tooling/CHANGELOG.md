@@ -31,7 +31,8 @@ it.
   still its parent process. Each running Haxe process has one idle watchdog
   beside it (about 16 MB of private memory on macOS). `runHaxeSync` and
   Windows launches are unchanged. The public API, the Node engine range and
-  the package version do not change.
+  the package version do not change. The published wait-server vectors gain
+  `host-death-stops-processes`, with the new expected result `stopped`.
 - Measurements that stay valid on a busy host (genes-f8vc.14.33): with
   `processCounters: true` the development session reads the counters of its
   Haxe server before and after each program request and module request and

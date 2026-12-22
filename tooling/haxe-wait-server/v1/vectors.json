@@ -115,6 +115,12 @@
       "covers": ["stdio-transport", "addressless-lease", "stale-lease", "foreign-lease"],
       "description": "With the stdio transport the runtime reserves no port, passes the fixed stdio endpoint to start and probe, writes a lease without host or port, claims a stale lease of either schema, respects a live one, and rejects a stdio lease that carries an address.",
       "expected": "connected"
+    },
+    {
+      "id": "host-death-stops-processes",
+      "covers": ["host-death", "owned-process", "cold-build", "sigkill"],
+      "description": "On POSIX, when only the host process of a development session gets SIGKILL and runs no cleanup code, the busy compiler server and the busy cold build that the session started both stop within five seconds, and no helper process stays behind. A host that supplies its own start operation must itself tie the process to its lifetime.",
+      "expected": "stopped"
     }
   ]
 }

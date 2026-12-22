@@ -23,3 +23,16 @@ Two transports share this lifecycle:
 
 The vector `stdio-transport-addressless-lease` names that contract; the
 executable checks are in `tooling/src/haxe-server-test.ts`.
+
+For most vectors, `expected` names the result of the compile request:
+`connected`, `direct` or `failure`. The value `stopped` names the state of the
+processes instead.
+
+The vector `host-death-stops-processes` covers a host that gets `SIGKILL` and
+runs no cleanup code. Its expected result is `stopped`: the server and a cold
+build both end within five seconds. The development session meets it, because
+it starts Haxe with a lifeline to the host. The wait-server runtime alone does
+not: there the host supplies `start`, so a host with its own `start` must tie
+the process to its own lifetime. The vector applies to POSIX systems only; on
+Windows a busy process can run until its request ends. The executable check is
+`tooling/src/session-host-death-test.ts`.

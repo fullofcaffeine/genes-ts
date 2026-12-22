@@ -20,7 +20,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -109,6 +115,20 @@ function killQuietly(pid: number): void {
   } catch {
     // Already gone.
   }
+}
+
+/** Case 1 is the runtime check of this published vector. */
+function requireHostDeathVector(): void {
+  const corpus = JSON.parse(
+    readFileSync(
+      new URL("../haxe-wait-server/v1/vectors.json", import.meta.url),
+      "utf8",
+    ),
+  ) as { readonly vectors: readonly { id: string; expected: string }[] };
+  const vector = corpus.vectors.find(
+    ({ id }) => id === "host-death-stops-processes",
+  );
+  assert.equal(vector?.expected, "stopped", "the host-death vector is published");
 }
 
 async function hostSigkillStopsHaxe(haxe: string): Promise<void> {
@@ -206,6 +226,7 @@ async function watchdogSparesOtherProcesses(): Promise<void> {
   }
 }
 
+requireHostDeathVector();
 if (process.platform === "win32") {
   console.log("session-host-death: skipped (the lifeline is POSIX only)");
 } else {

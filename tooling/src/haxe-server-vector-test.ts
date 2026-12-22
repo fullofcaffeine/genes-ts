@@ -5,7 +5,7 @@ interface Vector {
   readonly id: string;
   readonly covers: readonly string[];
   readonly description: string;
-  readonly expected: "connected" | "direct" | "failure";
+  readonly expected: "connected" | "direct" | "failure" | "stopped";
 }
 
 interface Corpus {
@@ -37,7 +37,7 @@ for (const vector of corpus.vectors) {
   }
   assert.equal(vector.description.length > 0, true);
   assert.equal(
-    ["connected", "direct", "failure"].includes(vector.expected),
+    ["connected", "direct", "failure", "stopped"].includes(vector.expected),
     true,
   );
 }
@@ -54,6 +54,7 @@ assert.deepEqual(
     "connected-compile-error-live-server",
     "direct-fallback-cache",
     "exact-byte-cleanup",
+    "host-death-stops-processes",
     "incompatible-restart",
     "lease-write-collision",
     "live-foreign-lease",
@@ -76,6 +77,7 @@ for (const required of [
   "direct-fallback",
   "exact-bytes",
   "foreign-lease",
+  "host-death",
   "lease-cleanup",
   "loopback-reservation",
   "owned-process",
