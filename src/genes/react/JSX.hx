@@ -474,10 +474,11 @@ private class Parser {
           pos: sourcePosition(attrStart, i)
         });
       } else {
-        // Boolean attribute.
+        // Boolean attribute. It ends with its name: the white space after it,
+        // which the search for `=` has read, belongs to the next slot.
         attrs.push({
           kind: Normal(name, namePos, null),
-          pos: sourcePosition(attrStart, i)
+          pos: namePos
         });
       }
     }

@@ -428,6 +428,18 @@ const authoredQuestions: ReadonlyArray<Question> = [
       { marker: "<Badge label={greeting}  />", start: 24, end: 24 })
   },
   {
+    name: "completion in the slot after a boolean attribute",
+    method: "display/completion",
+    edit: {
+      from: "<Badge label={greeting} />",
+      to: "<Badge label  />"
+    },
+    marker: "<Badge label  />",
+    cursor: 13,
+    check: expectPropCompletion(["label"],
+      { marker: "<Badge label  />", start: 13, end: 13 })
+  },
+  {
     name: "hover on a prop name of a component class",
     method: "display/hover",
     marker: "<Group key=\"greeting\" children={greeting} />",
@@ -729,6 +741,7 @@ const classicPropNameQuestions: ReadonlyArray<Question> = [
   "completion inside a prop name of a generic component",
   "hover on a prop name of an intrinsic element",
   "completion in an empty attribute slot",
+  "completion in the slot after a boolean attribute",
   "hover on a prop name that the props type does not declare"
 ].map((name) => {
   const found = authoredQuestions.find((candidate) => candidate.name === name);
