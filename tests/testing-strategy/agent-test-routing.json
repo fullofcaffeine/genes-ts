@@ -4636,6 +4636,7 @@
         "scripts/bundled-dependencies.ts",
         "scripts/test-bundled-dependencies.ts",
         "scripts/test-release-dependencies.mjs",
+        "tools/unused-npm-plugin/**",
         ".github/workflows/release*",
         "docs/RELEASING.md",
         "docs/SECURITY.md"

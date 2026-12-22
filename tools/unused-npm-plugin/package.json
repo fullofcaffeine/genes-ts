@@ -1,0 +1,7 @@
+{
+  "name": "@semantic-release/npm",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Stands in for the npm plugin of semantic-release, which this repository does not use",
+  "main": "index.js"
+}

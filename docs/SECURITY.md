@@ -82,8 +82,11 @@ version):
 
 The command runs two distinct OSV scans plus native dependency checks:
 
-1. **Lockfile scan (`.osv-scanner.toml`)**: scans both the repository's main
-   `yarn.lock` and `tests/css-module-companions/provider/package-lock.json`.
+1. **Lockfile scan (`.osv-scanner.toml`)**: scans every dependency lockfile
+   that Git tracks. Today these are the main `yarn.lock`,
+   `tooling/package-lock.json` and
+   `tests/css-module-companions/provider/package-lock.json`. The scan asks Git
+   for the list, so a new lockfile is scanned as soon as it is added.
    The CSS Modules tracer uses a separate package only to run a real pinned CSS
    processor and loader in tests; keeping its lockfile in the same
    vulnerability check prevents that test-only dependency tree from becoming an
@@ -106,45 +109,37 @@ runs as part of `yarn test:vulns` to prove bundled enumeration, fail-closed
 detection of unexpected bundlers, OSV rejection of vulnerable bundled copies,
 and isolation between the two config files.
 
-### Bundled `npm` CLI coverage and execution boundary
+### The npm plugin of semantic-release is not installed
 
-The only installed package in `node_modules` that declares
-`bundleDependencies` is transitive `npm@11.21.3` (pulled via
-`semantic-release -> @semantic-release/npm -> npm`). Keep scan evidence and
-execution reachability distinct:
+`semantic-release` always depends on `@semantic-release/npm`, and that plugin
+brings in the complete `npm` program: about 150 packages, with their own
+advisories for `tar`, `glob` and `minimatch`. This repository does not publish
+to npm with semantic-release, so `release.config.cjs` does not name the plugin.
 
-- **Release publication boundary**: `genes-ts` ships zero runtime npm
-  dependencies and `release.config.cjs` excludes `@semantic-release/npm`
-  (verified by `scripts/test-release-dependencies.mjs`).
-- **Test execution boundary**: when Yarn runs repository scripts, Yarn prepends
-  `node_modules/.bin` to `PATH`, so commands that invoke `npm`
-  (`test:css-module-companions`, `scripts/test-tooling-package.ts`,
-  `tooling/src/session-test.ts`, and the `classic-baseline` acceptance gate)
-  execute `node_modules/.bin/npm` (`npm@11.21.3`, which is newer than Node
-  26.1.0's built-in `npm@11.13.0`). Do not claim that tests never execute `npm`.
-- **Remediation and remaining disposition**: pinning `npm@11.21.3` resolves the
-  bundled `undici` (`6.29.1`), `brace-expansion` (`5.0.12`), and `ip-address`
-  (`10.7.5`) advisories tracked by `genes-3k5k`. Even the latest upstream
-  `npm@12.2.3` still bundles `tar@7.5.22`, `glob@13.0.6`, and
-  `minimatch@10.2.5`; those remaining bundled advisories carry narrow,
-  time-bounded entries in `.osv-scanner.bundled.toml` owned by `genes-x6hg`
-  (due before `2026-12-31`), reflecting that test invocations only run
-  `npm ci --ignore-scripts` and `npm install --ignore-scripts` against pinned
-  lockfile/registry dependencies, `npm install --no-audit --no-fund --package-lock=false <tarball>`
-  against the locally packed dependency-free `@genes-ts/tooling` archive, and
-  `npm run`, `npm pack`, `npm exec`, and `npm test` on repository-controlled
-  fixtures and manifests.
+`resolutions` in `package.json` therefore installs the small package
+`tools/unused-npm-plugin` in its place. It has no dependencies, and it throws an
+error with an explanation if semantic-release ever loads it.
+`scripts/test-release-dependencies.mjs` checks that the release configuration
+loads, that the default plugin list fails with that error, and that `npm` is not
+installed. `scripts/test-bundled-dependencies.ts` checks that no other installed
+package bundles copies of its dependencies.
+
+Some tests run the `npm` command, for example `test:css-module-companions` and
+`scripts/test-tooling-package.ts`. They use the `npm` that comes with Node, so
+its version depends on the Node version of the test run. The two tooling release
+workflows first install the `npm` version that they pin. No lockfile here
+contains this `npm`, so the two scans do not cover it. These tests install only
+pinned packages and archives that the test itself packed.
 
 ### Exceptions / ignores
 
 The `genes-mlv9` dependency repair selects the maintained braces source at
-`bca44d5cf49c64d9f31fdc06ef9b09a13f9ac89d` and upstream
-`http-cache-semantics` 4.3.0. Native package resolutions and the lockfile own
-these selections. The two expired advisory exceptions are removed.
+`bca44d5cf49c64d9f31fdc06ef9b09a13f9ac89d`. A native package resolution and the
+lockfile own this selection.
 
 The fork uses an exact Git URL and commit. OSV-Scanner 2.7.0 identifies this
 source as a Git dependency; 2.3.2 incorrectly queried its Yarn alias as an
-upstream npm release. The scanner checks both existing lockfiles, with no
+upstream npm release. The scanner checks every tracked lockfile, with no
 advisory suppression. Its downloaded and cached executable must match the
 pinned official release SHA-256. Git-source advisory coverage can be incomplete,
 so the fork's native checks remain a required part of `yarn test:vulns`.
@@ -156,12 +151,6 @@ independent depth checks and checks release classification and notes. The existi
 [CML repair explanation](https://github.com/fullofcaffeine/reflaxe.elixir/blob/main/caf/ReleaseDependencyRepair.hx)
 records the fork rationale and exit criteria for its first compiler consumer.
 That declaration does not install dependencies or prove Genes adoption.
-
-The cache upgrade does not change the disputed `max-stale` implementation.
-The dependency check instead verifies the actual make-fetch-happen consumer's
-private cache mode at construction and revalidation. A passing scanner does
-not establish safety for a shared-cache deployment. Changes to the consumer
-or cache mode require a new assessment.
 
 OSV configuration lives in `.osv-scanner.toml` (lockfile scans) and
 `.osv-scanner.bundled.toml` (installed bundled-dependency scans). Upgrade the

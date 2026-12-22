@@ -6,6 +6,10 @@ it.
 
 ## Unreleased
 
+- The optional CSS Modules adapter now needs `postcss-selector-parser` 7.1.8
+  instead of 7.1.6, because 7.1.6 has a published advisory
+  (GHSA-67xj-gfww-g738). The adapter checks the exact version, so an
+  application that uses it must update the package at the same time.
 - Measurements that stay valid on a busy host (genes-f8vc.14.33): with
   `processCounters: true` the development session reads the counters of its
   Haxe server before and after each program request and module request and

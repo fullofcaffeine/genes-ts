@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -17,7 +15,7 @@ import {
   collectBundledDependencyInventory,
   npmRegistryTarballUrl,
 } from "./bundled-dependencies.js";
-import { ensureOsvScanner } from "./osv-scan.js";
+import { ensureOsvScanner, environmentWithoutGit, trackedLockfiles } from "./osv-scan.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,6 +24,52 @@ const repoRoot = path.resolve(__dirname, "../..");
 function writeManifest(dir: string, manifest: Record<string, unknown>): void {
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+}
+
+/**
+ * The scan must read every lockfile that Git tracks. A hand-written list once
+ * left out `tooling/package-lock.json`, so its known advisories stayed hidden
+ * while the required check passed.
+ */
+function testEveryTrackedLockfileIsScanned(): void {
+  assert(
+    trackedLockfiles(repoRoot).includes("tooling/package-lock.json"),
+    "the tooling package's lockfile must be scanned"
+  );
+
+  const fixtureRoot = mkdtempSync(path.join(os.tmpdir(), "genes-lockfiles-"));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: fixtureRoot, env: environmentWithoutGit() });
+  try {
+    git("init", "--quiet");
+    assert.throws(
+      () => trackedLockfiles(fixtureRoot),
+      /no tracked lockfile/,
+      "must fail closed when there is nothing to scan"
+    );
+
+    for (const dir of ["", "nested/package", "untracked"]) {
+      mkdirSync(path.join(fixtureRoot, dir), { recursive: true });
+      writeFileSync(path.join(fixtureRoot, dir, "package-lock.json"), "{}\n", "utf8");
+    }
+    writeFileSync(path.join(fixtureRoot, "yarn.lock"), "", "utf8");
+    git("add", "package-lock.json", "yarn.lock", "nested/package/package-lock.json");
+    assert.deepEqual(trackedLockfiles(fixtureRoot), [
+      "nested/package/package-lock.json",
+      "package-lock.json",
+      "yarn.lock",
+    ]);
+
+    writeFileSync(path.join(fixtureRoot, "bun.lockb"), "", "utf8");
+    git("add", "bun.lockb");
+    assert.throws(
+      () => trackedLockfiles(fixtureRoot),
+      /cannot read bun\.lockb/,
+      "must fail closed on a lockfile that the scanner cannot read"
+    );
+  } finally {
+    rmSync(fixtureRoot, { recursive: true, force: true });
+  }
 }
 
 function testSyntheticInventoryAndLockfile(): void {
@@ -169,52 +213,18 @@ function testSyntheticInventoryAndLockfile(): void {
   }
 }
 
-function testRepositoryBundledInventoryAndSelection(): void {
-  const inventory = collectBundledDependencyInventory(repoRoot);
+/**
+ * Yarn resolutions cannot change a copy that a package bundles, so a new
+ * bundler needs a decision. The last one was the npm program.
+ */
+function testNoInstalledPackageBundlesOthers(): void {
   assert.deepEqual(
-    inventory.bundlers.map((b) => `${b.name}@${b.version}`),
-    ["npm@11.21.3"],
-    "installed bundlers changed; audit any new bundled package and update the reviewed disposition"
+    collectBundledDependencyInventory(repoRoot).bundlers.map(
+      (bundler) => `${bundler.name}@${bundler.version}`
+    ),
+    [],
+    "an installed package now bundles others; remove it, or review its copies and update docs/SECURITY.md"
   );
-
-  const npmBundler = inventory.bundlers[0];
-  assert.ok(npmBundler.bundledPackages.length > 0, "npm must contain enumerated bundled packages");
-
-  const versionByPath = new Map(
-    npmBundler.bundledPackages.map((entry) => [entry.installPath, `${entry.name}@${entry.version}`])
-  );
-  // Patched bundled dependencies remediated by upgrading npm to 11.21.3 (genes-3k5k):
-  assert.equal(versionByPath.get("node_modules/npm/node_modules/undici"), "undici@6.29.1");
-  assert.equal(
-    versionByPath.get("node_modules/npm/node_modules/brace-expansion"),
-    "brace-expansion@5.0.12"
-  );
-  assert.equal(versionByPath.get("node_modules/npm/node_modules/ip-address"), "ip-address@10.7.5");
-
-  // Upstream-tracked remaining bundled dependencies (genes-x6hg):
-  assert.equal(versionByPath.get("node_modules/npm/node_modules/tar"), "tar@7.5.22");
-  assert.equal(versionByPath.get("node_modules/npm/node_modules/minimatch"), "minimatch@10.2.5");
-  assert.equal(versionByPath.get("node_modules/npm/node_modules/glob"), "glob@13.0.6");
-
-  // Make Yarn's `node_modules/.bin/npm` execution boundary explicit and verified.
-  const binNpmPath = path.join(
-    repoRoot,
-    "node_modules",
-    ".bin",
-    process.platform === "win32" ? "npm.cmd" : "npm"
-  );
-  assert.equal(existsSync(binNpmPath), true, `expected Yarn bin shim at ${binNpmPath}`);
-  if (process.platform !== "win32") {
-    const resolvedBin = realpathSync(binNpmPath);
-    const expectedTarget = realpathSync(
-      path.join(repoRoot, "node_modules", "npm", "bin", "npm-cli.js")
-    );
-    assert.equal(
-      resolvedBin,
-      expectedTarget,
-      "node_modules/.bin/npm must resolve to the audited installed npm@11.21.3 CLI"
-    );
-  }
 }
 
 function parseAffectedPackages(osvJsonStdout: string): Map<string, string[]> {
@@ -371,9 +381,10 @@ async function testNegativeOsvDetectionAndConfigIsolation(): Promise<void> {
   }
 }
 
+testEveryTrackedLockfileIsScanned();
 testSyntheticInventoryAndLockfile();
-testRepositoryBundledInventoryAndSelection();
+testNoInstalledPackageBundlesOthers();
 await testNegativeOsvDetectionAndConfigIsolation();
 console.log(
-  "Bundled dependency scanner tests passed: synthetic enumeration, npm@11.21.3 bundled provenance & CLI selection, OSV negative detection, and root/bundled config isolation."
+  "Dependency scanner tests passed: every tracked lockfile, synthetic enumeration, no installed bundler, OSV negative detection, and root/bundled config isolation."
 );
