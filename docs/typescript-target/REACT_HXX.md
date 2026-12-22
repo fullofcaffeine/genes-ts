@@ -134,6 +134,107 @@ class MyView {
 Haxe inline markup has XML constraints, so prefer `jsx("...")` templates when you
 need fragment roots (`<>...</>`) or tags that aren’t valid XML names.
 
+## Component tags from the same package
+
+In TSX, a component is often a function exported from a file of the same name.
+The Haxe form is a module-level function in a module of the same name. A tag
+can use such a component from another module of the same package without an
+import:
+
+```haxe
+// ui/Badge.hx
+package ui;
+
+typedef BadgeProps = {
+  final label: String;
+}
+
+function Badge(props: BadgeProps): Element {
+  return <span className="badge">{props.label}</span>;
+}
+
+// ui/Card.hx
+package ui;
+
+function Card(): Element {
+  return <article><Badge label="New" /></article>; // no `import ui.Badge;`
+}
+```
+
+Before, `<Badge>` in `ui.Card` failed with `Unknown identifier : Badge`, as the
+plain Haxe expression `Badge` does there: Haxe finds the other *types* of a
+package without an import, but not the module-level fields of its other
+modules. Each component module had to import its neighbors.
+
+The rule: a tag means what the same name means in a Haxe expression at that
+place. Only where Haxe finds nothing does the tag mean the module field of the
+current package. A tag `<Name>` whose name is one identifier resolves in this
+order:
+
+1. Haxe's own lookup: local variables, fields, the module's own declarations,
+   imports (also those of `import.hx`), and the types that Haxe finds without
+   an import. Whatever this finds keeps its meaning, so a tag that compiled
+   before names the same component now.
+2. When Haxe finds nothing, that is, it reports `Unknown identifier : Name` at
+   the tag, the public module-level field `Name` of the module `Name` in the
+   current package. That is the field that `import ui.Badge;` brings into
+   scope, and the generated TypeScript and JavaScript are the same as with
+   that import.
+3. Otherwise Haxe's error stays, unchanged and at the tag.
+
+Only `Unknown identifier` starts step 2. A name can exist and still fail to
+type, and then the tag keeps Haxe's error instead of becoming the module
+field. For example, in a static function of package `ui`, a tag `<Badge>`
+that names an instance field `Badge` of the class fails with
+`Cannot access Badge in static function`, although `ui.Badge` declares the
+function `Badge`. The same holds for an imported private field
+(`Cannot access private field Badge`), an imported macro function
+(`Macro functions must be called immediately`), and a type parameter
+(`Only @:const type parameters on @:generic classes can be used as value`).
+Haxe gives a macro only the message and position of an error, so HXX
+compares the message text; if a later Haxe changes that text, step 2 stops,
+and tags fail with Haxe's error rather than resolve to another name.
+
+One case is ambiguous. If Haxe finds a *type* named `Name` that cannot be a
+component (it has no `@:genes.jsxComponentProps`), and the current package
+also has the module field `Name`, the build fails at the tag:
+
+```text
+[GTS-HXX-TAG-006] Tag `<List>` is ambiguous: here Haxe resolves `List` to the
+type `haxe.ds.List`, which is not a component, while module `ui.List` of the
+current package declares the module-level field `List`. Import that module
+(`import ui.List;`) to use the field, or rename one of them.
+```
+
+Here a module `ui/List.hx` declares a function `List`, and Haxe's lookup finds
+the standard `List` class. Before, this tag failed with `GTS-HXX-TAG-002`
+because the class is not a component. HXX does not choose between the two
+names; the import that the message suggests makes step 1 find the function.
+
+Not covered: dotted tags (`<ui.Badge>` is an intrinsic tag name), modules of a
+parent package or of a wildcard import (`import ui.*;` does not import
+module-level fields in Haxe either), and editor completion of such names.
+Hover and go-to-definition on such a tag answer for the module field.
+Props types of the other module, such as `BadgeProps`, still need an import
+or a qualified path when the module names them.
+
+The top-level package is not covered either, nor a name for which a top-level
+module of that name exists. There Haxe reports
+`Module Badge does not define type Badge` instead of `Unknown identifier`, and
+it reports that before it checks for an instance field or a type parameter of
+that name. That message therefore does not prove that nothing has the name,
+so such a tag keeps Haxe's error and needs the import.
+
+The implementation is `genes.react.internal.HxxComponentTag`.
+`yarn test:genes-ts:tsx` builds `tests/genes-ts/snapshot/react/module-tags`
+in TSX and classic JavaScript, runs both, and checks that a local variable, an
+import, and a component class keep their meaning. It also checks
+`GTS-HXX-TAG-006` (`hxx_negative_module_tag_ambiguous` in `Negative.hx`).
+`yarn test:genes-ts:hxx-diagnostic-ranges` (also run by the TSX gate) checks
+that each error above keeps Haxe's message at the range of the tag name:
+`tests/genes-ts/snapshot/react/negative/moduletag/KnobErrors.hx` and
+`hxx_negative_module_tag_top_level` in `Negative.hx`.
+
 ## Editor support
 
 An editor such as VS Code with the Haxe extension asks the Haxe compiler about
@@ -144,6 +245,7 @@ for the Haxe code that you wrote, as they do outside markup:
 | Cursor | Request | Answer |
 | --- | --- | --- |
 | `<Ba\|dge label={greeting} />` | hover, definition | the `Badge` function and its declaration |
+| `<Me\|ter level={1} />` (module field of the package, no import) | hover, definition | the `Meter` function of `Meter.hx` and its declaration |
 | `label={gree\|ting}`, `{gree\|ting}` | hover, definition | the local `greeting: String` |
 | `{props.la\|bel}`, `{props.\|}` | completion | the fields of the props type |
 | `<\|Badge`, `<Bad\|` (unfinished), `{\|}` | completion | locals, fields, and types in scope |

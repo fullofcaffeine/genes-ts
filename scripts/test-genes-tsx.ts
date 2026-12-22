@@ -451,6 +451,7 @@ async function assertHaxeHxxNegatives(rangeDiagnostics: ReadonlyMap<string, stri
     ["hxx_negative_enum_abstract_prop", "GTS-HXX-PROP-002"],
     ["hxx_negative_spread_optional_required", "GTS-HXX-PROP-004"],
     ["hxx_negative_non_component", "GTS-HXX-TAG-002"],
+    ["hxx_negative_module_tag_ambiguous", "GTS-HXX-TAG-006"],
     ["hxx_negative_component_return", "GTS-HXX-TAG-003"],
     ["hxx_negative_async_component_return", "GTS-HXX-TAG-003"],
     ["hxx_negative_unsafe_key", "GTS-HXX-PROP-002"],
@@ -991,6 +992,8 @@ rmrf("tests/genes-ts/snapshot/react/out/negative");
 rmrf("tests/genes-ts/snapshot/react/out/custom-provider");
 rmrf("tests/genes-ts/snapshot/react/out/packed-consumer");
 rmrf("tests/genes-ts/snapshot/react/out/context-first-dom");
+rmrf("tests/genes-ts/snapshot/react/out/module-tags");
+rmrf("tests/genes-ts/snapshot/react/out/module-tags-classic");
 
 // Both assertion sets inspect the same cold failure where their complete
 // compiler arguments agree. No source/configuration mutation occurs between
@@ -1095,6 +1098,65 @@ for (const [moduleName, expected] of [
   );
   ok(privatePropsSource.includes(expected),
     `pk.${moduleName} checks its own private props typedef`);
+}
+
+// A tag can name the module-level function of a module of the same name in
+// the current package without an import (`HxxComponentTag`). Before, Haxe
+// reported `Unknown identifier : Tally` for `<Tally>` in `shelf.Shelf`. The
+// same fixture proves that whatever Haxe already finds keeps its meaning: a
+// local variable, an import, and a parent-package class that is a component,
+// although `shelf` declares a module field of each name. Both profiles must
+// render the same markup.
+{
+  const expectedModuleTags = {
+    packageField: "<span><b>No. 1</b></span>",
+    packageFieldInChild: "<section><b>2</b></section>",
+    local: "<u>3</u>",
+    imported: "<i>6</i>",
+    componentType: '<meter data-source="class" value="4"></meter>'
+  };
+  const moduleTagsTranscript = (output: string): unknown => {
+    const line = output.trim().split(/\r?\n/).at(-1) ?? "";
+    return JSON.parse(line.slice(line.indexOf("{"))) as unknown;
+  };
+  run("haxe", ["tests/genes-ts/snapshot/react/build-module-tags.hxml"]);
+  const moduleTagsDir = "tests/genes-ts/snapshot/react/out/module-tags/src-gen";
+  const shelfSource = readFileSync(
+    path.join(repoRoot, moduleTagsDir, "shelf/Shelf.tsx"), "utf8");
+  ok(shelfSource.includes('import {Tally_Fields_} from "./Tally.js"')
+    && shelfSource.includes(
+      "<Tally_Fields_.Tally count={1} format={function (count: number) {"),
+    "a same-package tag imports the module field, and its callback prop "
+    + "keeps the contextual type");
+  ok(shelfSource.includes("return <Tally count={3} />;")
+    && shelfSource.includes("return <Gauge level={4} />;")
+    && !shelfSource.includes("Gauge_Fields_"),
+    "a local variable and a component class keep their meaning");
+  cpSync(
+    path.join(repoRoot,
+      "tests/genes-ts/snapshot/react/module-tags/fixtures/gauge-component.ts"),
+    path.join(repoRoot, moduleTagsDir, "shelf/gauge-component.ts"));
+  assertNoUnsafeTypes({
+    repoRoot,
+    generatedDir: moduleTagsDir,
+    fileExts: [".ts", ".tsx"],
+    ignoreTopLevelDirs: ["genes", "haxe"]
+  });
+  runGeneratedTypeScriptMatrix(
+    "tests/genes-ts/snapshot/react/tsconfig.module-tags.json");
+  deepStrictEqual(moduleTagsTranscript(capture("node",
+    ["tests/genes-ts/snapshot/react/out/module-tags/dist/index.js"])),
+  expectedModuleTags, "TSX module tags");
+
+  run("haxe", ["tests/genes-ts/snapshot/react/build-module-tags-classic.hxml"]);
+  cpSync(
+    path.join(repoRoot,
+      "tests/genes-ts/snapshot/react/module-tags/fixtures/gauge-component.js"),
+    path.join(repoRoot,
+      "tests/genes-ts/snapshot/react/out/module-tags-classic/shelf/gauge-component.js"));
+  deepStrictEqual(moduleTagsTranscript(capture("node",
+    ["tests/genes-ts/snapshot/react/out/module-tags-classic/index.js"])),
+  expectedModuleTags, "classic module tags");
 }
 
 run("haxe", ["tests/genes-ts/snapshot/react/build-tsx.hxml"]);
