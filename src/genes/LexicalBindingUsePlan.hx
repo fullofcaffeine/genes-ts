@@ -171,6 +171,7 @@ final class LexicalBindingUsePlan {
   final rootIndexes: Map<String, Map<String, Array<Int>>> = [];
   #if genes.lexical_binding_inventory
   var queryProbes: Array<QueryInventoryProbe> = [];
+  var rootSearchSteps = 0;
   #end
 
   public static function build(module: Module): LexicalBindingUsePlan {
@@ -264,8 +265,18 @@ final class LexicalBindingUsePlan {
     final roots = rootIndex(profile);
     final names = [for (name in roots.keys()) name];
     names.sort(compareStrings);
-    for (name in names)
-      descriptions.push('root:$name:' + roots.get(name).join(","));
+    for (name in names) {
+      final entries = roots.get(name);
+      descriptions.push('root:$name:' + entries.join(","));
+      var most = 0;
+      for (scope in scopes) {
+        rootSearchSteps = 0;
+        hasRuntimeRoot(scope.id, name, profile);
+        if (rootSearchSteps > most)
+          most = rootSearchSteps;
+      }
+      descriptions.push('root-search:$name:' + entries.length + ':$most');
+    }
     for (scope in scopes)
       if (scope.opaque)
         descriptions.push('opaque:'
@@ -474,10 +485,30 @@ final class LexicalBindingUsePlan {
     if (entries == null)
       return false;
     final declaration = scopes[declarationScopeId];
-    for (entry in entries)
-      if (entry >= declaration.entry && entry <= declaration.exit)
-        return true;
-    return false;
+    final first = firstEntryFrom(entries, declaration.entry);
+    return first < entries.length && entries[first] <= declaration.exit;
+  }
+
+  /**
+   * Index of the first of the sorted `entries` that is at least `from`, or
+   * `entries.length`. A halving search: name planning asks once for each
+   * function that declares a local with the name of a binding, so a linear
+   * search would make the work quadratic in a large generated module.
+   */
+  function firstEntryFrom(entries: Array<Int>, from: Int): Int {
+    var low = 0;
+    var high = entries.length;
+    while (low < high) {
+      #if genes.lexical_binding_inventory
+      rootSearchSteps++;
+      #end
+      final middle = (low + high) >> 1;
+      if (entries[middle] < from)
+        low = middle + 1;
+      else
+        high = middle;
+    }
+    return low;
   }
 
   function hasFixedBindingOnUsePath(declarationScopeId: Int,
@@ -530,10 +561,16 @@ final class LexicalBindingUsePlan {
         continue;
       if (!result.exists(root))
         result.set(root, []);
-      final entry = scopes[occurrence.scopeId].entry;
-      final entries = result.get(root);
-      if (entries.length == 0 || entries[entries.length - 1] != entry)
-        entries.push(entry);
+      result.get(root).push(scopes[occurrence.scopeId].entry);
+    }
+    // Occurrences come in visit order, and an outer scope continues after its
+    // inner ones. The search needs each entry once, in ascending order.
+    for (name => entries in result) {
+      entries.sort((left, right) -> left - right);
+      result.set(name, [
+        for (index in 0...entries.length)
+          if (index == 0 || entries[index - 1] != entries[index]) entries[index]
+      ]);
     }
     rootIndexes.set(key, result);
     return result;

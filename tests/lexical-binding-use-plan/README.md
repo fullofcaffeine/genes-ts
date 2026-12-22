@@ -33,3 +33,7 @@ generated files and runs all supported TypeScript compiler lanes.
 The four-level fixture contains 29 expressions and 6 scopes. The eight-level
 fixture contains 49 expressions and 10 scopes. These fixed counts prove one
 bounded module walk. They do not provide a wall-clock performance threshold.
+
+`RootSearchCases` reads one binding in 34 scopes. The gate checks that one
+lookup compares at most six of them, so a module with many such functions does
+not search every read again for each function.
