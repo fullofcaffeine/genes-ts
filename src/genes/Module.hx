@@ -1344,7 +1344,8 @@ class Module {
           ]
         });
     }
-    for (field in cl.fields.get()) {
+    final instanceFields = cl.fields.get();
+    for (field in instanceFields) {
       final isMethod = field.kind.match(FMethod(_));
       final maybeGetter = !isMethod
         && field.kind.match(FVar(AccCall, AccCall | AccNever));
@@ -1385,7 +1386,7 @@ class Module {
         ] : []
       });
     }
-    final statics = cl.statics.get();
+    final statics = orderedClassStatics(cl, null, instanceFields.length == 0);
     for (field in statics) {
       final isMethod = field.kind.match(FMethod(_));
       final maybeGetter = !isMethod
@@ -1436,6 +1437,92 @@ class Module {
       });
     }
     return fields;
+  }
+
+  /**
+   * Returns the static fields of `cl` in a deterministic order.
+   *
+   * Why: Haxe's `wrap_extern` (`calls.ml`) synthesizes a private `*_Impl_`
+   * wrapper class for inline methods of an extern class used as values, and
+   * prepends each newly wrapped static to `cl_ordered_statics`. On a warm
+   * compiler server, wrapping two methods in separate requests leaves them
+   * in the opposite order of a cold build (genes-f8vc.21), breaking warm/cold
+   * byte parity in emitted `.ts`/`.tsx`/`.js`/`.d.ts` files and source maps.
+   *
+   * What/How: ordinary classes keep Haxe's exact static order (preserving
+   * static initializer evaluation order). Only Haxe's synthetic extern-wrapper
+   * classes (`KNormal`, non-extern, non-interface, `isPrivate == false`,
+   * `*_Impl_` inside the module's `_<Module>` submodule — a combination that
+   * user Haxe code cannot declare — with no superClass, interfaces,
+   * constructor, `__init__`, or instance fields, and only `FMethod` statics)
+   * sort a copy of their statics by source position `(file, min, max, name)`.
+   */
+  public static function orderedClassStatics(cl: ClassType,
+      ?statics: Array<ClassField>,
+      ?hasNoInstanceFields: Bool): Array<ClassField> {
+    final list = statics != null ? statics : cl.statics.get();
+    if (list.length <= 1
+      || !isExternWrapperClass(cl, list, hasNoInstanceFields))
+      return list;
+    final sorted = list.copy();
+    sorted.sort((left, right) -> {
+      final lp = Context.getPosInfos(left.pos);
+      final rp = Context.getPosInfos(right.pos);
+      if (lp.file != rp.file) {
+        final lf = genes.util.PathUtil.normalize(lp.file);
+        final rf = genes.util.PathUtil.normalize(rp.file);
+        if (lf != rf)
+          return lf < rf ? -1 : 1;
+      }
+      if (lp.min != rp.min)
+        return lp.min - rp.min;
+      if (lp.max != rp.max)
+        return lp.max - rp.max;
+      return left.name < right.name ? -1 : (left.name > right.name ? 1 : 0);
+    });
+    return sorted;
+  }
+
+  /**
+   * Cheap pre-check for Haxe's synthetic `wrap_extern` `*_Impl_` classes
+   * before forcing `fields.get()` or `statics.get()`.
+   */
+  public static inline function mayBeExternWrapperClass(cl: ClassType): Bool {
+    return !cl.isExtern
+      && !cl.isInterface
+      && !cl.isPrivate
+      && cl.kind.equals(KNormal)
+      && StringTools.endsWith(cl.name, '_Impl_');
+  }
+
+  /**
+   * True when `cl` matches the exact shape of Haxe's synthetic `wrap_extern`
+   * wrapper class (`*_Impl_` inside `_<Module>` with `isPrivate == false`,
+   * `KNormal`, no super/interfaces/constructor/init/instance fields, and only
+   * `FMethod` statics).
+   */
+  public static function isExternWrapperClass(cl: ClassType,
+      ?statics: Array<ClassField>, ?hasNoInstanceFields: Null<Bool>): Bool {
+    if (!mayBeExternWrapperClass(cl))
+      return false;
+    if (cl.superClass != null
+      || cl.interfaces.length > 0
+      || cl.constructor != null
+      || cl.init != null)
+      return false;
+    final dot = cl.module.lastIndexOf('.');
+    final moduleShort = dot == -1 ? cl.module : cl.module.substr(dot + 1);
+    if (cl.pack.length == 0 || cl.pack[cl.pack.length - 1] != '_' + moduleShort)
+      return false;
+    final emptyInstance = hasNoInstanceFields != null ? hasNoInstanceFields : cl.fields.get()
+      .length == 0;
+    if (!emptyInstance)
+      return false;
+    final list = statics != null ? statics : cl.statics.get();
+    for (field in list)
+      if (!field.kind.match(FMethod(_)))
+        return false;
+    return true;
   }
 
   public function createContext(api: haxe.macro.JSGenApi): genes.Context {

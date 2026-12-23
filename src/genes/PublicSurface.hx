@@ -394,7 +394,8 @@ class PublicSurface {
       && constructorField.isPublic ? PublicMember.capture(constructorField,
         false, true, true, Instance) : null;
     final fields = afterTyping != null ? afterTyping.fields() : cl.fields.get();
-    final statics = afterTyping != null ? afterTyping.statics() : cl.statics.get();
+    final statics = afterTyping != null ? afterTyping.statics() : genes.Module.orderedClassStatics(cl,
+      null, fields.length == 0);
     return new PublicSurface(cl.isInterface ? Interface : Class, cl, [
       for (field in fields)
         if (field.isPublic && !CompilerInternal.isField(field.meta))

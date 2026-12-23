@@ -449,9 +449,10 @@ class ModuleFingerprint {
    */
   public static function classParts(cls: ClassType): ClassParts {
     final constructor = cls.constructor;
+    final fields = cls.fields.get();
     return {
-      fields: cls.fields.get(),
-      statics: cls.statics.get(),
+      fields: fields,
+      statics: genes.Module.orderedClassStatics(cls, null, fields.length == 0),
       constructor: constructor == null ? null : constructor.get()
     };
   }
