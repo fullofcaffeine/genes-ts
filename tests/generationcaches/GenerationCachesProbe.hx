@@ -4,6 +4,7 @@ package tests.generationcaches;
 import genes.ExplicitTypeArguments.ExplicitTypeArgumentDeclarations;
 import genes.JsonTypeSupport;
 import genes.JsonTypeSupport.JsonTypeDefinitionAnswers;
+import genes.TypedModuleInventory;
 import genes.util.TypeUtil;
 import haxe.macro.Context;
 import haxe.macro.Type;
@@ -48,6 +49,7 @@ import haxe.macro.Type;
  * `test.hxml` installs this probe, so `yarn test` fails when a case fails.
  */
 @:access(genes.util.TypeUtil)
+@:access(genes.TypedModuleInventory)
 @:access(genes.ExplicitTypeArgumentDeclarations)
 class GenerationCachesProbe {
   #if macro
@@ -155,6 +157,7 @@ class GenerationCachesProbe {
     // Drop the answers of the generation that just ended, so that the first
     // pass below searches.
     TypeUtil.generationBaseTypeNames = null;
+    TypeUtil.generationPrefixes = null;
     final bases: Array<BaseType> = [];
     for (type in types) {
       final base = TypeUtil.typeToBaseType(type);
@@ -185,8 +188,126 @@ class GenerationCachesProbe {
         'The kept answer of ${base.module}.${base.name} is not stored under its ' +
         'module path and its name');
     }
+    checkBaseTypeNamePrefixContracts();
     // Generation is over; the next request starts without kept answers.
     TypeUtil.generationBaseTypeNames = null;
+    TypeUtil.generationPrefixes = null;
+  }
+
+  /**
+   * Verifies `TypeUtil.generationPrefixes` invariants (`genes-f8vc.14.9`):
+   * forward/reverse lookup parity on `@:native` twins and enum-abstract
+   * declarations, earliest-offset preservation for native collisions, per-asker
+   * dependency witness recording, abstract-implementation fallback when direct
+   * implementation entries are absent, and clean pass resets.
+   */
+  static function checkBaseTypeNamePrefixContracts(): Void {
+    final all = TypedModuleInventory.allModules();
+    require(all != null,
+      'Probe setup: TypedModuleInventory.allModules() missing');
+    final aliases = 'tests.signaturecache.EnumAbstractAnswers';
+    final duplicates = all.get(TWINS);
+    final original = all.get(aliases);
+    require(duplicates != null && original != null,
+      'Probe setup: expected $TWINS and $aliases in TypedModuleInventory');
+    final twinBases = [for (t in duplicates) TypeUtil.typeToBaseType(t)];
+    final aliasBases = [for (t in original) TypeUtil.typeToBaseType(t)];
+    final combined: Array<BaseType> = twinBases.concat(aliasBases);
+
+    function compareOrder(label: String, list: Array<BaseType>): Void {
+      TypeUtil.generationBaseTypeNames = null;
+      TypeUtil.generationPrefixes = null;
+      final reference = [for (base in list) TypeUtil.baseTypeName(base)];
+      TypeUtil.startGenerationNames();
+      final prefixes = TypeUtil.generationPrefixes;
+      require(prefixes != null && !prefixes.keys().hasNext(),
+        '$label: startGenerationNames must reset generationPrefixes');
+      TypedModuleInventory.startRecording();
+      final asked = new Map<String, Bool>();
+      for (index in 0...list.length) {
+        final base = list[index];
+        final asker = 'prefixReader$index';
+        final key = base.module + '/' + base.name;
+        final wasAsked = asked.exists(key);
+        TypedModuleInventory.setAsker(asker);
+        final value = TypeUtil.baseTypeName(base);
+        require(value == reference[index],
+          '$label: mismatch for $key (got "$value", expected "${reference[index]}")');
+        final observed = TypedModuleInventory.witnessesOf(asker).join(',');
+        final expectedWitness = wasAsked ? '' : base.module;
+        require(observed == expectedWitness,
+          '$label: witness for $key was "$observed", expected "$expectedWitness"');
+        asked.set(key, true);
+        TypedModuleInventory.setAsker('prefixRepeat$index');
+        require(TypeUtil.baseTypeName(base) == reference[index],
+          '$label: repeat mismatch for $key');
+        require(TypedModuleInventory.witnessesOf('prefixRepeat$index')
+          .length == 0,
+          '$label: cached repeat call for $key must not record an extra witness');
+      }
+      require(TypedModuleInventory.fallbackLookups().length == 0,
+        '$label: unexpected TypedModuleInventory fallback lookup');
+      TypedModuleInventory.stopRecording();
+    }
+
+    compareOrder('forward', combined);
+    final reversed = combined.copy();
+    reversed.reverse();
+    compareOrder('reverse', reversed);
+
+    // Asking for a later name first must remember the earliest offset (0) of
+    // a collided `@:native` declaration rather than overwriting it.
+    TypeUtil.startGenerationNames();
+    final first = twinBases[0].name;
+    final others = [for (b in twinBases) if (b.name != first) b];
+    require(others.length > 0,
+      'Probe setup: expected distinct names in $TWINS');
+    TypeUtil.baseTypeName(others[0]);
+    final twinPrefix = TypeUtil.generationPrefixes == null ? null : TypeUtil.generationPrefixes.get(TWINS);
+    require(twinPrefix != null,
+      'Expected generationPrefixes entry for multi-declaration module $TWINS');
+    require(twinPrefix.earlier.get(first) == 0,
+      'Earliest native twin offset must remain 0 after scanning past it');
+    require(TypeUtil.baseTypeName(twinBases[0]) == first,
+      'Looking up remembered earlier native twin must return "$first"');
+
+    // Exercise abstract-implementation fallback when the inventory omits the
+    // direct implementation class entry.
+    final authored: Array<Type> = [];
+    final implementations: Array<BaseType> = [];
+    for (t in original) {
+      switch t {
+        case TAbstract(ref, _):
+          authored.push(t);
+          final impl = ref.get().impl;
+          if (impl != null && impl.get().module == aliases)
+            implementations.push(impl.get());
+        case TType(_, _):
+          authored.push(t);
+        default:
+      }
+    }
+    require(implementations.length > 0 && authored.length > 1,
+      'Probe setup: expected abstract implementation fallback fixture in $aliases');
+    final saved = TypedModuleInventory.modules;
+    TypedModuleInventory.modules = [aliases => authored];
+    try {
+      final fallbackLookup: Array<BaseType> = implementations.concat([
+        for (t in authored)
+          TypeUtil.typeToBaseType(t)
+      ]);
+      compareOrder('abstract-fallback', fallbackLookup);
+      require(TypeUtil.baseTypeName(implementations[0]) != implementations[0].name,
+        'Abstract implementation fallback must keep authored abstract spelling');
+    } catch (e) {
+      TypedModuleInventory.modules = saved;
+      throw e;
+    }
+    TypedModuleInventory.modules = saved;
+    TypeUtil.startGenerationNames();
+    final resetPrefixes = TypeUtil.generationPrefixes;
+    require(resetPrefixes != null && !resetPrefixes.keys().hasNext(),
+      'startGenerationNames must clear generationPrefixes after fallback check');
   }
 
   static function checkCatalog(types: Array<Type>): Void {

@@ -20,6 +20,16 @@ typedef EnumConstructorApplication = {
   final argumentTypes: Array<Type>;
 }
 
+/**
+ * Per-module scan cursor and first-seen declaration offsets during one
+ * generation. Stores only declaration names and integer offsets (no
+ * compiler-owned typed objects).
+ */
+private typedef NamePrefix = {
+  var next: Int;
+  final earlier: Map<String, Int>;
+}
+
 class TypeUtil {
   /** Current request's compiler-owned runtime helper declarations. */
   public static var registerType(default, null): ModuleType;
@@ -35,6 +45,14 @@ class TypeUtil {
    */
   static var generationBaseTypeNames: Null<Map<String, Map<String,
     String>>> = null;
+
+  /**
+   * Incremental prefix-scan state for `searchBaseTypeName` during one
+   * generation, keyed by Haxe module path. Reset alongside
+   * `generationBaseTypeNames` in `startGenerationNames` and
+   * `refreshCompilerTypes`.
+   */
+  static var generationPrefixes: Null<Map<String, NamePrefix>> = null;
 
   /**
    * Refreshes helper declarations before the current request types user code.
@@ -55,6 +73,7 @@ class TypeUtil {
    */
   public static function refreshCompilerTypes(): Void {
     generationBaseTypeNames = null;
+    generationPrefixes = null;
     #if (haxe_ver >= 5)
     Context.onAfterInitMacros(resolveCompilerTypes);
     #else
@@ -750,29 +769,77 @@ class TypeUtil {
    */
   public static function startGenerationNames(): Void {
     generationBaseTypeNames = new Map();
+    generationPrefixes = new Map();
   }
 
-  /** Does the search that `baseTypeName` documents; keeps nothing. */
+  /**
+   * Returns the per-module scan prefix when `entries` is the exact fixed array
+   * owned by the current `TypedModuleInventory` during generation; returns
+   * `null` for single-declaration modules, pre-generation lookups, or Haxe
+   * fallback arrays so those always scan from index 0.
+   */
+  static function namePrefix(module: String,
+      entries: Array<Type>): Null<NamePrefix> {
+    final prefixes = generationPrefixes;
+    if (generationBaseTypeNames == null || prefixes == null
+      || entries.length < 2)
+      return null;
+    final inventory = TypedModuleInventory.allModules();
+    if (inventory == null || inventory.get(module) != entries)
+      return null;
+    final prior = prefixes.get(module);
+    if (prior != null)
+      return prior;
+    final prefix: NamePrefix = {next: 0, earlier: new Map()};
+    prefixes.set(module, prefix);
+    return prefix;
+  }
+
+  /**
+   * Does the search that `baseTypeName` documents while avoiding quadratic
+   * rescans of large modules during generation (`genes-f8vc.14.9`).
+   *
+   * Reads `TypedModuleInventory.moduleTypes(base.module)` on every uncached
+   * lookup so the asking module still records its module dependency witness.
+   * Reuses only first-seen direct declaration offsets on the current
+   * inventory's fixed array, preserving first-match ordering for `@:native`
+   * collisions and keeping the original abstract-implementation fallback last.
+   */
   static function searchBaseTypeName(base: BaseType): String {
     final moduleTypes = TypedModuleInventory.moduleTypes(base.module);
+    final prefix = namePrefix(base.module, moduleTypes);
+    final earlier = prefix == null ? null : prefix.earlier.get(base.name);
+    final start = earlier != null ? earlier : (prefix == null ? 0 : prefix.next);
+    inline function remember(entry: BaseType, position: Int): Void {
+      if (prefix != null && entry.module == base.module
+        && !prefix.earlier.exists(entry.name))
+        prefix.earlier.set(entry.name, position);
+    }
 
-    for (candidate in moduleTypes) {
+    for (position in start...moduleTypes.length) {
+      final candidate = moduleTypes[position];
+      if (prefix != null && position == prefix.next)
+        prefix.next++;
       switch candidate {
         case TInst(ref, _):
           final cl = ref.get();
+          remember(cl, position);
           if (cl.module == base.module && cl.name == base.name)
             return className(cl);
         case TEnum(ref, _):
           final en = ref.get();
+          remember(en, position);
           if (en.module == base.module && en.name == base.name)
             return en.name;
         case TType(ref, _):
           final typedefType = ref.get();
+          remember(typedefType, position);
           if (typedefType.module == base.module
             && typedefType.name == base.name)
             return typedefType.name;
         case TAbstract(ref, _):
           final abstractType = ref.get();
+          remember(abstractType, position);
           if (abstractType.module == base.module
             && abstractType.name == base.name)
             return abstractType.name;
