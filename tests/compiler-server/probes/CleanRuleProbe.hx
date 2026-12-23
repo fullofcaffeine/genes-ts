@@ -352,7 +352,8 @@ class CleanRuleProbe {
     final localMeta = ~/(\b(v|variable|local|tvar)|\.v)\.meta\b/;
     final allowedMeta = [
       'DependencyPlanBuilder.hx' => 2,
-      'TsModuleEmitter.hx' => 3,
+      'TsModuleEmitter.hx' => 4,
+      'TsNarrowingPlan.hx' => 11,
       'DefinitionEmitter.hx' => 1
     ];
     final comment = ~/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;

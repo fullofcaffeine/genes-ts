@@ -877,6 +877,16 @@ class ExprEmitter extends Emitter {
       write(')');
   }
 
+  /** Emits a value grouping raw syntax operands (`js.Syntax.code`, etc.). */
+  function emitRawSyntaxGroupedValue(value: TypedExpr): Void {
+    final wrap = rawSyntaxOperandNeedsParens(value);
+    if (wrap)
+      write('(');
+    emitValue(value);
+    if (wrap)
+      write(')');
+  }
+
   /** Emits a value with an expected destination type, grouping raw syntax operands. */
   function emitRawSyntaxGroupedValueWithExpectedType(expected: Null<Type>,
       value: TypedExpr): Void {
