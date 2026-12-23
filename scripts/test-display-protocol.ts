@@ -440,6 +440,29 @@ const authoredQuestions: ReadonlyArray<Question> = [
       { marker: "<Badge label  />", start: 13, end: 13 })
   },
   {
+    name: "hover on a prop name of a module field of the package",
+    method: "display/hover",
+    marker: "<Meter level={1} />",
+    cursor: 9,
+    check: expectHover("ClassField", "level", "Int",
+      "<Meter level={1} />", "level", null)
+  },
+  {
+    name: "definition of a prop name of a module field of the package",
+    method: "display/definition",
+    marker: "<Meter level={1} />",
+    cursor: 9,
+    check: expectDefinition("final level: Int;", "level", meterFile)
+  },
+  {
+    name: "completion inside a prop name of a module field of the package",
+    method: "display/completion",
+    marker: "<Meter level={1} />",
+    cursor: 9,
+    check: expectPropCompletion(["level"],
+      { marker: "<Meter level={1} />", start: 7, end: 9 })
+  },
+  {
     name: "hover on a prop name of a component class",
     method: "display/hover",
     marker: "<Group key=\"greeting\" children={greeting} />",

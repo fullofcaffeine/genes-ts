@@ -97,7 +97,7 @@ typedef HxxComponentTagResolution = {
  * lookup by name records a real dependency (see `src/genes/AGENTS.md`).
  *
  * Cost: step 1 replaces the typing of the tag that
- * `JsxContext.contextualize` did before; it now receives the type. Step 2
+ * `JsxContext.propsContract` does otherwise; it receives the type. Step 2
  * and the ambiguity check load one module, and run only for a tag that
  * Haxe cannot resolve or resolves to a type that is not a component. A
  * compilation server types the markup again when that module changes.
