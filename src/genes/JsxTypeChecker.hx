@@ -15,6 +15,10 @@ import haxe.macro.TypeTools;
 
 private typedef JsxPropField = {
   var name: String;
+
+  /** The name in the Haxe source. It differs from `name` with `@:native`. */
+  var haxeName: String;
+
   var type: Type;
   var presentType: Type;
   var optional: Bool;
@@ -74,6 +78,14 @@ private typedef JsxDeclaredSchema = {
 class JsxProviderSchemaCatalog {
   final declared: Array<JsxDeclaredSchema> = [];
 
+  /** Fields of prop typedefs; see `JsxTypeChecker.declaredFields`. */
+  @:allow(genes.JsxTypeChecker)
+  final typedefFields: Map<String, Null<Map<String, JsxPropField>>> = [];
+
+  /** Safety of typedefs without parameters; see `JsxTypeChecker.isUnsafe`. */
+  @:allow(genes.JsxTypeChecker)
+  final unsafeTypedefs: Map<String, Bool> = [];
+
   public function new() {}
 
   @:allow(genes.JsxTypeChecker)
@@ -120,6 +132,26 @@ private typedef JsxUnsafeVisit = {
   var declaration: Null<DefType>;
 
   var arguments: Array<String>;
+}
+
+/** The state of one walk of `JsxTypeChecker.isUnsafe`. */
+private typedef JsxUnsafeWalk = {
+  /** The typedefs that the walk is inspecting now, the outermost first. */
+  final visiting: Array<JsxUnsafeVisit>;
+
+  /** Accepts a type that inference has not chosen yet. */
+  final allowInferenceVariables: Bool;
+
+  /**
+   * The lowest index in `visiting` that the current answer depends on.
+   *
+   * When a walk meets a typedef that it is already inspecting, it calls that
+   * typedef safe for the moment. The answer is then final only for that typedef
+   * and those outside it. The value is -1 when the answer also depends on
+   * something else: the depth limit, or a type that inference has not chosen
+   * yet. Such an answer is never kept.
+   */
+  var reaches: Int;
 }
 
 private typedef JsxFunctionArgument = {
@@ -214,6 +246,12 @@ class JsxTypeChecker {
    */
   final generationSchemas: Null<JsxProviderSchemaCatalog>;
 
+  /** The catalog's `typedefFields`, or an own map without a catalog. */
+  final typedefFields: Map<String, Null<Map<String, JsxPropField>>>;
+
+  /** The catalog's `unsafeTypedefs`, or an own map without a catalog. */
+  final unsafeTypedefs: Map<String, Bool>;
+
   /**
    * Loads and validates every intrinsic provider for one plan build.
    *
@@ -224,6 +262,8 @@ class JsxTypeChecker {
    */
   public function new(?generationSchemas: JsxProviderSchemaCatalog) {
     this.generationSchemas = generationSchemas;
+    typedefFields = generationSchemas == null ? [] : generationSchemas.typedefFields;
+    unsafeTypedefs = generationSchemas == null ? [] : generationSchemas.unsafeTypedefs;
     #if genes.compile_stage_profile
     final endProvidersTimer = genes.util.Timer.timer('genes.jsx.providers');
     #end
@@ -304,6 +344,8 @@ class JsxTypeChecker {
                 typeName(value.t) + '`',
                 value.pos);
           } else if (field != null) {
+            rejectUndeclaredFields('$label property `$name`', value,
+              field.type);
             requireAssignable(value.t, field.type, bindings,
               'GTS-HXX-PROP-002',
               '$label property `$name` expects `'
@@ -697,6 +739,46 @@ class JsxTypeChecker {
     return {fields: fields, optionalValuesAllowUndefined: false};
   }
 
+  /**
+   * Returns the fields that a prop type declares, or `null` for another type.
+   *
+   * A style object has more than 800 declared fields. Reading them again for
+   * every `style` prop made such a prop about eight times slower to check, so
+   * the fields of a typedef without type parameters are kept for the whole
+   * generation. Such a typedef does not change inside one generation (see
+   * `intrinsicSchema`), and its type path names exactly one declaration.
+   */
+  function declaredFields(type: Type, depth: Int,
+      allowTypeParameter = false): Null<Map<String, JsxPropField>> {
+    return switch type {
+      case TType(typeRef, []):
+        final path = typeRef.toString();
+        if (!typedefFields.exists(path))
+          typedefFields.set(path, objectFields(type, false, depth));
+        typedefFields.get(path);
+      default: objectFields(type, allowTypeParameter, depth);
+    }
+  }
+
+  /**
+   * Returns the type path of a typedef without type parameters.
+   *
+   * An alias has the path of the typedef behind it, so `typedef Frame =
+   * CSSProperties` and `CSSProperties` have the same path.
+   */
+  static function typedefPath(type: Type): Null<String> {
+    return switch type {
+      case TMono(reference) if (reference.get() != null):
+        typedefPath(reference.get());
+      case TLazy(resolve):
+        typedefPath(resolve());
+      case TType(typeRef, []):
+        final target = typedefPath(typeRef.get().type);
+        target == null ? typeRef.toString() : target;
+      default: null;
+    }
+  }
+
   function objectFields(type: Type, allowTypeParameter: Bool,
       depth: Int): Null<Map<String, JsxPropField>> {
     if (depth > 64)
@@ -798,6 +880,7 @@ class JsxTypeChecker {
       final emittedName = TypeUtil.classFieldName(field);
       out.set(emittedName, {
         name: emittedName,
+        haxeName: field.name,
         type: declaredType,
         presentType: presentType,
         optional: hasMeta(field.meta, 'optional'),
@@ -820,12 +903,94 @@ class JsxTypeChecker {
       fail(id, message, pos);
   }
 
+  /**
+   * Rejects a name in an object literal that the type of the prop lacks.
+   *
+   * Why: Haxe accepts `{"--accent": "red"}`, but it leaves a field out of the
+   * object's type when the name is not a Haxe identifier. The comparison of
+   * types cannot see such a field. It would pass here and fail later in
+   * TypeScript, or not at all in classic JavaScript.
+   *
+   * How: the names in the literal are compared with the declared names, also in
+   * objects and lists inside the literal. A type parameter declares no names,
+   * because its type comes from the literal itself, so it is skipped.
+   */
+  function rejectUndeclaredFields(label: String, value: TypedExpr,
+      expected: Type): Void {
+    final present = withoutAbsence(expected);
+    if (present.match(TMono(_)))
+      return;
+    switch value.expr {
+      case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
+        rejectUndeclaredFields(label, inner, present);
+      case TIf(_, whenTrue, whenFalse):
+        rejectUndeclaredFields(label, whenTrue, present);
+        if (whenFalse != null)
+          rejectUndeclaredFields(label, whenFalse, present);
+      case TArrayDecl(items):
+        final element = listElement(present);
+        if (element != null)
+          for (index => item in items)
+            rejectUndeclaredFields('$label item ' + (index + 1), item, element);
+      case TObjectDecl(fields):
+        final declared = declaredFields(present, 0);
+        // `{}` declares no names, and it accepts every object.
+        if (declared != null && declared.iterator().hasNext())
+          for (field in fields) {
+            final target = declared.get(field.name);
+            if (target == null) {
+              final renamed = Lambda.find(declared,
+                known -> known.haxeName == field.name);
+              final owner = typeName(present);
+              final reason = renamed == null ? 'which `$owner` does not declare' : 'but `@:native` gives that field of `$owner` the name `'
+                + renamed.name
+                + '`';
+              fail('GTS-HXX-PROP-002',
+                '$label has the field `' + field.name + '`, ' + reason,
+                field.expr.pos);
+            }
+            rejectUndeclaredFields('$label field `' + field.name + '`',
+              field.expr, target.type);
+          }
+      default:
+    }
+  }
+
+  /**
+   * Removes the outer `Null` and `Undefinable` wrappers of a prop type.
+   *
+   * It stops at a type parameter of the component, also when an earlier prop
+   * has already given that parameter a type.
+   */
+  static function withoutAbsence(type: Type): Type {
+    if (type.match(TMono(_)))
+      return type;
+    final defined = undefinableInner(type);
+    final present = defined == null ? nullableInner(type) : defined;
+    return present == null ? type : withoutAbsence(present);
+  }
+
+  /** Returns the item type of an `Array` or a `ReadOnlyArray`. */
+  static function listElement(type: Type): Null<Type> {
+    return switch resolveAliases(type) {
+      case TAbstract(_.toString() => 'haxe.ds.ReadOnlyArray',
+        [element]): element;
+      case resolved: arrayElement(resolved);
+    }
+  }
+
   function isAssignable(actual: Type, expected: Type,
       bindings: Map<String, Type>, depth: Int, allowExtraObjectFields = false,
       literalNull = false): Bool {
     if (depth > 64)
       return false;
     final substitutedExpected = substitute(expected, bindings);
+    // A named type fits itself. Without this rule, each component that passes
+    // its `style` prop on would compare more than 800 fields with themselves.
+    final expectedPath = typedefPath(substitutedExpected);
+    if (!literalNull && expectedPath != null
+      && typedefPath(actual) == expectedPath)
+      return true;
     if (literalNull && allowsAuthoredNullLiteral(substitutedExpected))
       return true;
     final resolvedExpected = resolveAliases(substitutedExpected);
@@ -865,6 +1030,16 @@ class JsxTypeChecker {
         return true;
       default:
     }
+
+    // A union value fits when each of its members fits. Without this rule
+    // `NumberLike` would not fit `NumberLike`, so a component could not pass
+    // its own `style` prop on.
+    final actualMembers = unionMembers(actual);
+    if (actualMembers != null
+      && !Lambda.exists(actualMembers,
+        member -> !isAssignable(member, substitutedExpected, bindings,
+          depth + 1, allowExtraObjectFields)))
+      return true;
 
     final union = unionMembers(resolvedExpected);
     if (union != null) {
@@ -939,8 +1114,8 @@ class JsxTypeChecker {
     if (!actualAnonymous && !expectedAnonymous
       && Context.unify(resolvedActual, resolvedExpected))
       return true;
-    final actualObject = objectFields(resolvedActual, true, depth + 1);
-    final expectedObject = objectFields(resolvedExpected, false, depth + 1);
+    final actualObject = declaredFields(actual, depth + 1, true);
+    final expectedObject = declaredFields(substitutedExpected, depth + 1);
     if (actualObject != null && expectedObject != null)
       return isObjectAssignable(actualObject, expectedObject, bindings,
         depth + 1, allowExtraObjectFields);
@@ -1213,7 +1388,7 @@ class JsxTypeChecker {
    * exactly "this field can still change". Both stored types are checked
    * because an optional field keeps its declared and its present type.
    */
-  static function isClosedSchema(schema: JsxPropSchema): Bool {
+  function isClosedSchema(schema: JsxPropSchema): Bool {
     for (field in schema.fields)
       if (isUnsafe(field.type) || isUnsafe(field.presentType))
         return false;
@@ -1351,7 +1526,7 @@ class JsxTypeChecker {
    * emitter may print. React's normal inference remains the safe fallback, so
    * this method returns no specialization until every printed part is concrete.
    */
-  static function specializedComponentPropsType(contract: JsxComponentContract): Null<Type> {
+  function specializedComponentPropsType(contract: JsxComponentContract): Null<Type> {
     final original = contract.emissionPropsType;
     if (original == null
       || hasUnboundTypeParameter(original, contract.bindings))
@@ -1469,7 +1644,7 @@ class JsxTypeChecker {
     }
   }
 
-  static function isKey(type: Type, depth = 0): Bool {
+  function isKey(type: Type, depth = 0): Bool {
     if (depth > 64 || isUnsafe(type))
       return false;
     final absent = undefinableInner(type);
@@ -1999,7 +2174,7 @@ class JsxTypeChecker {
     }
   }
 
-  static function rejectUnsafe(type: Type, pos: Position): Void {
+  function rejectUnsafe(type: Type, pos: Position): Void {
     if (isUnsafe(type))
       fail('GTS-HXX-TYPE-001',
         'HXX values must have a resolved concrete Haxe type; received `' +
@@ -2022,7 +2197,7 @@ class JsxTypeChecker {
    * is skipped. Other values continue through the strict deep check below, so
    * containers such as `Array<Dynamic>` remain rejected.
    */
-  static function rejectUnsafeForExpected(actual: Type, expected: Type,
+  function rejectUnsafeForExpected(actual: Type, expected: Type,
       pos: Position, literalNull: Bool): Void {
     // A literal null is a precise authored value, not an unresolved boundary.
     // Assignability below decides whether the destination admits it.
@@ -2035,7 +2210,7 @@ class JsxTypeChecker {
         pos);
   }
 
-  static function hasObservableUnsafeType(actual: Type, expected: Type,
+  function hasObservableUnsafeType(actual: Type, expected: Type,
       depth: Int): Bool {
     if (depth > 64)
       return true;
@@ -2059,8 +2234,8 @@ class JsxTypeChecker {
     return isUnsafe(actual, depth);
   }
 
-  static function hasUnsafeFunctionArgument(arguments: Array<JsxFunctionArgument>,
-    depth: Int): Bool {
+  function hasUnsafeFunctionArgument(arguments: Array<JsxFunctionArgument>,
+      depth: Int): Bool {
     for (argument in arguments)
       if (isUnsafe(argument.t, depth))
         return true;
@@ -2085,45 +2260,44 @@ class JsxTypeChecker {
    * not it is a type parameter, so it is not read. An abstract is unsafe by
    * its path alone (`Any`, `genes.ts.Unknown`), which its reference text
    * gives exactly.
+   *
+   * The answer for a typedef without type parameters is kept for the whole
+   * generation, wherever the walk meets it. A style object has more than 800
+   * fields, and without this rule each use of a component that declares a
+   * `style` prop would visit them all. Such a typedef does not change inside one
+   * generation (see `intrinsicSchema`). An answer is kept only when nothing
+   * outside the typedef had an influence on it; see `JsxUnsafeWalk.reaches`.
    */
-  static function isUnsafe(type: Type, depth = 0,
-      visiting: Null<Array<JsxUnsafeVisit>> = null,
-      allowInferenceVariables = false): Bool {
-    if (depth > 64)
+  function isUnsafe(type: Type, depth = 0, ?parent: JsxUnsafeWalk): Bool {
+    final walk: JsxUnsafeWalk = parent == null ? {
+      visiting: [],
+      allowInferenceVariables: false,
+      reaches: 0
+    } : parent;
+    if (depth > 64) {
+      walk.reaches = -1;
       return true;
-    final active = visiting == null ? [] : visiting;
+    }
     final nextDepth = depth + 1;
     return switch type {
       case TType(typeRef, parameters):
-        final arguments = [
-          for (parameter in parameters)
-            TypeTools.toString(parameter)
-        ];
-        final current: JsxUnsafeVisit = {
-          reference: typeRef,
-          declaration: null,
-          arguments: arguments
-        };
-        var recursive = false;
-        for (visit in active)
-          if (sameStrings(visit.arguments, arguments)
-            && sameTypedefOwner(visitedTypedef(visit),
-              visitedTypedef(current))) {
-            recursive = true;
-            break;
-          }
-        if (recursive) false; else {
-          active.push(current);
-          final unsafe = isUnsafe(Context.follow(type), nextDepth, active,
-            allowInferenceVariables);
-          active.pop();
+        final path = parameters.length == 0 ? typeRef.toString() : null;
+        final kept = path == null ? null : unsafeTypedefs.get(path);
+        if (kept != null) kept; else {
+          final unsafe = isUnsafeTypedef(type, {
+            reference: typeRef,
+            declaration: null,
+            arguments: [
+              for (parameter in parameters)
+                TypeTools.toString(parameter)
+            ]
+          }, path, nextDepth, walk);
           unsafe;
         }
       case TLazy(resolve):
-        isUnsafe(resolve(), nextDepth, active, allowInferenceVariables);
+        isUnsafe(resolve(), nextDepth, walk);
       case TMono(reference):
-        isUnsafeMonomorph(reference, nextDepth, active,
-          allowInferenceVariables);
+        isUnsafeMonomorph(reference, nextDepth, walk);
       case TInst(_, []):
         // Safe in both cases below: a type parameter is checked, and any
         // other class type has no child type without type arguments.
@@ -2135,17 +2309,50 @@ class JsxTypeChecker {
       case TDynamic(_): true;
       case TAbstract(abstractRef, _):
         if (isUnsafeAbstract(abstractRef.toString())) true; else
-          hasUnsafeChild(type, nextDepth, active, allowInferenceVariables);
+          hasUnsafeChild(type, nextDepth, walk);
       default:
-        hasUnsafeChild(type, nextDepth, active, allowInferenceVariables);
+        hasUnsafeChild(type, nextDepth, walk);
     }
   }
 
-  static function isUnsafeSchema(type: Type): Bool {
+  /**
+   * Inspects one typedef for `isUnsafe`, and keeps the answer under `path`.
+   *
+   * `path` is `null` for a typedef with type parameters.
+   */
+  function isUnsafeTypedef(type: Type, visit: JsxUnsafeVisit,
+      path: Null<String>, depth: Int, walk: JsxUnsafeWalk): Bool {
+    final index = walk.visiting.length;
+    for (outer => active in walk.visiting)
+      if (sameStrings(active.arguments, visit.arguments)
+        && sameTypedefOwner(visitedTypedef(active), visitedTypedef(visit))) {
+        walk.reaches = lower(walk.reaches, outer);
+        return false;
+      }
+    final before = walk.reaches;
+    walk.reaches = index;
+    walk.visiting.push(visit);
+    final unsafe = isUnsafe(Context.follow(type), depth, walk);
+    walk.visiting.pop();
+    if (path != null && walk.reaches >= index)
+      unsafeTypedefs.set(path, unsafe);
+    walk.reaches = lower(walk.reaches, before);
+    return unsafe;
+  }
+
+  static function lower(left: Int, right: Int): Int {
+    return left < right ? left : right;
+  }
+
+  function isUnsafeSchema(type: Type): Bool {
     // Generic component functions expose fresh Haxe monomorphs while their
     // HXX arguments are being inferred. They are checked inference variables,
     // not weak application values; prop validation binds them immediately.
-    return isUnsafe(type, 0, null, true);
+    return isUnsafe(type, 0, {
+      visiting: [],
+      allowInferenceVariables: true,
+      reaches: 0
+    });
   }
 
   /**
@@ -2161,21 +2368,22 @@ class JsxTypeChecker {
     return path == 'Any' || path == 'genes.ts.Unknown';
   }
 
-  static function hasUnsafeChild(type: Type, depth: Int,
-      visiting: Array<JsxUnsafeVisit>, allowInferenceVariables: Bool): Bool {
+  function hasUnsafeChild(type: Type, depth: Int, walk: JsxUnsafeWalk): Bool {
     var unsafe = false;
     TypeTools.iter(type, child -> {
-      if (!unsafe && isUnsafe(child, depth, visiting, allowInferenceVariables))
+      if (!unsafe && isUnsafe(child, depth, walk))
         unsafe = true;
     });
     return unsafe;
   }
 
-  static function isUnsafeMonomorph(reference: Ref<Null<Type>>, depth: Int,
-      visiting: Array<JsxUnsafeVisit>, allowInferenceVariables: Bool): Bool {
+  function isUnsafeMonomorph(reference: Ref<Null<Type>>, depth: Int,
+      walk: JsxUnsafeWalk): Bool {
     final resolved = reference.get();
-    return resolved == null ? !allowInferenceVariables : isUnsafe(resolved,
-      depth, visiting, allowInferenceVariables);
+    if (resolved != null)
+      return isUnsafe(resolved, depth, walk);
+    walk.reaches = -1;
+    return !walk.allowInferenceVariables;
   }
 
   static function sameStrings(left: Array<String>, right: Array<String>): Bool {

@@ -43,6 +43,7 @@ class ProviderSchemaProbe {
     final provider = Context.getType("ProviderSchemaElements");
     Context.onGenerate(_ -> {
       checkSharing();
+      final checker = new JsxTypeChecker();
       final context: ModuleContext = {
         modules: new Map<String, Module>(),
         concrete: new Array<String>(),
@@ -56,7 +57,7 @@ class ProviderSchemaProbe {
       if (Context.defined("probe_rename"))
         renameClosedTag(provider);
       if (Context.defined("probe_poison"))
-        poisonUnusedTag(provider);
+        poisonUnusedTag(provider, checker);
       final secondModule = new Module(context, "ProviderSchemaSecond",
         [second]);
       if (!secondModule.jsxPlan.hasIntents)
@@ -113,9 +114,16 @@ class ProviderSchemaProbe {
    *
    * The mutation uses real unification, so it is the same kind of change
    * that HXX validation makes when it binds an inference variable.
+   *
+   * `checker` finds the open type safe before the change and must find it weak
+   * after it. So it may not keep an answer for a type with an inference
+   * variable.
    */
-  static function poisonUnusedTag(provider: Type): Void {
+  static function poisonUnusedTag(provider: Type,
+      checker: JsxTypeChecker): Void {
     final field = providerField(provider, "unused");
+    if (checker.isUnsafeSchema(field.type))
+      throw "The open type must be safe before the change";
     final fields = switch Context.follow(field.type) {
       case TAnonymous(reference): reference.get().fields;
       default: throw "Expected the open props structure";
@@ -131,7 +139,7 @@ class ProviderSchemaProbe {
       };
       if (!Context.unify(property.type, weak))
         throw "The open type must accept the injected weak type";
-      if (!JsxTypeChecker.isUnsafeSchema(property.type))
+      if (!checker.isUnsafeSchema(field.type))
         throw "The injected type must make the schema unsafe";
       Sys.println("Provider schema probe: unused tag made weak");
       return;

@@ -1,0 +1,7 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/react-css-properties/src
+-cp tests/genes-ts/repros/react-css-properties/out/src
+-main Main
+-D genes.react.inline_markup
+-D js-es=6
+-js tests/genes-ts/repros/react-css-properties/out/classic/index.js

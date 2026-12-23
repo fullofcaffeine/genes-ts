@@ -389,9 +389,31 @@ class JsxContext {
     return out;
   }
 
+  /**
+   * Returns whether a typedef or abstract can hold no type parameter.
+   *
+   * Its declaration cannot name one that is not its own, so its arguments
+   * decide: `CSSProperties` and `Null<CSSProperties>` are closed. This saves a
+   * visit to more than 800 fields for each style object that a component passes
+   * on. `false` means only that the search must look inside the type.
+   */
+  static function isClosed(type: Type): Bool {
+    return switch type {
+      case TMono(reference) if (reference.get() != null):
+        isClosed(reference.get());
+      case TLazy(resolve):
+        isClosed(resolve());
+      case TType(_, parameters) | TAbstract(_, parameters):
+        !Lambda.exists(parameters, parameter -> !isClosed(parameter));
+      default: false;
+    }
+  }
+
   static function bindTypeParameters(actual: Type, expected: Type,
       bindings: Map<String, Type>, depth: Int): Void {
     if (depth > 64)
+      return;
+    if (isClosed(expected))
       return;
     final target = unwrapNullable(resolveAliases(expected));
     switch target {
