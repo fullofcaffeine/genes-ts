@@ -1312,9 +1312,16 @@ static function Card(props: CardProps): Element
   return <div {...props}>card</div>;
 ```
 
-Write a style object inside markup. Elsewhere, a value of the type
-`CSSProperties` takes the text-only properties, but Haxe rejects text or a number
-for a property that takes both, such as `width` (genes-qnps).
+A typed `CSSProperties` value also works outside markup, including properties
+that take either text or a number such as `width` or `opacity`:
+
+```haxe
+final card: CSSProperties = {position: "absolute", width: "100%", opacity: 0.5};
+```
+
+Because `NumberLike` (`OneOf3<String, Int, Float>`) accepts implicit `from`
+conversions without `to` conversions, text, integers, and floats assign cleanly
+without a runtime wrapper or cast while narrowing stays explicit.
 
 `src/genes/react/CSSProperties.hx` is generated from the installed
 `@types/react` and from `csstype`, where React takes its property list. After an

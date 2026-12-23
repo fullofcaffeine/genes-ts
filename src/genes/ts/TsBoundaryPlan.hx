@@ -3675,7 +3675,9 @@ private class TsBoundaryPlanBuilder {
    * `Box<T | null>` when `Box` both accepts and returns `T`.
    */
   public static function isTypeScriptAcceptedTopLevelWidening(expected: Type,
-      actual: Type): Bool {
+      actual: Type, depth = 0): Bool {
+    if (depth > MAX_TYPE_DEPTH)
+      return false;
     final expectedNullish = NullishContract.forType(expected);
     final actualNullish = NullishContract.forType(actual);
     if (expectedNullish.preservesUndefined && !actualNullish.haxeAllowsNull)
@@ -3728,13 +3730,75 @@ private class TsBoundaryPlanBuilder {
       if (expectedInner == null)
         return false;
     }
+    var actualHadNull = false;
     while (nullableInner(actualInner) != null) {
+      actualHadNull = true;
       actualInner = resolve(nullableInner(actualInner));
       if (actualInner == null)
         return false;
     }
-    return expectedHadNull
-      && compareBoundaryTypes(expectedInner, actualInner) == Identical;
+    if (expectedHadNull
+      && compareBoundaryTypes(expectedInner, actualInner) == Identical)
+      return true;
+
+    // Closed `@:genes.jsxUnion` abstracts whose `@:ts.type` prints the exact
+    // union of their type parameters (`$0 | $1 | ...`) accept their own
+    // members directly in TypeScript without a `Register.unsafeCast`.
+    final unionMembers = jsxUnionMembers(expectedInner);
+    if (unionMembers != null) {
+      if (actualNullish.preservesUndefined
+        && !expectedNullish.preservesUndefined)
+        return false;
+      final candidate = actualHadNull
+        && !expectedHadNull ? actual : actualInner;
+      if (compareBoundaryTypes(expectedInner, candidate) == Identical)
+        return true;
+      if (hasAbstractTypeOverride(candidate)) {
+        for (member in unionMembers)
+          if (compareExactTypes(member, candidate))
+            return true;
+        return false;
+      }
+      for (member in unionMembers) {
+        if (compareBoundaryTypes(member, candidate) == Identical
+          || isTypeScriptAcceptedTopLevelWidening(member, candidate, depth + 1))
+          return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  static function hasAbstractTypeOverride(type: Type): Bool {
+    return switch type {
+      case TAbstract(reference, _): final meta = reference.get()
+          .meta; meta.has(":ts.type") || meta.has(":genes.type");
+      default:
+        false;
+    }
+  }
+
+  static function isExactUnionTypeOverride(meta: MetaAccess, arity: Int): Bool {
+    if (arity <= 0)
+      return false;
+    final template = TypeUtil.stringMetadata(meta,
+      ":ts.type") ?? TypeUtil.stringMetadata(meta, ":genes.type");
+    if (template == null)
+      return false;
+    final parts = [for (index in 0...arity) '$' + index];
+    return template == parts.join(" | ");
+  }
+
+  static function jsxUnionMembers(type: Type): Null<Array<Type>> {
+    return switch type {
+      case TAbstract(reference, parameters):
+        final declaration = reference.get();
+        (declaration.meta.has(":genes.jsxUnion")
+          && isExactUnionTypeOverride(declaration.meta,
+            parameters.length)) ? parameters : null;
+      default:
+        null;
+    }
   }
 
   /**

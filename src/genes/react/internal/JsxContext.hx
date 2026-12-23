@@ -930,8 +930,9 @@ class JsxContext {
         if (hasMeta(classRef.get().meta, 'genes.jsxUnion')):
         parameters;
       case TAbstract(abstractRef, parameters)
-        if (abstractRef.get().pack.join('.') == 'haxe.extern'
-          && abstractRef.get().name == 'EitherType'):
+        if (hasMeta(abstractRef.get().meta, 'genes.jsxUnion')
+          || (abstractRef.get().pack.join('.') == 'haxe.extern'
+            && abstractRef.get().name == 'EitherType')):
         parameters;
       default: null;
     }

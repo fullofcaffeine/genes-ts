@@ -46,8 +46,13 @@ object comes from a variable.
 `check.mjs` first checks that the committed type matches the installed React
 types. It then writes one style object that uses every property, and one that
 gives a number to every property that takes one. Haxe must accept both, and so
-must React's own types on all three TypeScript lanes. Last, it renders a card
-from the TSX output and from the classic output and compares the HTML.
+must React's own types on all three TypeScript lanes. It also checks typed
+`CSSProperties` values and functions built outside markup (combining keyword
+and `NumberLike` properties), direct `NumberLike`, `Key`, and `FormValue`
+values, wrapper-free TSX output with no `as` or `unsafeCast`, and negative
+controls confirming that `OneOf3` rejects unrelated types and forbids implicit
+unwrapping. Last, it renders the cards from the TSX output and from the classic
+output and compares the HTML.
 
 The rejected cases are in `tests/genes-ts/snapshot/react/negative/Negative.hx`:
 a misspelled name, a number where CSS needs text, the Haxe name of a field that

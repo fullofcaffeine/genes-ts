@@ -867,10 +867,10 @@ class TypeUtil {
   static function anonymousEitherField(type: Type,
       name: String): Null<ClassField> {
     return switch type {
-      case TAbstract(_.get() => {
-        module: 'haxe.extern.EitherType',
-        name: 'EitherType'
-      }, params):
+      case TAbstract(_.get() => declaration, params)
+        if ((declaration.module == 'haxe.extern.EitherType'
+          && declaration.name == 'EitherType')
+          || declaration.meta.has(':genes.jsxUnion')):
         for (param in params) {
           final field = anonymousField(param, name);
           if (field != null)
