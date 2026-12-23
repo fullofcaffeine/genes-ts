@@ -7,6 +7,7 @@ import genes.react.internal.HxxComponentTag;
 import genes.react.internal.HxxDisplay;
 import genes.react.internal.JsxContext;
 import genes.react.internal.JsxContext.JsxContextProp;
+import genes.react.internal.JsxContext.JsxPropsContract;
 #end
 
 /**
@@ -86,7 +87,9 @@ private typedef JsxAttr = {
 }
 
 private enum JsxAttrKind {
-  Normal(name: String, value: Null<JsxAttrValue>);
+  /** A named attribute; `namePos` is the range of its name. */
+  Normal(name: String, namePos: Position, value: Null<JsxAttrValue>);
+
   Spread(expr: Expr);
 }
 
@@ -102,6 +105,12 @@ private typedef JsxElement = {
   final selfClosing: Bool;
   final pos: Position;
   final tagPos: Position;
+
+  /**
+   * The part of the start tag after the tag name, up to `>` or `/>`: the
+   * attributes and the space around them.
+   */
+  final attributesPos: Position;
 }
 
 private class Parser {
@@ -177,7 +186,7 @@ private class Parser {
     final originalValues: Map<Int, Expr> = [];
     for (index in 0...el.attrs.length) {
       switch el.attrs[index].kind {
-        case Normal(name, value):
+        case Normal(name, _, value):
           final expression: Expr = switch value {
             case null: withPosition(macro true, el.attrs[index].pos);
             case Str(s): withPosition(macro $v{s}, el.attrs[index].pos);
@@ -188,16 +197,17 @@ private class Parser {
         case Spread(_):
       }
     }
-    final contextual: Map<Int, Expr> = if (cursorInTag) [] else
-      JsxContext.contextualize(el.tag, tagExpr, componentType, intrinsic,
-        contextProps);
+    // The contract serves both contextual typing and the prop-name probe.
+    final contract = if (cursorInTag) null else
+      JsxContext.propsContract(el.tag, tagExpr, componentType, intrinsic);
+    final contextual = JsxContext.contextualize(contract, contextProps);
 
     var props: Expr = macro {__genesJsxPropsEnd: true};
     for (offset in 0...el.attrs.length) {
       final index = el.attrs.length - offset - 1;
       final attr = el.attrs[index];
       switch attr.kind {
-        case Normal(name, value):
+        case Normal(name, _, _):
           final valueExpr = contextual.exists(index) ? contextual.get(index) : originalValues.get(index);
           props = macro {
             __genesJsxPropName: $v{name},
@@ -218,7 +228,38 @@ private class Parser {
       $props,
       $childrenCarrier) : macro genes.react.internal.Jsx.__hxxJsx($e{hxxProof(el.pos)},
         $tagExpr, $props, $childrenCarrier);
-    return withPosition(marker, el.pos);
+    final element = withPosition(marker, el.pos);
+    final probe = propProbe(el, contract);
+    return if (probe == null) element else withPosition(macro {
+      $probe;
+      $element;
+    }, el.pos);
+  }
+
+  /**
+   * Returns the editor probe for a prop name or an empty attribute slot
+   * under the cursor in the start tag of `el`, or `null`. Only an editor
+   * request whose cursor is in this template builds one, so normal builds
+   * are unchanged. See "Prop names" in `HxxDisplay`.
+   *
+   * The caller places the probe before the element in a block. Haxe types
+   * it first and answers the request with it; the element is not typed.
+   */
+  function propProbe(el: JsxElement,
+      contract: Null<JsxPropsContract>): Null<Expr> {
+    final active = display;
+    if (active == null || contract == null)
+      return null;
+    final attributes: Array<Position> = [];
+    for (attr in el.attrs) {
+      switch attr.kind {
+        case Normal(name, namePos, _) if (active.encloses(namePos)):
+          return active.propName(contract, name, namePos);
+        default:
+      }
+      attributes.push(attr.pos);
+    }
+    return active.propSlot(contract, el.attributesPos, attributes);
   }
 
   /**
@@ -350,7 +391,9 @@ private class Parser {
     final tagStart = i;
     final tag = readTagName();
     final tagPos = sourcePosition(tagStart, i);
+    final attributesStart = i;
     final attrs = parseAttributes();
+    final attributesPos = sourcePosition(attributesStart, i);
 
     // Self closing?
     if (tryConsume("/>")) {
@@ -360,7 +403,8 @@ private class Parser {
         children: [],
         selfClosing: true,
         pos: sourcePosition(elementStart, i),
-        tagPos: tagPos
+        tagPos: tagPos,
+        attributesPos: attributesPos
       };
     }
 
@@ -372,7 +416,8 @@ private class Parser {
       children: children,
       selfClosing: false,
       pos: sourcePosition(elementStart, i),
-      tagPos: tagPos
+      tagPos: tagPos,
+      attributesPos: attributesPos
     };
   }
 
@@ -411,6 +456,7 @@ private class Parser {
       }
 
       final name = readAttrName();
+      final namePos = sourcePosition(attrStart, i);
       skipWs(true);
       if (tryConsume("=")) {
         skipWs(true);
@@ -424,14 +470,15 @@ private class Parser {
             Str(readBareToken());
         }
         attrs.push({
-          kind: Normal(name, value),
+          kind: Normal(name, namePos, value),
           pos: sourcePosition(attrStart, i)
         });
       } else {
-        // Boolean attribute.
+        // Boolean attribute. It ends with its name: the white space after it,
+        // which the search for `=` has read, belongs to the next slot.
         attrs.push({
-          kind: Normal(name, null),
-          pos: sourcePosition(attrStart, i)
+          kind: Normal(name, namePos, null),
+          pos: namePos
         });
       }
     }

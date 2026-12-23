@@ -2,6 +2,7 @@ package display_protocol;
 
 import genes.js.Async.await;
 import genes.react.Element;
+import genes.react.Node;
 import js.lib.Promise;
 
 /** The props of `Main.Badge`. */
@@ -9,6 +10,30 @@ typedef BadgeProps = {
   /** The text that the badge shows. */
   final label: String;
 }
+
+/** The props of `Main.Pick`, a generic component. */
+typedef PickProps<T> = {
+  /** The values to choose from. */
+  final options: Array<T>;
+}
+
+/** The props of `Group`. */
+typedef GroupProps = {
+  /** The content that the group holds. */
+  final children: Node;
+}
+
+/**
+ * React's `Fragment`, used as a component class.
+ *
+ * `@:genes.jsxComponentProps` names the props type of `<Group>`, as for any
+ * extern component, so editor requests on its prop names read `GroupProps`.
+ * HXX accepts `key` on every element, so `GroupProps` does not declare it,
+ * and a request on `key` must answer nothing.
+ */
+@:jsRequire("react", "Fragment")
+@:genes.jsxComponentProps("display_protocol.Main.GroupProps")
+extern class Group {}
 
 /**
  * A module-level function whose body holds a nested function. Build macros
@@ -32,11 +57,17 @@ class Main {
     return <span className="badge">{props.label}</span>;
   }
 
+  static function Pick<T>(props: PickProps<T>): Element {
+    return <b>{props.options.length}</b>;
+  }
+
   static function view(name: String, items: Array<String>): Element {
     final greeting = "Hello " + name;
     return <div className="card">
       <Badge label={greeting} />
       <Meter level={1} />
+      <Pick options={items} />
+      <Group key="greeting" children={greeting} />
       <button onClick={event -> event.preventDefault()}>{greeting}</button>
       <ul>{items.map(item -> <li>{item}</li>)}</ul>
     </div>;
