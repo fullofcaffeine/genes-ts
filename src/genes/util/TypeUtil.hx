@@ -851,22 +851,28 @@ class TypeUtil {
   }
 
   /**
-   * Finds object-field metadata through a `haxe.extern.EitherType` arm.
+   * Finds object-field metadata through a `haxe.extern.EitherType` or
+   * `@:genes.jsxUnion` arm.
    *
-   * Why: Haxe uses `EitherType<A, B>` for TypeScript-style unions at JS
-   * boundaries. When an object literal is assigned to the object arm, the
+   * Why: Haxe uses `EitherType<A, B>` and `@:genes.jsxUnion` abstracts such as
+   * `genes.react.OneOf3<A, B, C>` for TypeScript-style unions at JS
+   * boundaries. When an object literal is assigned to an object arm, the
    * literal itself may not carry typedef field metadata such as
    * `@:native("function")`, while the union destination still does through one
    * of its parameters.
    *
-   * What/How: inspect each `EitherType` parameter before `followWithAbstracts`
-   * erases the abstract to `Dynamic`. The first arm that exposes the requested
-   * anonymous field supplies the contextual metadata. This is metadata lookup
-   * only; it does not choose a runtime union representation or add casts.
+   * What/How: peel outer `Null<...>` wrappers and inspect each union parameter
+   * before `followWithAbstracts` erases the abstract to `Dynamic`. The first
+   * arm that exposes the requested anonymous field supplies the contextual
+   * metadata. This is metadata lookup only; it does not choose a runtime union
+   * representation or add casts.
    */
   static function anonymousEitherField(type: Type,
       name: String): Null<ClassField> {
     return switch type {
+      case TAbstract(_.get() => {pack: [], name: 'Null'}, [inner]) |
+        TType(_.get() => {pack: [], name: 'Null'}, [inner]):
+        anonymousEitherField(inner, name);
       case TAbstract(_.get() => declaration, params)
         if ((declaration.module == 'haxe.extern.EitherType'
           && declaration.name == 'EitherType')

@@ -6,6 +6,14 @@ typedef Review = {
 typedef Request = {final review: Review;}
 typedef Box<T> = {final value: T;}
 
+@:ts.type("string & { readonly __brand: 'id' }")
+abstract BrandedString(String) from String to String {}
+
+enum abstract ModeEnum(String) {
+  var Fast = "fast";
+  var Slow = "slow";
+}
+
 /** A non-null named record is a valid input to its nullable counterpart. */
 @:keep
 class NullableRecordProbe {
