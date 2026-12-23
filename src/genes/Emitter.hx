@@ -73,17 +73,18 @@ class Emitter {
    * retain the direct-write fallback for standalone emitter callers.
    */
   public function emitSourceMap(path: String, withSources = false,
-      ?outputTransaction: OutputTransaction) {
+      ?outputTransaction: OutputTransaction, ?sourceMapPath: String) {
     if (writer.isEmpty())
       return;
     final endTimer = timer('emitSourceMap');
     final output = Path.withoutDirectory(path);
     write('\n//# sourceMappingURL=$output');
+    final logicalPath = sourceMapPath == null ? path : sourceMapPath;
     if (outputTransaction == null)
-      sourceMap.write(path, withSources);
+      sourceMap.write(path, withSources, logicalPath);
     else
       outputTransaction.writeContent(path,
-        sourceMap.serialize(path, withSources));
+        sourceMap.serialize(logicalPath, withSources));
     endTimer();
   }
 

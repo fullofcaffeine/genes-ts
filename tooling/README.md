@@ -853,7 +853,8 @@ Limits:
   private ordinary Haxe `--js` target and one private Genes target. The Genes
   target is a descriptor file at a fixed path,
   `-D genes.output_descriptor=<stateDirectory>/haxe-request/genes-output.descriptor`,
-  which names the entry in the private candidate of this build. This matters
+  which names the entry in the private candidate of this build and the
+  published output entry that anchors relative source-map paths. This matters
   when Genes is missing or fails to activate: ordinary Haxe may still
   generate JavaScript, but those bytes remain disposable and cannot touch
   public output before admission.

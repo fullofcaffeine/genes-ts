@@ -1493,12 +1493,13 @@ class GenerationChangeSet {
     buffer.add('cwd ' + Path.normalize(Sys.getCwd()) + '\n');
     buffer.add('metadata-epoch $metadataEpoch\n');
     final output = genes.Generator.configuredOutput();
+    final sourceMapOutput = genes.Generator.configuredSourceMapOutput();
     // Without a captured output path (no `-js` when `Generator.use()` ran),
     // the key keeps Haxe's output slot as it is: safe, because any change of
     // it changes the key.
-    buffer.add(output == null ? 'output-slot '
-      + Compiler.getOutput()
-      + '\n' : outputKeyLines(output, genes.SourceMapGenerator.projectRoot()));
+    buffer.add(output == null ? 'output-slot ' + Compiler.getOutput() +
+      '\n' : outputKeyLines(output, genes.SourceMapGenerator.projectRoot(),
+        sourceMapOutput));
     final defines = defineLines();
     typingDefines = defines;
     buffer.add(defines);
@@ -1568,16 +1569,17 @@ class GenerationChangeSet {
    * asked for the way from the output file to a file of the same name in the
    * project root; the folder part of the answer is the way back to the root.
    *
-   * Keep it in step with `SourceMapGenerator.sourceIdentities`: when source
-   * maps name their sources from another folder (genes-f8vc.16 may make
-   * them relative to the published location instead of the candidate
-   * folder), these lines must describe that folder.
+   * Keep it in step with `SourceMapGenerator.sourceIdentities`: when
+   * `sourceMapOutput` names a published location different from the staged
+   * candidate folder (genes-f8vc.16), `output-root` describes `sourceMapOutput`
+   * while `output-file` keeps the emitted output filename and extension.
    */
-  public static function outputKeyLines(output: String,
-      projectRoot: String): String {
+  public static function outputKeyLines(output: String, projectRoot: String,
+      ?sourceMapOutput: String): String {
     final file = Path.withoutDirectory(output);
-    final toRoot = Path.directory(genes.util.PathUtil.relative(output,
-      Path.join([projectRoot, file])));
+    final mapAnchor = sourceMapOutput != null ? sourceMapOutput : output;
+    final toRoot = Path.directory(genes.util.PathUtil.relative(mapAnchor,
+      Path.join([projectRoot, Path.withoutDirectory(mapAnchor)])));
     return 'output-root $toRoot\noutput-file $file\n';
   }
 

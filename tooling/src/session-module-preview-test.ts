@@ -168,6 +168,8 @@ class PreviewCompiler implements SessionCompiler {
   readonly requests: RequestRecord[] = [];
   /** The Genes files of the current sources, relative to the output folder. */
   tree: Record<string, string> = {};
+  /** Expected published output file anchored in line 3 of `genes-output.descriptor`. */
+  publicOutputFile = "";
   /** Returned as `process` by each request when set (`processCounters`). */
   process: ProcessCounterDelta | null = null;
   #inFlight = false;
@@ -199,14 +201,22 @@ class PreviewCompiler implements SessionCompiler {
     this.#inFlight = true;
     const descriptorText = readFileSync(this.#descriptorPath(invocation), "utf8");
     const outputDescriptorText = readFileSync(this.#outputDescriptorPath(invocation), "utf8");
-    // The output descriptor names this request's own output file.
+    // The output descriptor names this request's own output file and the
+    // published output file that anchors relative source-map paths.
     const lines = outputDescriptorText.split("\n");
+    assert.equal(lines.length, 4, `${kind} request: expected 3-line output descriptor`);
     assert.equal(lines[0], "genes.output-descriptor-v1");
     assert.equal(
       Buffer.from(lines[1]!, "base64").toString("utf8"),
       invocation.candidateOutputFile,
       `${kind} request: the output descriptor names another request`,
     );
+    assert.equal(
+      Buffer.from(lines[2]!, "base64").toString("utf8"),
+      this.publicOutputFile,
+      `${kind} request: the output descriptor source-map anchor names another output`,
+    );
+    assert.equal(lines[3], "");
     const record: RequestRecord = {
       kind,
       startedAt: Date.now(),
@@ -414,9 +424,12 @@ async function withHarness(
       return watch;
     },
     createCompiler: (
-      _layout: SessionLayout,
+      layout: SessionLayout,
       _onEvent: (event: HaxeWaitServerEvent) => void,
-    ) => compiler,
+    ) => {
+      compiler.publicOutputFile = layout.publicOutputFile;
+      return compiler;
+    },
     publish: publishArtifacts,
     recover: recoverArtifacts,
     acquireLock: acquireSessionLock,

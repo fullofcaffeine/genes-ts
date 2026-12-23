@@ -221,6 +221,9 @@ typedef ModuleRequestFacts = {
   /** The absolute, normalized output folder of this request. */
   final outputFolder: String;
 
+  /** The absolute, normalized folder used to compute relative source-map paths. */
+  final sourceMapFolder: String;
+
   /** True when the request has a `--main` expression. */
   final hasMain: Bool;
 
@@ -1072,6 +1075,7 @@ class ModuleRequest {
 
   @:persistent static var storedKey: Null<String> = null;
   @:persistent static var storedOutputFolder = '';
+  @:persistent static var storedSourceMapFolder = '';
   @:persistent static var records: Map<String, ModuleRecord> = new Map();
 
   /**
@@ -4308,7 +4312,8 @@ class ModuleRequest {
 
   public static function programCommitted(types: Array<Type>,
       main: Null<TypedExpr>, outputFile: String,
-      ?unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>): Void {
+      ?unwrapped: Array<ModuleFingerprint.UnwrappedDeclaration>,
+      ?sourceMapOutputFile: String): Void {
     final prevEntries = previousEntries;
     final prevGlobalAnswers = previousGlobalAnswers;
     final prevCacheEpoch = previousCacheEpoch;
@@ -4507,6 +4512,7 @@ class ModuleRequest {
     storedRoots = ProgramRoots.read(GenerationChangeSet.observedModules());
     storedKey = key;
     storedOutputFolder = absoluteFolder(outputFile);
+    storedSourceMapFolder = absoluteFolder(sourceMapOutputFile != null ? sourceMapOutputFile : outputFile);
     // The program request stays the authority (genes-f8vc.14.8): its records
     // replace every advanced record. For the same sources they must be the
     // advanced ones; a difference is a defect, not a reason to keep either.
@@ -5679,6 +5685,7 @@ class ModuleRequest {
   public static function drop(): Void {
     storedKey = null;
     storedOutputFolder = '';
+    storedSourceMapFolder = '';
     records = new Map();
     storedEpochs = new Map();
     storedHolders = new Map();
@@ -6319,8 +6326,8 @@ class ModuleRequest {
     if (lookups.length > 0)
       return refuse('lookup-by-name',
         'Genes looked up modules by name: ' + lookups.slice(0, 5).join(', '));
-    final parting = GenerationCache.partingFolders(storedOutputFolder,
-      facts.outputFolder);
+    final parting = GenerationCache.partingFolders(storedSourceMapFolder,
+      facts.sourceMapFolder);
     if (parting != null)
       for (source in recorded.mapSources)
         for (folder in parting)

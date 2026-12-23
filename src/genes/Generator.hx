@@ -97,9 +97,11 @@ class Generator {
    * the file content changes.
    *
    * What: `-D genes.output_descriptor=<path>` names a descriptor file with two
-   * lines: `genes.output-descriptor-v1` and the base64 UTF-8 output path.
+   * or three lines: `genes.output-descriptor-v1`, the base64 UTF-8 output path
+   * to write, and optionally the base64 UTF-8 published output path used to
+   * compute relative source-map paths (genes-f8vc.16).
    * Example: a session writes `.genes/dev/haxe-request/genes-output.descriptor`
-   * before each request. The path that the file names follows the same rules
+   * before each request. Every path that the file names follows the same rules
    * as `-D genes.output`. A request must not set both defines.
    */
   public static inline final OUTPUT_DESCRIPTOR_DEFINE = 'genes.output_descriptor';
@@ -110,6 +112,7 @@ class Generator {
   @:persistent static var generationNonceValue: Null<String> = null;
   static var warmServerRequest = false;
   static var configuredOutputFile: Null<String>;
+  static var configuredSourceMapOutputFile: Null<String>;
   static var compilerSentinelFile: Null<String>;
   static var configuredOutputOverridePresent = false;
   static var configuredOutputOverride: Null<String>;
@@ -135,6 +138,21 @@ class Generator {
     return configuredOutputFile;
   }
 
+  /**
+   * Returns the output file whose folder source maps use for relative source
+   * paths: the optional published path from `-D genes.output_descriptor` when
+   * present, otherwise `configuredOutput()`.
+   *
+   * Why: a development session writes candidates to a private folder deeper
+   * than the public output folder and publishes those bytes unchanged. Naming
+   * the published output file here lets source maps emit paths relative to
+   * their final published location without rewriting map bytes later.
+   */
+  public static function configuredSourceMapOutput(): Null<String> {
+    return
+      configuredSourceMapOutputFile != null ? configuredSourceMapOutputFile : configuredOutputFile;
+  }
+
   static function generate(api: JSGenApi) {
     RequestMeasure.mark('genes.generate');
     validateOutputOverrideTiming();
@@ -150,6 +168,7 @@ class Generator {
     #end
     final endTransactionSetupTimer = timer('genes.transaction.setup');
     final outputFile = configuredOutputFile == null ? api.outputFile : configuredOutputFile;
+    final sourceMapOutputFile = configuredSourceMapOutputFile != null ? configuredSourceMapOutputFile : outputFile;
     final output = Path.withoutExtension(Path.withoutDirectory(outputFile));
     final outputDir = Path.directory(outputFile);
     // The module name intentionally omits the extension, but filesystem
@@ -162,12 +181,13 @@ class Generator {
     // not select the shadow, this returns at once and every hook below does
     // nothing, so the request runs exactly as before.
     final endShadowStartTimer = timer('genes.shadow.start');
-    IncrementalShadow.start(outputFile, outputTransaction);
+    IncrementalShadow.start(outputFile, outputTransaction, sourceMapOutputFile);
     endShadowStartTimer();
 
     try {
       removeCompilerSentinel();
-      generateTransactional(api, outputFile, output, outputTransaction);
+      generateTransactional(api, outputFile, output, outputTransaction, null,
+        sourceMapOutputFile);
       WarmFeatureGuard.endRequest();
     } catch (error:haxe.Exception) {
       WarmFeatureGuard.endRequest();
@@ -208,7 +228,9 @@ class Generator {
    */
   static function generateTransactional(api: JSGenApi, outputFile: String,
       output: String, outputTransaction: OutputTransaction,
-      ?program: GenerationProgram): Void {
+      ?program: GenerationProgram, ?sourceMapOutputFile: String): Void {
+    final mapOutputFile = sourceMapOutputFile != null ? sourceMapOutputFile : outputFile;
+    final mapOutputDir = Path.directory(mapOutputFile);
     final given = program;
     final rerun = given != null;
     // A module request (G3) prints one module; see `generateModuleRequest`.
@@ -221,7 +243,7 @@ class Generator {
         CompilerDiagnostic.fail(wrongDescriptor, Context.currentPos());
       if (previewed != null) {
         generateModuleRequest(api, outputFile, output, outputTransaction,
-          previewed);
+          previewed, mapOutputFile);
         return;
       }
     }
@@ -914,13 +936,13 @@ class Generator {
       // diagnostic: the live pass reports a real error again.
       IncrementalShadow.leaveStoredPass(error.message);
       generateTransactional(api, outputFile, output, outputTransaction,
-        programFacts);
+        programFacts, mapOutputFile);
       return;
     }
     endRerunTimer();
     if (storedPass && IncrementalShadow.walkAgain()) {
       generateTransactional(api, outputFile, output, outputTransaction,
-        programFacts);
+        programFacts, mapOutputFile);
       return;
     }
 
@@ -1009,7 +1031,8 @@ class Generator {
       if ((tsMode && hasImplementation(module))
         || (!tsMode && hasClassicImplementation(module))) {
         IncrementalShadow.enter(name, Emit);
-        generateImplementation(api, module, outputDir, outputTransaction);
+        generateImplementation(api, module, outputDir, outputTransaction,
+          mapOutputDir);
         // Stage 3, slices S2 and S3: the runtime requests and React Fast
         // Refresh split of the printed module. A later request with stored
         // edges answers cycle and split questions about the clean module from
@@ -1052,7 +1075,8 @@ class Generator {
     endDeclarationPlanTimer();
     final endDeclarationTimer = timer('genes.emit.declarations');
     for (name in declarationNames)
-      generateDefinition(api, getModule(name), outputDir, outputTransaction);
+      generateDefinition(api, getModule(name), outputDir, outputTransaction,
+        mapOutputDir);
     endDeclarationTimer();
     #end
 
@@ -1114,7 +1138,8 @@ class Generator {
               IncrementalShadow.publicEntry(name, publicName,
                 entry.requestedPos);
           }
-          generateImplementation(auditApi, module, outputDir, scratch);
+          generateImplementation(auditApi, module, outputDir, scratch,
+            mapOutputDir);
         });
       }
       endAuditTimer();
@@ -1129,7 +1154,7 @@ class Generator {
     // request checks (G3); otherwise this returns at once.
     final endRecordsTimer = timer('genes.records.store');
     ModuleRequest.programCommitted(api.types, api.main, outputFile,
-      unwrappedApi);
+      unwrappedApi, mapOutputFile);
     endRecordsTimer();
   }
 
@@ -1157,8 +1182,11 @@ class Generator {
    * `IncrementalShadow.previewEntry`).
    */
   static function generateModuleRequest(haxeApi: JSGenApi, outputFile: String,
-      output: String, outputTransaction: OutputTransaction,
-      target: String): Void {
+      output: String, outputTransaction: OutputTransaction, target: String,
+      ?sourceMapOutputFile: String): Void {
+    final mapOutputFile = sourceMapOutputFile != null ? sourceMapOutputFile : outputFile;
+    final mapOutputDir = Path.directory(mapOutputFile);
+    final sourceMapFolder = ModuleRequest.absoluteFolder(mapOutputFile);
     final started = haxe.Timer.stamp();
     final endRootsTimer = timer('genes.module.roots');
     // The roots of dead-code elimination must not reach any printer.
@@ -1463,7 +1491,8 @@ class Generator {
     if (module != null && emits) {
       final endImplementationTimer = timer('genes.emit.implementation');
       IncrementalShadow.enter(target, Emit);
-      generateImplementation(api, module, outputDir, outputTransaction);
+      generateImplementation(api, module, outputDir, outputTransaction,
+        mapOutputDir);
       // As in a full request: the runtime requests of the printed module,
       // for the cache entry that an accepted preview stores.
       if (IncrementalShadow.recording()) {
@@ -1490,6 +1519,7 @@ class Generator {
       emits: emits,
       exposed: exposed,
       outputFolder: outputFolder,
+      sourceMapFolder: sourceMapFolder,
       hasMain: hasMain,
       steps: steps,
       runtimeRequests: runtimeRequests
@@ -1816,13 +1846,17 @@ class Generator {
   }
 
   static function generateImplementation(api: JSGenApi, module: Module,
-      outputDir: String, outputTransaction: OutputTransaction) {
+      outputDir: String, outputTransaction: OutputTransaction,
+      ?sourceMapOutputDir: String) {
     // Validate exact module bindings before this module opens even a staged
     // writer. OutputTransaction still protects earlier staged modules if a
     // later module fails, while the diagnostic points at the source metadata.
     module.moduleFunctionPlan;
+    final mapDir = sourceMapOutputDir != null ? sourceMapOutputDir : outputDir;
     final basePath = joinOutputPath(outputDir, module.path);
+    final mapBasePath = joinOutputPath(mapDir, module.path);
     final path = basePath + Genes.outExtension;
+    final mapPath = mapBasePath + Genes.outExtension;
     final ctx = module.createContext(api);
     final moduleEmitter = switch haxe.macro.Context.defined('genes.ts') {
       case true:
@@ -1838,13 +1872,15 @@ class Generator {
           // written first, so the component file knows what to import.
           final fieldsPath = ReactRefreshModulePlan.fieldsPath(basePath,
             Genes.outExtension);
+          final mapFieldsPath = ReactRefreshModulePlan.fieldsPath(mapBasePath,
+            Genes.outExtension);
           fieldsEmitter = new TsModuleEmitter(module.createContext(api),
             outputTransaction.writer(fieldsPath));
           fieldsEmitter.deferJsxConsumptionValidation();
           fieldsEmitter.emitTsModule(module, importExtension, Fields);
           #if (debug || js_source_map)
           fieldsEmitter.emitSourceMap(fieldsPath + '.map', true,
-            outputTransaction);
+            outputTransaction, mapFieldsPath + '.map');
           #end
           fieldsEmitter.finish();
           part = Components(fieldsEmitter.reactRefreshBindings());
@@ -1865,22 +1901,26 @@ class Generator {
         emitter;
     }
     #if (debug || js_source_map)
-    moduleEmitter.emitSourceMap(path + '.map', true, outputTransaction);
+    moduleEmitter.emitSourceMap(path + '.map', true, outputTransaction,
+      mapPath + '.map');
     #end
     moduleEmitter.finish();
   }
 
   #if dts
   static function generateDefinition(api: JSGenApi, module: Module,
-      outputDir: String, outputTransaction: OutputTransaction) {
+      outputDir: String, outputTransaction: OutputTransaction,
+      ?sourceMapOutputDir: String) {
+    final mapDir = sourceMapOutputDir != null ? sourceMapOutputDir : outputDir;
     final definition = joinOutputPath(outputDir, module.path) + '.d.ts';
+    final mapDefinition = joinOutputPath(mapDir, module.path) + '.d.ts';
     final ctx = module.createContext(api);
     final definitionEmitter = new DefinitionEmitter(ctx,
       outputTransaction.writer(definition));
     definitionEmitter.emitDefinition(module);
     #if (debug || js_source_map)
     definitionEmitter.emitSourceMap(definition + '.map', true,
-      outputTransaction);
+      outputTransaction, mapDefinition + '.map');
     #end
     definitionEmitter.finish();
   }
@@ -2135,8 +2175,12 @@ class Generator {
       || Context.defined(OUTPUT_DESCRIPTOR_DEFINE);
     final overrideValue = switch descriptorRead {
       case null: Context.definedValue(OUTPUT_DEFINE);
-      case Right(path): path;
+      case Right(descriptor): descriptor.output;
       case Left(_): null;
+    }
+    final requestedSourceMapOutput = switch descriptorRead {
+      case Right(descriptor): descriptor.sourceMapOutput;
+      default: null;
     }
     final requestedOutput = switch overrideValue {
       case null:
@@ -2151,6 +2195,8 @@ class Generator {
         // the public host contract.
         validateOutputDescriptor(descriptorRead);
         validateConfiguredOutput(requestedOutput);
+        if (requestedSourceMapOutput != null)
+          validateConfiguredOutput(requestedSourceMapOutput);
         return;
       }
       if (!overridePresent) {
@@ -2182,7 +2228,10 @@ class Generator {
     Compiler.setOutput(compilerSentinelFile);
     validateOutputDescriptor(descriptorRead);
     validateConfiguredOutput(requestedOutput);
+    if (requestedSourceMapOutput != null)
+      validateConfiguredOutput(requestedSourceMapOutput);
     configuredOutputFile = requestedOutput;
+    configuredSourceMapOutputFile = requestedSourceMapOutput;
     configuredOutputOverridePresent = Context.defined(OUTPUT_DEFINE);
     configuredOutputOverride = Context.definedValue(OUTPUT_DEFINE);
     configuredOutputDescriptor = Context.definedValue(OUTPUT_DESCRIPTOR_DEFINE);
@@ -2190,20 +2239,25 @@ class Generator {
   }
 
   /**
-   * Returns the output path that `-D genes.output_descriptor` names, the
+   * Returns the output paths that `-D genes.output_descriptor` names, the
    * reason why it cannot be read, or `null` when the define is absent.
    *
    * Why: the define value is only the path of the descriptor, so that it
    * stays the same for every request of a development session (see
-   * `OUTPUT_DESCRIPTOR_DEFINE`). The path of this request is in the file.
+   * `OUTPUT_DESCRIPTOR_DEFINE`). The paths of this request are in the file.
    * The answer is a value, not an error: `isolateCompilerOutput` must first
    * move Haxe's own output to the private sentinel, and then reports the
    * error through `validateOutputDescriptor`.
    *
-   * Example file: `genes.output-descriptor-v1`, a newline, and the base64
-   * text of `/project/.genes/dev/candidates/revision-3-ab/output/index.tsx`.
+   * Example file: `genes.output-descriptor-v1`, a newline, the base64 text of
+   * `/project/.genes/dev/candidates/revision-3-ab/output/index.tsx`, and
+   * optionally a third line with the base64 text of the published output path
+   * `/project/src-gen/index.tsx` used to compute relative source-map paths.
    */
-  static function readOutputDescriptor(): Null<haxe.ds.Either<String, String>> {
+  static function readOutputDescriptor(): Null<haxe.ds.Either<String, {
+    final output: String;
+    final sourceMapOutput: Null<String>;
+  }>> {
     if (!Context.defined(OUTPUT_DESCRIPTOR_DEFINE))
       return null;
     if (Context.defined(OUTPUT_DEFINE))
@@ -2221,20 +2275,33 @@ class Generator {
     final text = try sys.io.File.getContent(file) catch (_:haxe.Exception)
       return Left('the descriptor file "$file" cannot be read');
     final lines = text.split('\n');
-    if (lines.length != 3 || lines[0] != OUTPUT_DESCRIPTOR_HEADER
-      || lines[2] != '')
+    final hasSourceMapOutput = lines.length == 4 && lines[3] == '';
+    if (!((lines.length == 3 && lines[2] == '') || hasSourceMapOutput)
+      || lines[0] != OUTPUT_DESCRIPTOR_HEADER)
       return Left('the descriptor file "$file" is not a '
         + '$OUTPUT_DESCRIPTOR_HEADER file');
     final output = try haxe.crypto.Base64.decode(lines[1])
       .toString() catch (_:haxe.Exception) return
       Left('the descriptor file "$file" has no '
       + 'valid base64 output path');
-    return Right(output);
+    final sourceMapOutput: Null<String> = if (!hasSourceMapOutput) null else {
+      if (lines[2].length == 0)
+        return Left('the descriptor file "$file" has an empty source-map '
+          + 'output path');
+      try
+        haxe.crypto.Base64.decode(lines[2]).toString()
+      catch (_:haxe.Exception)
+        return Left('the descriptor file "$file" has no '
+          + 'valid base64 source-map output path');
+    };
+    return Right({output: output, sourceMapOutput: sourceMapOutput});
   }
 
   /** Reports an output descriptor that cannot be used, after the sentinel redirect. */
-  static function validateOutputDescriptor(read: Null<haxe.ds.Either<String,
-    String>>): Void {
+  static function validateOutputDescriptor(read: Null<haxe.ds.Either<String, {
+    final output: String;
+    final sourceMapOutput: Null<String>;
+  }>>): Void {
     switch read {
       case Left(reason):
         removeCompilerSentinel();

@@ -1351,6 +1351,35 @@ async function assertInvalidOutputOverride(
     mismatchedDescriptor,
     `genes.output-descriptor-v1\n${Buffer.from(invalidOutput).toString("base64")}\n`
   );
+  // Optional 3rd line (published source-map anchor) negative checks.
+  const emptyMapAnchorDescriptor = path.join(tempRoot, "descriptor", "empty-map-anchor.descriptor");
+  writeFileSync(
+    emptyMapAnchorDescriptor,
+    `genes.output-descriptor-v1\n${Buffer.from(descriptorOutput).toString("base64")}\n\n`
+  );
+  const badBase64MapAnchorDescriptor = path.join(
+    tempRoot,
+    "descriptor",
+    "bad-base64-map-anchor.descriptor"
+  );
+  writeFileSync(
+    badBase64MapAnchorDescriptor,
+    `genes.output-descriptor-v1\n${Buffer.from(descriptorOutput).toString("base64")}\nnot base64!\n`
+  );
+  const mismatchedMapAnchorDescriptor = path.join(
+    tempRoot,
+    "descriptor",
+    "mismatched-map-anchor.descriptor"
+  );
+  writeFileSync(
+    mismatchedMapAnchorDescriptor,
+    `genes.output-descriptor-v1\n${Buffer.from(descriptorOutput).toString("base64")}\n${Buffer.from(invalidOutput).toString("base64")}\n`
+  );
+  const extraLineDescriptor = path.join(tempRoot, "descriptor", "extra-line.descriptor");
+  writeFileSync(
+    extraLineDescriptor,
+    `genes.output-descriptor-v1\n${Buffer.from(descriptorOutput).toString("base64")}\n${Buffer.from(descriptorOutput).toString("base64")}\nextra\n`
+  );
   const failures = [
     {
       label: "valueless",
@@ -1427,6 +1456,42 @@ async function assertInvalidOutputOverride(
       },
       diagnostic: "GENES-OUTPUT-TARGET-002] The path",
       selectedOutput: invalidOutput
+    },
+    {
+      label: "output descriptor empty source-map anchor",
+      scenario: {
+        ...baseline,
+        defines: [`genes.output_descriptor=${emptyMapAnchorDescriptor}`]
+      },
+      diagnostic: "GENES-OUTPUT-TARGET-005",
+      selectedOutput: descriptorOutput
+    },
+    {
+      label: "output descriptor invalid base64 source-map anchor",
+      scenario: {
+        ...baseline,
+        defines: [`genes.output_descriptor=${badBase64MapAnchorDescriptor}`]
+      },
+      diagnostic: "GENES-OUTPUT-TARGET-005",
+      selectedOutput: descriptorOutput
+    },
+    {
+      label: "output descriptor source-map anchor profile mismatch",
+      scenario: {
+        ...baseline,
+        defines: [`genes.output_descriptor=${mismatchedMapAnchorDescriptor}`]
+      },
+      diagnostic: "GENES-OUTPUT-TARGET-002] The path",
+      selectedOutput: descriptorOutput
+    },
+    {
+      label: "output descriptor extra fourth line",
+      scenario: {
+        ...baseline,
+        defines: [`genes.output_descriptor=${extraLineDescriptor}`]
+      },
+      diagnostic: "GENES-OUTPUT-TARGET-005",
+      selectedOutput: descriptorOutput
     },
     {
       label: "late macro mutation",

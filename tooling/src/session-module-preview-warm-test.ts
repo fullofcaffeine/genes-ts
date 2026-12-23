@@ -191,11 +191,10 @@ function treeDigest(root: string): string[] {
   return entries;
 }
 
-/** Builds the current sources in a new Haxe process, at the depth of a session candidate. */
+/** Builds the current sources in a new Haxe process, at the depth of `src-gen/`. */
 function coldTree(label: string): string[] {
-  const coldParent = path.join(projectRoot, "cold");
-  const coldRoot = path.join(coldParent, "same", "depth", "as", "candidate");
-  rmSync(coldParent, { recursive: true, force: true });
+  const coldRoot = path.join(projectRoot, "cold");
+  rmSync(coldRoot, { recursive: true, force: true });
   const result = spawnSync(
     haxeExecutable,
     ["build.hxml", "--js", path.join(projectRoot, "cold-haxe-target", "compiler.js"), "-D", `genes.output=${path.join(coldRoot, "index.ts")}`],
@@ -203,7 +202,7 @@ function coldTree(label: string): string[] {
   );
   assert.equal(result.status, 0, `${label}: cold build failed\n${result.stdout}${result.stderr}`);
   const tree = treeDigest(coldRoot);
-  rmSync(coldParent, { recursive: true, force: true });
+  rmSync(coldRoot, { recursive: true, force: true });
   return tree;
 }
 
