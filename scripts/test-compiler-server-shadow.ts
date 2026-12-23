@@ -1736,6 +1736,30 @@ const edits: ReadonlyArray<Edit> = [
       "class Leaf2 {\n  public static var fableMixValueOnly = 1;\n")
   },
   {
+    // genes-f8vc.21: using two inline methods of one extern class (`inc.FableTwo`)
+    // as values in separate warm requests makes Haxe's `wrap_extern` prepend the
+    // second static ahead of the first on `FableTwo_Impl_` without updating
+    // `cl_restore`. Both requests, the first no-edit refresh of `cl_restore`,
+    // and the settled incremental no-edit request must match cold byte for byte.
+    id: "extern wrapper first inline method of a module (genes-f8vc.21)",
+    apply: () => edit("inc/Leaf2.hx", "class Leaf2 {",
+      "class Leaf2 {\n  public static function fableTwoOne(): Int {\n    final f = inc.FableTwo.one;\n    return f(3);\n  }\n")
+  },
+  {
+    id: "extern wrapper second inline method of the same module (genes-f8vc.21)",
+    apply: () => edit("inc/Leaf2.hx", "class Leaf2 {",
+      "class Leaf2 {\n  public static function fableTwoTwo(): Int {\n    final f = inc.FableTwo.two;\n    return f(3);\n  }\n")
+  },
+  {
+    id: "extern wrapper first no edit refreshes cl_restore (genes-f8vc.21)",
+    apply: () => {}
+  },
+  {
+    id: "extern wrapper second no edit settles incrementally (genes-f8vc.21)",
+    apply: () => {},
+    results: ["incremental"]
+  },
+  {
     // genes-f8vc.9.23, limit L3 of the round-3 review of genes-ts #244:
     // inc.ArgMetaMacro writes `@:ts.type("string")` on the local variable of
     // the argument `count` of inc.ArgMeta.show, which only the typed body of

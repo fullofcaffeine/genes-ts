@@ -2010,6 +2010,7 @@ class Generator {
           && requested.kind.match(Module(_));
         WarmMonomorphGuard.beginInit(warmServerRequest, isModuleRequest);
         WarmMacroDefinerGuard.beginInit(isModuleRequest);
+        WarmExternWrapperGuard.beginInit(warmServerRequest, isModuleRequest);
         TypeUtil.refreshCompilerTypes();
         genes.ts.TsBoundaryPlan.resetGeneration();
       }
@@ -2025,16 +2026,19 @@ class Generator {
         WarmMacroDefinerGuard.installCommitOnly();
         Context.onAfterTyping(_ -> AfterTypingPasses.endWaveUnwrap());
         // Share one `ref.get()` pass across `AfterTypingPasses`,
-        // `ModuleDirectivePlan`, `WarmMacroDefinerGuard`, and
-        // `WarmMonomorphGuard` in their exact original order; neither warm
-        // guard calls `Context.error` or relies on duplicate registration.
+        // `ModuleDirectivePlan`, `WarmMacroDefinerGuard`,
+        // `WarmMonomorphGuard`, and `WarmExternWrapperGuard` in their exact
+        // order; none of the warm guards calls `Context.error` or relies on
+        // duplicate registration.
         Context.onAfterTyping(types -> {
           if (!WarmMacroDefinerGuard.isEnabled()
-            && !WarmMonomorphGuard.isEnabled())
+            && !WarmMonomorphGuard.isEnabled()
+            && !WarmExternWrapperGuard.isEnabled())
             return;
           final unwrapped = AfterTypingPasses.unwrapWave(types);
           WarmMacroDefinerGuard.onAfterTypingUnwrapped(types, unwrapped);
           WarmMonomorphGuard.onAfterTypingUnwrapped(unwrapped);
+          WarmExternWrapperGuard.onAfterTypingUnwrapped(unwrapped);
         });
         // Module requests (G3) only; without the incremental define this
         // registers nothing. Registered here, after the other installers,

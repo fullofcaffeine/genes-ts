@@ -88,12 +88,13 @@ class AfterTypingClass {
     return instanceFields = type.fields.get();
   }
 
-  /** Returns the static fields in declaration order. Do not change the array. */
+  /** Returns the static fields in deterministic order. Do not change the array. */
   public function statics(): Array<ClassField> {
     final known = staticFields;
     if (known != null)
       return known;
-    return staticFields = type.statics.get();
+    return staticFields = genes.Module.orderedClassStatics(type, null,
+      instanceFields != null ? instanceFields.length == 0 : null);
   }
 
   /** Returns the constructor, or `null` when the class declares none. */
