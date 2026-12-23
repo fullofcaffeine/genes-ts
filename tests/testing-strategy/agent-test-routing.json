@@ -1678,6 +1678,63 @@
       ]
     },
     {
+      "id": "import-local-collision",
+      "packageScript": "test:import-local-collision",
+      "runnerToken": "scripts/dist/test-import-local-collision.js",
+      "tier": "focused",
+      "cost": "medium",
+      "axes": [
+        "genes-product"
+      ],
+      "profiles": [
+        "classic-esm",
+        "typescript"
+      ],
+      "evidence": [
+        "haxe-compile",
+        "generated-source",
+        "target-typecheck",
+        "runtime",
+        "source-map"
+      ],
+      "ownerPaths": [
+        "scripts/test-import-local-collision.ts",
+        "tests/import-local-collision"
+      ],
+      "proves": "An authored local with the name of an import binding or a same-module direct function or value that its function or a nested closure reads gets the next suffix in both profiles, the suffix skips every Haxe local name of its member, and the import line and unrelated locals keep their names.",
+      "doesNotProve": "The fixture does not cover a host global or a compiler-created binding.",
+      "owners": [
+        "scripts/test-import-local-collision.ts",
+        "tests/import-local-collision"
+      ],
+      "families": [
+        "compiler",
+        "generated-output",
+        "typescript",
+        "runtime"
+      ],
+      "capabilities": [
+        "haxe-compile",
+        "generated-source",
+        "target-typecheck",
+        "runtime",
+        "source-map"
+      ],
+      "ring": "R0",
+      "size": "medium",
+      "alwaysRun": false,
+      "timeoutSeconds": 600,
+      "historicalDurationMs": null,
+      "cacheMode": "warm-allowed",
+      "command": "yarn test:import-local-collision",
+      "artifacts": [
+        ".tmp/test-evidence/test-plan/import-local-collision.log"
+      ],
+      "remoteJobs": [
+        "genes-ts"
+      ]
+    },
+    {
       "id": "dynamic-import-policy",
       "packageScript": "test:dynamic-import-policy",
       "runnerToken": "scripts/dist/test-dynamic-import-policy.js",
@@ -3757,6 +3814,10 @@
           "when": "a compiler-created local must avoid runtime roots, fixed dynamic-import locals, or opaque target syntax"
         },
         {
+          "gate": "import-local-collision",
+          "when": "an authored local can share a name with an import or same-module direct binding that its function or a closure reads"
+        },
+        {
           "gate": "dual-output-semantics",
           "when": "the same Haxe construct can affect both implementation profiles"
         },
@@ -3924,6 +3985,10 @@
         {
           "gate": "lexical-binding-use-plan",
           "when": "an exact projected import or host binding affects lexical collision planning"
+        },
+        {
+          "gate": "import-local-collision",
+          "when": "an authored local can share a name with an import or same-module direct binding that its function or a closure reads"
         },
         {
           "gate": "binding-identity",

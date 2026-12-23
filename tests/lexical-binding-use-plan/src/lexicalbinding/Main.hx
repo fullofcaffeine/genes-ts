@@ -6,6 +6,7 @@ import lexicalbinding.DirectTarget.setStateFunction;
 import lexicalbinding.DirectTarget.setStateValue;
 import lexicalbinding.DynamicCases.nestedDynamicBindings;
 import lexicalbinding.QueryCases.retainQueryCases;
+import lexicalbinding.RootSearchCases.retainRootSearchCases;
 import lexicalbinding.StructuralClassCases.retainStructuralClassCases;
 import lexicalbinding.StructuralEnumCases.retainStructuralEnumCases;
 
@@ -78,6 +79,7 @@ class Main {
     deepFour();
     deepEight();
     retainQueryCases();
+    retainRootSearchCases();
     retainStructuralClassCases();
     retainStructuralEnumCases();
   }

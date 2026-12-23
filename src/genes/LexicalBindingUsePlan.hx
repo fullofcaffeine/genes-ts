@@ -151,7 +151,9 @@ final class LexicalBindingRequest {
  * each function on a synthetic use path once without rescanning function
  * bodies. Dynamic-import tokens form a scoped environment and take precedence
  * over static dependencies. The plan is built only after a consumer explicitly
- * requests synthetic-name hygiene.
+ * requests synthetic-name hygiene, or when `NamePlan` finds an authored local
+ * with the name of one of the module's import bindings or of one of its own
+ * direct functions or values.
  */
 @:allow(genes.LexicalBindingRequest)
 @:allow(genes.LexicalBindingUsePlanBuilder)
@@ -169,6 +171,7 @@ final class LexicalBindingUsePlan {
   final rootIndexes: Map<String, Map<String, Array<Int>>> = [];
   #if genes.lexical_binding_inventory
   var queryProbes: Array<QueryInventoryProbe> = [];
+  var rootSearchSteps = 0;
   #end
 
   public static function build(module: Module): LexicalBindingUsePlan {
@@ -219,6 +222,31 @@ final class LexicalBindingUsePlan {
     return new LexicalBindingRequest(this, declarationScope, useScopes);
   }
 
+  /**
+   * Whether a local of `func` named `name` would hide a runtime binding.
+   *
+   * Why: an authored local has a `TVar`, so `NamePlan` names it without a
+   * synthetic-binding request. But a `let` or `const` local hides every outer
+   * binding of the same name in its block and in each closure inside it. If
+   * the function also reads an import binding or a same-module direct binding
+   * of that name, the read reaches the local instead; before the local's
+   * initialization it throws.
+   *
+   * What: true when the profile's projection reads a runtime root `name`
+   * anywhere in `func`, including its switch cases and nested closures.
+   * `func == null` means a local outside every function: the module scope.
+   *
+   * How: one interval test on the precomputed root index. A whole function is
+   * a conservative scope for a local in one of its blocks. A function this
+   * plan did not visit falls back to the module scope, which can only rename
+   * a local, never keep a hiding name.
+   */
+  public function functionReadsRuntimeRoot(func: Null<TFunc>, name: String,
+      profile: LexicalBindingProfile): Bool {
+    final scopeId = func == null ? null : functionScopes.get(func);
+    return hasRuntimeRoot(scopeId == null ? 0 : scopeId, name, profile);
+  }
+
   /** Returns immutable operation counts for focused complexity evidence. */
   public function counts(): LexicalBindingUseCounts {
     return {
@@ -237,8 +265,18 @@ final class LexicalBindingUsePlan {
     final roots = rootIndex(profile);
     final names = [for (name in roots.keys()) name];
     names.sort(compareStrings);
-    for (name in names)
-      descriptions.push('root:$name:' + roots.get(name).join(","));
+    for (name in names) {
+      final entries = roots.get(name);
+      descriptions.push('root:$name:' + entries.join(","));
+      var most = 0;
+      for (scope in scopes) {
+        rootSearchSteps = 0;
+        hasRuntimeRoot(scope.id, name, profile);
+        if (rootSearchSteps > most)
+          most = rootSearchSteps;
+      }
+      descriptions.push('root-search:$name:' + entries.length + ':$most');
+    }
     for (scope in scopes)
       if (scope.opaque)
         descriptions.push('opaque:'
@@ -447,10 +485,30 @@ final class LexicalBindingUsePlan {
     if (entries == null)
       return false;
     final declaration = scopes[declarationScopeId];
-    for (entry in entries)
-      if (entry >= declaration.entry && entry <= declaration.exit)
-        return true;
-    return false;
+    final first = firstEntryFrom(entries, declaration.entry);
+    return first < entries.length && entries[first] <= declaration.exit;
+  }
+
+  /**
+   * Index of the first of the sorted `entries` that is at least `from`, or
+   * `entries.length`. A halving search: name planning asks once for each
+   * function that declares a local with the name of a binding, so a linear
+   * search would make the work quadratic in a large generated module.
+   */
+  function firstEntryFrom(entries: Array<Int>, from: Int): Int {
+    var low = 0;
+    var high = entries.length;
+    while (low < high) {
+      #if genes.lexical_binding_inventory
+      rootSearchSteps++;
+      #end
+      final middle = (low + high) >> 1;
+      if (entries[middle] < from)
+        low = middle + 1;
+      else
+        high = middle;
+    }
+    return low;
   }
 
   function hasFixedBindingOnUsePath(declarationScopeId: Int,
@@ -503,10 +561,16 @@ final class LexicalBindingUsePlan {
         continue;
       if (!result.exists(root))
         result.set(root, []);
-      final entry = scopes[occurrence.scopeId].entry;
-      final entries = result.get(root);
-      if (entries.length == 0 || entries[entries.length - 1] != entry)
-        entries.push(entry);
+      result.get(root).push(scopes[occurrence.scopeId].entry);
+    }
+    // Occurrences come in visit order, and an outer scope continues after its
+    // inner ones. The search needs each entry once, in ascending order.
+    for (name => entries in result) {
+      entries.sort((left, right) -> left - right);
+      result.set(name, [
+        for (index in 0...entries.length)
+          if (index == 0 || entries[index - 1] != entries[index]) entries[index]
+      ]);
     }
     rootIndexes.set(key, result);
     return result;

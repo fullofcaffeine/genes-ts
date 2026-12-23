@@ -438,7 +438,11 @@ class Module {
     return localBindingPlan;
   }
 
-  /** Builds lexical runtime authority only for a synthetic-name consumer. */
+  /**
+   * Builds lexical runtime authority only for a synthetic-name consumer, or
+   * for a local that has the name of one of this module's import bindings or
+   * direct functions or values.
+   */
   public function requestLexicalBindingUsePlan(): LexicalBindingUsePlan {
     if (lexicalBindingUsePlanCache == null) {
       lexicalBindingUsePlanCache = LexicalBindingUsePlan.build(this);

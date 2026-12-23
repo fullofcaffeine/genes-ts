@@ -217,6 +217,18 @@ function assertInventory(lines: ReadonlyArray<string>): void {
     "Compiler-owned dynamic-import setup must not make a lazy scope opaque"
   );
 
+  for (const profile of ["classic", "typescript"]) {
+    const prefix = `${inventoryPrefix}RootSearchCases:${profile}:root-search:setStateValue:`;
+    const line = lines.find((candidate) => candidate.startsWith(prefix));
+    ok(line !== undefined, `Missing ${profile} root search count`);
+    const [entries, steps] = line.slice(prefix.length).split(":").map(Number);
+    strictEqual(entries, 34, "33 closures and their function read the binding");
+    ok(
+      steps > 0 && steps <= Math.ceil(Math.log2(entries + 1)),
+      `One root lookup visited ${steps} of ${entries} reads`
+    );
+  }
+
   const four = counts(lines, "DeepFour");
   const eight = counts(lines, "DeepEight");
   deepStrictEqual(four, { expressions: 29, scopes: 6 });
