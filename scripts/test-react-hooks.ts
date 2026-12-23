@@ -869,9 +869,20 @@ for (const [profile, extension, typed] of [
   ["jsx", "jsx", false]
 ] as const) {
   const signup = source(`out/${profile}/react_hooks/Signup.${extension}`);
+  // DependencyPlan keeps typed declaration/expression first-encounter order
+  // within one coalesced module request: namedBoundary (Suspense) precedes
+  // useVisitorCount (useSyncExternalStore), useInstantSignup (useActionState),
+  // and SignupForm (useId).
   ok(signup.includes(
-    'import {useSyncExternalStore, useActionState, useId, Suspense} from "react"'
-  ), `${profile} imports the four React items directly`);
+    'import {Suspense, useSyncExternalStore, useActionState, useId} from "react"'
+  ), `${profile} imports the four React items directly in first-encounter order`);
+  strictEqual(
+    signup.match(/^import \{[^}]+\} from "react"$/gm)?.length,
+    1,
+    `${profile} coalesces the four React named bindings into one import`
+  );
+  ok(!signup.includes("ReactHookBindings"),
+    `${profile} emits no internal ReactHookBindings import`);
   ok(signup.includes(
     "useSyncExternalStore(Signup_Fields_.subscribeVisitors, " +
       "Signup_Fields_.readVisitors, Signup_Fields_.readServerVisitors)"

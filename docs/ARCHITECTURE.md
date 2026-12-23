@@ -1146,7 +1146,9 @@ for a newcomer-oriented host example.
 - Runtime module-request order is an explicit immutable array keyed by
   internal/external identity, path, and optional loader attribute. Printers do
   not infer evaluation order from a path-grouped map. Equal requests coalesce
-  at first occurrence, and a real binding can satisfy an earlier bare request.
+  at first occurrence, named bindings within one request keep their typed
+  traversal first-encounter order, and a real binding can satisfy an earlier
+  bare request.
 - Import identity is not the generated local word. A module request identifies
   which module is loaded; an export selector distinguishes default, named, and
   namespace values; a local intent records the preferred identifier; and a

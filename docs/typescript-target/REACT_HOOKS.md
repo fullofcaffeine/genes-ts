@@ -242,7 +242,7 @@ function SignupPage():Element {
 The generated TypeScript calls React directly:
 
 ```ts
-import {useSyncExternalStore, useActionState, useId, Suspense} from "react";
+import {useId, useSyncExternalStore, useActionState, Suspense} from "react";
 
 const emailId: string = useId();
 const signup: UseActionStateResult<Signup, FormData> =
