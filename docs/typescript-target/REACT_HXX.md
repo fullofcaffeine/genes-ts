@@ -1242,6 +1242,25 @@ prop/child mutation, including mutation through a marker-bound alias, with
 coverage is explicit and extensible; it is not a claim that every third-party
 JSX namespace is built in.
 
+### `null` inside a prop object
+
+A `null` inside an inline object or list takes its type from the prop:
+
+```haxe
+typedef Details = {final note:Null<String>; final ratio:Float;}
+
+<Panel details={{note: null, ratio: 1.0}} />
+```
+
+When the field does not accept `null`, the error points at that `null` and names
+the field. A cast `null` is still rejected. So is a plain `null` in the same
+object or list as a `Dynamic` value or a cast without a type.
+
+In a generic component, the declared type can be `Null<T>`, where `T` is the
+component's type parameter. Write the prop that fixes the type parameter before the prop with the
+`null`. When only the same object fixes it, or inside an `inline` function with
+type parameters of its own, put the object in a typed local variable.
+
 ### Style objects
 
 `style` takes every property of React's own `CSSProperties` type, with vendor
@@ -1284,6 +1303,16 @@ typedef CardProps = {
 
 static function Card(props: CardProps): Element
   return <div {...props}>card</div>;
+```
+
+A component can also take the style properties as props of its own, with a type
+that extends `CSSProperties`. Such a prop can be missing, but it cannot be
+`null`. Convert a `Null<String>` first:
+
+```haxe
+typedef BoxProps = {> CSSProperties, @:optional final label: String;}
+
+<Box color={Undefinable.fromNullable(color)} />
 ```
 
 Write a style object inside markup. Elsewhere, a value of the type

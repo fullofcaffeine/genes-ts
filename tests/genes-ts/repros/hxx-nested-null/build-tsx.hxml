@@ -1,0 +1,6 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/hxx-nested-null/src
+-main Main
+-D genes.ts
+-D genes.ts.jsx_import_source=react
+-js tests/genes-ts/repros/hxx-nested-null/out/tsx/index.tsx
