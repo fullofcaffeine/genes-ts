@@ -2450,19 +2450,28 @@ private class TsBoundaryPlanBuilder {
       source: TypedExpr, actualType: Type): Bool {
     if (isUnknownType(actualType))
       return false;
-    final actualShell = resolveProjectionShell(actualType);
-    if (actualShell != null) {
+    var currentActual = NullishContract.forType(expected)
+      .haxeAllowsNull ? stripAllHaxeNull(actualType) : actualType;
+    var repDepth = 0;
+    while (repDepth < 8) {
+      final actualShell = resolveProjectionShell(currentActual);
+      if (actualShell == null)
+        break;
       switch actualShell {
         case TAbstract(abRef, params):
           final ab = abRef.get();
-          if (!ab.meta.has(":coreType")) {
-            final underlying = TypeTools.applyTypeParameters(ab.type,
-              ab.params, params);
-            if (!isAnyTarget(underlying) && !isUnknownType(underlying)
-              && isTypeScriptTypeAssignable(expected, underlying, false, 0))
-              return true;
-          }
+          if (ab.meta.has(":coreType"))
+            break;
+          final underlying = TypeTools.applyTypeParameters(ab.type, ab.params,
+            params);
+          if (isAnyTarget(underlying) || isUnknownType(underlying))
+            break;
+          if (isTypeScriptTypeAssignable(expected, underlying, false, 0))
+            return true;
+          currentActual = underlying;
+          repDepth++;
         default:
+          break;
       }
     }
     switch source.expr {
@@ -2605,6 +2614,15 @@ private class TsBoundaryPlanBuilder {
           depth + 1)
           || isTypeScriptTypeAssignable(right, actual, allowOmittedOptional,
             depth + 1);
+      case TAbstract(_, _):
+        final unionArms = jsxUnionMembers(expectedShell);
+        if (unionArms != null) {
+          for (arm in unionArms)
+            if (isTypeScriptTypeAssignable(arm, actual, allowOmittedOptional,
+              depth + 1, literalFields))
+              return true;
+          return false;
+        }
       default:
     }
     switch actualShell {
@@ -2614,6 +2632,14 @@ private class TsBoundaryPlanBuilder {
       }, [left, right]):
         return isTypeScriptTypeAssignable(expected, left, false, depth + 1)
           && isTypeScriptTypeAssignable(expected, right, false, depth + 1);
+      case TAbstract(_, _):
+        final unionArms = jsxUnionMembers(actualShell);
+        if (unionArms != null) {
+          for (arm in unionArms)
+            if (!isTypeScriptTypeAssignable(expected, arm, false, depth + 1))
+              return false;
+          return true;
+        }
       default:
     }
 
@@ -3958,8 +3984,8 @@ private class TsBoundaryPlanBuilder {
       case [TAnonymous(expectedRef), TAnonymous(actualRef)]:
         final expectedAnon = expectedRef.get();
         final actualAnon = actualRef.get();
-        if (!isStructuralAnonymous(expectedAnon.status)
-          || !isStructuralAnonymous(actualAnon.status))
+        if (!isClosedStructuralAnonymous(expectedAnon.status)
+          || !isClosedStructuralAnonymous(actualAnon.status))
           return false;
         final actualByName = new Map<String, ClassField>();
         for (field in actualAnon.fields)
@@ -4100,14 +4126,6 @@ private class TsBoundaryPlanBuilder {
     return true;
   }
 
-  static function isTransparentPlainAbstract(ab: AbstractType): Bool {
-    return !ab.meta.has(":coreType")
-      && !hasBaseTypeOverride(ab)
-      && !isClosedEnumAbstract(ab)
-      && !(ab.module == "genes.ts.Undefinable" && ab.name == "Undefinable")
-      && !(ab.module == "genes.ts.Unknown" && ab.name == "Unknown");
-  }
-
   public static function isLiteralBearingSource(expression: TypedExpr): Bool {
     return switch expression.expr {
       case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
@@ -4213,68 +4231,6 @@ private class TsBoundaryPlanBuilder {
     };
   }
 
-  /**
-   * Unwraps transparent non-overridden `TType` alias chains while preserving
-   * `@:ts.type` / `@:genes.type` typedefs, `TAbstract` shells, and the
-   * innermost `TType` wrapping an anonymous structure.
-   */
-  static function resolveProjectionShell(type: Type, depth = 0): Null<Type> {
-    if (depth > MAX_TYPE_DEPTH)
-      return null;
-    final shell = resolveBoundaryShell(type);
-    if (shell == null)
-      return null;
-    return switch shell {
-      case TType(defRef, params):
-        final def = defRef.get();
-        if (hasBaseTypeOverride(def)) shell else {
-          final body = resolveBoundaryShell(TypeTools.applyTypeParameters(def.type,
-            def.params, params));
-          if (body == null)
-            null
-          else
-            switch body {
-              case TType(_, _) | TAbstract(_, _):
-                resolveProjectionShell(body, depth + 1);
-              default:
-                shell;
-            }
-        }
-      default:
-        shell;
-    };
-  }
-
-  /**
-   * Extracts the innermost `DefType` whose direct body is an anonymous
-   * structure so `SignatureCache.getAnonFieldTsType` and
-   * `getAnonFieldSourceType` look up extended-typedef specializations under
-   * the exact owner recorded in `onAfterTyping`.
-   */
-  static function extractTypedefOwner(type: Type, depth = 0): Null<DefType> {
-    if (depth > MAX_TYPE_DEPTH)
-      return null;
-    final shell = resolveBoundaryShell(type);
-    if (shell == null)
-      return null;
-    return switch shell {
-      case TType(defRef, params):
-        final def = defRef.get();
-        final body = resolveBoundaryShell(TypeTools.applyTypeParameters(def.type,
-          def.params, params));
-        if (body == null) null else switch body {
-          case TType(_, _):
-            extractTypedefOwner(body, depth + 1);
-          case TAnonymous(_):
-            def;
-          default:
-            null;
-        }
-      default:
-        null;
-    };
-  }
-
   static function hasSpecialShellProjection(shell: Type): Bool {
     return switch shell {
       case TType(defRef, _):
@@ -4290,63 +4246,7 @@ private class TsBoundaryPlanBuilder {
     };
   }
 
-  static function hasBaseTypeOverride(type: BaseType): Bool {
-    return type.meta.has(":ts.type") || type.meta.has(":genes.type");
-  }
-
-  static function isClosedEnumAbstract(ab: AbstractType): Bool {
-    return genes.dts.TypeEmitter.enumAbstractLiteralUnion(ab) != null
-      || SignatureCache.getEnumAbstractTsType(ab) != null;
-  }
-
-  static function isAnyTarget(type: Type, depth = 0): Bool {
-    if (depth > MAX_TYPE_DEPTH)
-      return false;
-    return switch type {
-      case TDynamic(_):
-        true;
-      case TMono(reference):
-        final inner = reference.get();
-        inner == null ? true : isAnyTarget(inner, depth + 1);
-      case TLazy(resolve):
-        isAnyTarget(resolve(), depth + 1);
-      case TType(defRef, params):
-        final def = defRef.get();
-        final overrideType = TypeUtil.stringMetadata(def.meta,
-          ":ts.type") ?? TypeUtil.stringMetadata(def.meta, ":genes.type");
-        if (overrideType != null) overrideType == "any" else
-          isAnyTarget(TypeTools.applyTypeParameters(def.type, def.params,
-            params),
-          depth
-          + 1);
-      case TAbstract(abRef, params):
-        final ab = abRef.get();
-        final overrideType = TypeUtil.stringMetadata(ab.meta,
-          ":ts.type") ?? TypeUtil.stringMetadata(ab.meta, ":genes.type");
-        if (overrideType != null) overrideType == "any" else
-          if (ab.pack.length == 0
-          && (ab.name == "Int" || ab.name == "Float" || ab.name == "Bool"
-            || ab.name == "Void")) false else if (ab.pack.length == 0
-          && ab.name == "Null" && params.length == 1) isAnyTarget(params[0],
-            depth + 1) else if (ab.module == "js.lib.Symbol"
-          && ab.name == "Symbol") false else if (ab.meta.has(":coreType"))
-            true else if (isClosedEnumAbstract(ab)) false else
-            isAnyTarget(TypeTools.applyTypeParameters(ab.type, ab.params,
-              params),
-          depth
-          + 1);
-      case TAnonymous(anonRef):
-        for (field in anonRef.get().fields)
-          if (StringTools.startsWith(field.name, "__")
-            || StringTools.startsWith(field.name, "_hx_"))
-            return true;
-        false;
-      default:
-        false;
-    };
-  }
-
-  static function isStructuralAnonymous(status: AnonStatus): Bool {
+  static function isClosedStructuralAnonymous(status: AnonStatus): Bool {
     return switch status {
       case AClosed | AConst | AExtend(_):
         true;
