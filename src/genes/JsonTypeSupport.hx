@@ -150,9 +150,9 @@ class JsonTypeSupport {
  * to the answer: one for abstracts, one for typedefs. Haxe allows one
  * declaration for each path, and does not rename abstracts or typedefs, so
  * the path names one declaration. Only completed answers are stored: a
- * "yes" at any depth, and a "no" only after a search that started at that
- * declaration (see `JsonTypeQuery.searchDefinition`). Such an answer does
- * not depend on the module that asked.
+ * "yes" for each declaration on the way to a helper, and a "no" only after a
+ * complete search found nothing (see `JsonTypeQuery.uses`). Such an answer
+ * does not depend on the module that asked.
  *
  * How: `Generator` creates one for each `generate` call and gives it to its
  * modules through `ModuleContext`, like `JsxProviderSchemaCatalog`. Nothing
@@ -181,10 +181,14 @@ class JsonTypeDefinitionAnswers {
  * expression dominated production compile time.
  *
  * How: completed definitions use the same exact declaration key as the
- * recursion guard. Generic arguments are always searched before that shared
- * result. A cycle edge returns false, but a nested false result is not cached
- * because an active ancestor can still find JSON in another branch. A true
- * result and an outermost completed false result are both safe to reuse.
+ * visited set. Generic arguments are always searched before that shared result.
+ * The question is only whether a helper can be reached, so one search reads
+ * each declaration once, in any order. `search` does not follow a declaration
+ * into its underlying type; it puts the declaration on the waiting list, and
+ * `uses` works through that list. A chain of many types that refer to each
+ * other therefore needs no deep stack: the macro interpreter of Haxe stops at
+ * 1,000 calls inside each other. When the list ends without a match, no
+ * declaration on it reaches JSON, so all of them get the answer false.
  *
  * Cost: the search runs for the type of every typed expression, more than a
  * million times in a large application. A type holds a reference to its
@@ -206,18 +210,53 @@ private class JsonTypeQuery {
   static inline final JSON_HELPER_PACKAGE = 'genes.ts.';
 
   final completed: JsonTypeDefinitionAnswers;
-  final activeAbstracts = new Map<String, Bool>();
-  final activeTypedefs = new Map<String, Bool>();
-  var activeDefinitionCount = 0;
+  final visitedAbstracts = new Map<String, Bool>();
+  final visitedTypedefs = new Map<String, Bool>();
+
+  /** The declarations that the present search visits, in the order found. */
+  final waiting: Array<WaitingDefinition> = [];
+
+  /** The declaration whose underlying type is searched now. */
+  var current: Null<WaitingDefinition> = null;
 
   public function new(?answers: JsonTypeDefinitionAnswers) {
     completed = answers != null ? answers : new JsonTypeDefinitionAnswers();
   }
 
   public function uses(type: Type): Bool {
-    return search(type);
+    var found = search(type);
+    // Most types name only declarations with a kept answer.
+    if (waiting.length == 0)
+      return found;
+
+    var next = 0;
+    while (!found && next < waiting.length) {
+      current = waiting[next++];
+      found = search(current.underlyingType());
+    }
+    if (found) {
+      // Each declaration on the way to the helper reaches it. The others on
+      // the list are not searched to the end, so they get no answer.
+      while (current != null) {
+        current.answers.set(current.path, true);
+        current = current.namedBy;
+      }
+    } else {
+      for (definition in waiting)
+        definition.answers.set(definition.path, false);
+    }
+    current = null;
+    waiting.resize(0);
+    visitedAbstracts.clear();
+    visitedTypedefs.clear();
+    return found;
   }
 
+  /**
+   * Returns whether `type` itself names a JSON helper or a declaration that
+   * is known to reach one, and puts each declaration without an answer on the
+   * waiting list.
+   */
   function search(type: Type): Bool {
     if (type == null)
       return false;
@@ -225,8 +264,8 @@ private class JsonTypeQuery {
       case TAbstract(ref, params): final path = ref.toString(); (mayBeInJsonHelperModule(path)
           && JsonTypeSupport.isJsonTypeModule(ref.get()
             .module)) || searchTypes(params) || searchDefinition(completed.abstracts,
-          activeAbstracts, path, () -> ref.get()
-          .type);
+          visitedAbstracts, path,
+          () -> ref.get().type);
       case TInst(ref, params): (mayBeInJsonHelperModule(ref.toString())
           && JsonTypeSupport.isJsonTypeModule(ref.get()
             .module)) || searchTypes(params);
@@ -236,7 +275,7 @@ private class JsonTypeQuery {
       case TType(ref, params): final path = ref.toString(); (mayBeInJsonHelperModule(path)
           && JsonTypeSupport.isJsonTypeModule(ref.get()
             .module)) || searchTypes(params) || searchDefinition(completed.typedefs,
-          activeTypedefs, path, () -> ref.get()
+          visitedTypedefs, path, () -> ref.get()
           .type);
       case TAnonymous(_.get() => anonymous):
         searchFields(anonymous.fields);
@@ -310,34 +349,48 @@ private class JsonTypeQuery {
   }
 
   /**
-   * Returns whether the underlying type of one abstract or typedef uses a
-   * JSON helper, and keeps each safe result.
+   * Answers for one abstract or typedef from the kept answers. When there is
+   * none, puts the declaration on the waiting list and returns false for now;
+   * `uses` searches its underlying type later.
    *
-   * `completedAnswers` and `activePaths` are the maps for the kind of the
-   * declaration (abstract or typedef); `path` is its dotted path. Haxe
-   * allows one abstract and one typedef for each path, so two declarations
-   * never share a key. `underlyingType` reads the type from the declaration.
-   * It is called only when no result is kept and the declaration is not
-   * already on the search path, because that read is the expensive step.
+   * `answers` and `visited` are the maps for the kind of the declaration
+   * (abstract or typedef); `path` is its dotted path. Haxe allows one abstract
+   * and one typedef for each path, so two declarations never share a key.
+   * `underlyingType` reads the type from the declaration. `uses` calls it at
+   * most once for each declaration in one search, because that read is the
+   * expensive step.
    */
-  function searchDefinition(completedAnswers: Map<String, Bool>,
-      activePaths: Map<String, Bool>, path: String,
+  function searchDefinition(answers: Map<String, Bool>,
+      visited: Map<String, Bool>, path: String,
       underlyingType: () -> Type): Bool {
-    final cached = completedAnswers.get(path);
-    if (cached != null)
-      return cached;
-    if (activePaths.exists(path))
-      return false;
-
-    final root = activeDefinitionCount == 0;
-    activeDefinitionCount++;
-    activePaths.set(path, true);
-    final found = search(underlyingType());
-    activePaths.remove(path);
-    activeDefinitionCount--;
-    if (found || root)
-      completedAnswers.set(path, found);
-    return found;
+    final kept = answers.get(path);
+    if (kept != null)
+      return kept;
+    if (!visited.exists(path)) {
+      visited.set(path, true);
+      waiting.push({
+        answers: answers,
+        path: path,
+        underlyingType: underlyingType,
+        namedBy: current
+      });
+    }
+    return false;
   }
+}
+
+/** An abstract or typedef whose underlying type a search must still read. */
+private typedef WaitingDefinition = {
+  /** The map that keeps the answer for this kind of declaration. */
+  final answers: Map<String, Bool>;
+
+  final path: String;
+  final underlyingType: () -> Type;
+
+  /**
+   * The declaration whose underlying type names this one. Null when the
+   * type that the search started from names it.
+   */
+  final namedBy: Null<WaitingDefinition>;
 }
 #end
