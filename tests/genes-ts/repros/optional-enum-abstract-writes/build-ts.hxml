@@ -1,0 +1,6 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/optional-enum-abstract-writes/src
+-main OptionalKindWrites
+-D genes.ts
+-D genes.ts.minimal_runtime
+-js tests/genes-ts/repros/optional-enum-abstract-writes/out/typescript/index.ts

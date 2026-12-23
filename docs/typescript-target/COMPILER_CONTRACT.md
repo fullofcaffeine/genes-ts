@@ -266,6 +266,18 @@ without `as`, a runtime wrapper, or a widened `string` intermediary. Generic
 type declarations retain their own parameters;
 one concrete use must never specialize a shared declaration.
 
+A present enum-abstract value written into a `@:ts.optional` field keeps the
+field's TypeScript contract, `T | undefined`. Haxe types the optional field as
+`Null<T>`, but the write does not use that `null` arm: `{kind: kind}` emits
+`{"kind": kind}`, not `(kind as "auto" | "full" | null)`. When TypeScript
+sees a broader value, the assertion is to `"auto" | "full"`. This applies to
+object-literal fields and to `=` assignments. A nullable value in an object
+literal is still written as `(kind ?? undefined)`, and an ordinary Haxe
+optional field keeps `T | null`. The
+`tests/genes-ts/repros/optional-enum-abstract-writes` fixture proves these
+writes under `strict` and `exactOptionalPropertyTypes`, and runs both output
+profiles.
+
 ## Runtime profiles
 
 ### Default profile: Haxe runtime compatibility
