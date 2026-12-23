@@ -11,7 +11,7 @@ function of `Meter.hx` in the same package without an import, plus plain
 Haxe with a method parameter, a local function, a default value, a catch
 variable, and an `@:async` function.
 For prop names, it uses one tag of each kind that HXX checks: the function
-component `Badge`, the component class `Group` (React's `Fragment` with
+component `Badge`, the module-level function `Meter`, the component class `Group` (React's `Fragment` with
 `@:genes.jsxComponentProps`), the intrinsic `div`, and the generic component
 `Pick`. `key` on `Group` is a prop name that the props type does not
 declare, so requests on it must answer nothing.

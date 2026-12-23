@@ -124,7 +124,7 @@ class JsxContext {
    * knows no props type for it.
    *
    * `tagType` is the component tag's type when the caller has already typed
-   * the tag (`HxxComponentTag.resolve`). Otherwise the tag is typed here, once,
+   * the tag (`HxxComponentTag.resolve`). Otherwise the tag is typed here
    * with `Context.typeExpr`, and an unknown name fails with Haxe's own error.
    * An intrinsic tag reads its provider (see `intrinsicContracts`).
    */
