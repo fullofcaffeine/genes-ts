@@ -1,5 +1,7 @@
 import genes.react.CSSProperties;
 import genes.react.Element;
+import genes.react.ReactProps.FormValue;
+import genes.react.ReactProps.Key;
 import genes.react.ReactProps.NumberLike;
 
 typedef BoxProps<T> = {final value: T;}
@@ -43,4 +45,36 @@ class CssCard {
   /** Control: the literal gives `T` its fields, so each name is allowed. */
   public static function generic(): Element
     return <Box value={{"data-x": "1", id: "a"}} />;
+
+  /** A typed function returns a style combining keyword and text-or-number properties. */
+  public static function typedStyle(width: Int): CSSProperties
+    return {
+      position: "absolute",
+      width: width,
+      minWidth: "12rem",
+      opacity: 0.75
+    };
+
+  /** Typed style locals and union values built outside markup stay wrapper-free. */
+  public static function outsideMarkup(width: Int): Element {
+    final card: CSSProperties = {
+      position: "absolute",
+      width: "100%",
+      opacity: 0.5,
+      zIndex: 2
+    };
+    final rowKey: Key = "row-1";
+    final imgWidth: NumberLike = "50%";
+    final imgHeight: NumberLike = 24;
+    final imgRatio: NumberLike = 1.5;
+    final inputValue: FormValue = "ready";
+    final selectValue: FormValue = ["a", "b"];
+    return <div key={rowKey} style={card}>
+      <span style={typedStyle(width)}>sized</span>
+      <img width={imgWidth} height={imgHeight} alt="" />
+      <img width={imgRatio} alt="" />
+      <input defaultValue={inputValue} />
+      <select defaultValue={selectValue} multiple={true} />
+    </div>;
+  }
 }
