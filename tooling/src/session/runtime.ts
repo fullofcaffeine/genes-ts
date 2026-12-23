@@ -2350,7 +2350,21 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
         requestRoot,
         stagedCompilerData?.descriptorPath,
         incremental,
-        this.#layout.publicOutputFile,
+        {
+          outputFile: this.#layout.publicOutputFile,
+          privateSourceRoot: candidateStageRoot,
+          ...(stagedPrepared === null
+            ? {}
+            : {
+                sourceAliases: stagedPrepared.publicFiles.map((file) => ({
+                  stagedPath: file.absolutePath,
+                  publishedPath: path.join(
+                    this.#layout.projectRoot,
+                    ...file.path.split("/"),
+                  ),
+                })),
+              }),
+        },
       );
       // A report of an earlier request must not count for this one.
       if (reuse !== null) rmSync(generationReport, { force: true });
@@ -2857,7 +2871,21 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
           module,
           ...(this.#processCounters ? { requestMeasure: true } : {}),
         }),
-        this.#layout.publicOutputFile,
+        {
+          outputFile: this.#layout.publicOutputFile,
+          privateSourceRoot: stageRoot,
+          ...(prepared === null
+            ? {}
+            : {
+                sourceAliases: prepared.publicFiles.map((file) => ({
+                  stagedPath: file.absolutePath,
+                  publishedPath: path.join(
+                    this.#layout.projectRoot,
+                    ...file.path.split("/"),
+                  ),
+                })),
+              }),
+        },
       );
       const reportPath = path.join(requestRoot, GENERATION_REPORT_FILE);
       rmSync(reportPath, { force: true });
@@ -3411,7 +3439,21 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
         requestRoot,
         stagedCompilerData?.descriptorPath,
         Object.freeze({ kind: "none" }),
-        this.#layout.publicOutputFile,
+        {
+          outputFile: this.#layout.publicOutputFile,
+          privateSourceRoot: stageRoot,
+          ...(prepared === null
+            ? {}
+            : {
+                sourceAliases: prepared.publicFiles.map((file) => ({
+                  stagedPath: file.absolutePath,
+                  publishedPath: path.join(
+                    this.#layout.projectRoot,
+                    ...file.path.split("/"),
+                  ),
+                })),
+              }),
+        },
       );
       for (const input of bound.privateArgumentFiles) {
         mkdirSync(path.dirname(input.path), { recursive: true, mode: 0o700 });

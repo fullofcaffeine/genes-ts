@@ -201,10 +201,11 @@ class PreviewCompiler implements SessionCompiler {
     this.#inFlight = true;
     const descriptorText = readFileSync(this.#descriptorPath(invocation), "utf8");
     const outputDescriptorText = readFileSync(this.#outputDescriptorPath(invocation), "utf8");
-    // The output descriptor names this request's own output file and the
-    // published output file that anchors relative source-map paths.
+    // The output descriptor names this request's own output file, the
+    // published output file that anchors relative source-map paths, and the
+    // private candidate root whose unmapped files emit portable classpath URIs.
     const lines = outputDescriptorText.split("\n");
-    assert.equal(lines.length, 4, `${kind} request: expected 3-line output descriptor`);
+    assert.equal(lines.length >= 5 && lines.at(-1) === "", true, `${kind} request: expected output descriptor with private-root`);
     assert.equal(lines[0], "genes.output-descriptor-v1");
     assert.equal(
       Buffer.from(lines[1]!, "base64").toString("utf8"),
@@ -216,7 +217,16 @@ class PreviewCompiler implements SessionCompiler {
       this.publicOutputFile,
       `${kind} request: the output descriptor source-map anchor names another output`,
     );
-    assert.equal(lines[3], "");
+    assert.equal(
+      lines[3]!.startsWith("private-root "),
+      true,
+      `${kind} request: expected private-root directive line`,
+    );
+    assert.equal(
+      Buffer.from(lines[3]!.slice("private-root ".length), "base64").toString("utf8"),
+      invocation.candidateRoot,
+      `${kind} request: private-root must match candidateRoot`,
+    );
     const record: RequestRecord = {
       kind,
       startedAt: Date.now(),

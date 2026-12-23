@@ -377,12 +377,13 @@ class SourceMapGenerator {
       final source = sources[sourceIndex];
       if (source == '?')
         continue;
-      if (PathUtil.isWithin(projectRoot(), source)) {
-        identities[sourceIndex] = PathUtil.relative(mapPath, source);
+      final mapped = Generator.resolveSourceMapSource(source);
+      if (!mapped.external && PathUtil.isWithin(projectRoot(), mapped.path)) {
+        identities[sourceIndex] = PathUtil.relative(mapPath, mapped.path);
         // A relative name depends on the output folder. The incremental
         // generator stores such sources with the map (item 4 of the review
         // of #243); without it this does nothing.
-        genes.incremental.IncrementalShadow.mapSource(source);
+        genes.incremental.IncrementalShadow.mapSource(mapped.path);
       } else
         externalPlans.push({
           sourceIndex: sourceIndex,

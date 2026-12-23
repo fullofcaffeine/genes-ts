@@ -97,12 +97,18 @@ class Generator {
    * the file content changes.
    *
    * What: `-D genes.output_descriptor=<path>` names a descriptor file with two
-   * or three lines: `genes.output-descriptor-v1`, the base64 UTF-8 output path
-   * to write, and optionally the base64 UTF-8 published output path used to
-   * compute relative source-map paths (genes-f8vc.16).
+   * or three required/optional base64 lines: `genes.output-descriptor-v1`, the
+   * base64 UTF-8 output path to write, and optionally the base64 UTF-8
+   * published output path used to compute relative source-map paths
+   * (genes-f8vc.16). When line 3 is present, optional directive lines may also
+   * name `private-root <base64>` (an ephemeral candidate staging root whose
+   * unmapped files emit portable `haxe://classpath/...` identities) and
+   * `source-alias <base64 staged> <base64 published>` pairs for prepared
+   * companions published with the generation.
    * Example: a session writes `.genes/dev/haxe-request/genes-output.descriptor`
-   * before each request. Every path that the file names follows the same rules
-   * as `-D genes.output`. A request must not set both defines.
+   * before each request. Every output path follows the same rules as
+   * `-D genes.output`, and line 3 must keep the same filename and extension as
+   * line 2. A request must not set both defines.
    */
   public static inline final OUTPUT_DESCRIPTOR_DEFINE = 'genes.output_descriptor';
 
@@ -113,6 +119,9 @@ class Generator {
   static var warmServerRequest = false;
   static var configuredOutputFile: Null<String>;
   static var configuredSourceMapOutputFile: Null<String>;
+  static var configuredPrivateSourceRoot: Null<String>;
+  static var configuredSourceAliases: Null<Map<String, String>>;
+  static var configuredSourceAliasKeyLines: Array<String> = [];
   static var compilerSentinelFile: Null<String>;
   static var configuredOutputOverridePresent = false;
   static var configuredOutputOverride: Null<String>;
@@ -151,6 +160,43 @@ class Generator {
   public static function configuredSourceMapOutput(): Null<String> {
     return
       configuredSourceMapOutputFile != null ? configuredSourceMapOutputFile : configuredOutputFile;
+  }
+
+  /**
+   * Returns deterministic session-key lines for any descriptor-supplied
+   * `private-root` / `source-alias` mappings.
+   */
+  public static function configuredSourceMapAliasKeyLines(): Array<String> {
+    return configuredSourceAliasKeyLines;
+  }
+
+  /**
+   * Resolves a source file path for source-map identity computation.
+   *
+   * Why: development sessions stage `prepareRevision` `.hx` companions inside
+   * a private candidate folder that is deleted after publication. Published
+   * companions must resolve to their final published path inside the project,
+   * while private-only companions must never leak `.genes/dev/candidates/...`
+   * paths and instead use portable `haxe://classpath/...` identities.
+   */
+  public static function resolveSourceMapSource(source: String): {
+    final external: Bool;
+    final path: String;
+  } {
+    final aliases = configuredSourceAliases;
+    final privateRoot = configuredPrivateSourceRoot;
+    if (aliases == null && privateRoot == null)
+      return {external: false, path: source};
+    final abs = absolutePath(source);
+    final lookupKey = Sys.systemName() == 'Windows' ? abs.toLowerCase() : abs;
+    if (aliases != null) {
+      final published = aliases.get(lookupKey);
+      if (published != null)
+        return {external: false, path: published};
+    }
+    if (privateRoot != null && genes.util.PathUtil.isWithin(privateRoot, abs))
+      return {external: true, path: source};
+    return {external: false, path: source};
   }
 
   static function generate(api: JSGenApi) {
@@ -2182,6 +2228,14 @@ class Generator {
       case Right(descriptor): descriptor.sourceMapOutput;
       default: null;
     }
+    final requestedPrivateSourceRoot = switch descriptorRead {
+      case Right(descriptor): descriptor.privateSourceRoot;
+      default: null;
+    }
+    final requestedSourceAliases = switch descriptorRead {
+      case Right(descriptor): descriptor.sourceAliases;
+      default: [];
+    }
     final requestedOutput = switch overrideValue {
       case null:
         compilerOutput;
@@ -2195,8 +2249,10 @@ class Generator {
         // the public host contract.
         validateOutputDescriptor(descriptorRead);
         validateConfiguredOutput(requestedOutput);
-        if (requestedSourceMapOutput != null)
+        if (requestedSourceMapOutput != null) {
           validateConfiguredOutput(requestedSourceMapOutput);
+          validateSourceMapOutput(requestedOutput, requestedSourceMapOutput);
+        }
         return;
       }
       if (!overridePresent) {
@@ -2228,15 +2284,59 @@ class Generator {
     Compiler.setOutput(compilerSentinelFile);
     validateOutputDescriptor(descriptorRead);
     validateConfiguredOutput(requestedOutput);
-    if (requestedSourceMapOutput != null)
+    if (requestedSourceMapOutput != null) {
       validateConfiguredOutput(requestedSourceMapOutput);
+      validateSourceMapOutput(requestedOutput, requestedSourceMapOutput);
+    }
     configuredOutputFile = requestedOutput;
     configuredSourceMapOutputFile = requestedSourceMapOutput;
+    configuredPrivateSourceRoot = requestedPrivateSourceRoot == null ? null : absolutePath(requestedPrivateSourceRoot);
+    if (requestedSourceAliases.length == 0) {
+      configuredSourceAliases = null;
+    } else {
+      final map = new Map<String, String>();
+      for (entry in requestedSourceAliases) {
+        final stagedAbs = absolutePath(entry.staged);
+        final lookupKey = Sys.systemName() == 'Windows' ? stagedAbs.toLowerCase() : stagedAbs;
+        map.set(lookupKey, absolutePath(entry.published));
+      }
+      configuredSourceAliases = map;
+    }
+    configuredSourceAliasKeyLines = buildSourceAliasKeyLines(configuredPrivateSourceRoot,
+      requestedSourceAliases);
     configuredOutputOverridePresent = Context.defined(OUTPUT_DEFINE);
     configuredOutputOverride = Context.definedValue(OUTPUT_DEFINE);
     configuredOutputDescriptor = Context.definedValue(OUTPUT_DESCRIPTOR_DEFINE);
     configuredTypeScriptProfile = Context.defined('genes.ts');
   }
+
+  static function buildSourceAliasKeyLines(privateRoot: Null<String>,
+      aliases: Array<{
+      final staged: String;
+      final published: String;
+    }>): Array<String> {
+    if (privateRoot == null && aliases.length == 0)
+      return [];
+    final lines: Array<String> = [];
+    if (privateRoot != null)
+      lines.push('private-root-present 1');
+    final aliasLines: Array<String> = [];
+    for (entry in aliases) {
+      final stagedAbs = absolutePath(entry.staged);
+      final pubAbs = absolutePath(entry.published);
+      final stageKey = if (privateRoot != null) {
+        final rel = genes.util.PathUtil.fromRoot(privateRoot, stagedAbs);
+        rel != null ? rel : stagedAbs;
+      } else {
+        stagedAbs;
+      }
+      aliasLines.push('source-alias ' + stageKey + ' -> ' + pubAbs);
+    }
+    aliasLines.sort((a, b) -> a < b ? -1 : (a > b ? 1 : 0));
+    for (line in aliasLines)
+      lines.push(line);
+    return lines;
+    }
 
   /**
    * Returns the output paths that `-D genes.output_descriptor` names, the
@@ -2252,11 +2352,14 @@ class Generator {
    * Example file: `genes.output-descriptor-v1`, a newline, the base64 text of
    * `/project/.genes/dev/candidates/revision-3-ab/output/index.tsx`, and
    * optionally a third line with the base64 text of the published output path
-   * `/project/src-gen/index.tsx` used to compute relative source-map paths.
+   * `/project/src-gen/index.tsx` used to compute relative source-map paths,
+   * followed by optional `private-root` / `source-alias` directive lines.
    */
   static function readOutputDescriptor(): Null<haxe.ds.Either<String, {
     final output: String;
     final sourceMapOutput: Null<String>;
+    final privateSourceRoot: Null<String>;
+    final sourceAliases: Array<{final staged: String; final published: String;}>;
   }>> {
     if (!Context.defined(OUTPUT_DESCRIPTOR_DEFINE))
       return null;
@@ -2275,8 +2378,7 @@ class Generator {
     final text = try sys.io.File.getContent(file) catch (_:haxe.Exception)
       return Left('the descriptor file "$file" cannot be read');
     final lines = text.split('\n');
-    final hasSourceMapOutput = lines.length == 4 && lines[3] == '';
-    if (!((lines.length == 3 && lines[2] == '') || hasSourceMapOutput)
+    if (lines.length < 3 || lines[lines.length - 1] != ''
       || lines[0] != OUTPUT_DESCRIPTOR_HEADER)
       return Left('the descriptor file "$file" is not a '
         + '$OUTPUT_DESCRIPTOR_HEADER file');
@@ -2284,23 +2386,79 @@ class Generator {
       .toString() catch (_:haxe.Exception) return
       Left('the descriptor file "$file" has no '
       + 'valid base64 output path');
-    final sourceMapOutput: Null<String> = if (!hasSourceMapOutput) null else {
-      if (lines[2].length == 0)
-        return Left('the descriptor file "$file" has an empty source-map '
-          + 'output path');
-      try
-        haxe.crypto.Base64.decode(lines[2]).toString()
-      catch (_:haxe.Exception)
-        return Left('the descriptor file "$file" has no '
-          + 'valid base64 source-map output path');
-    };
-    return Right({output: output, sourceMapOutput: sourceMapOutput});
+    if (lines.length == 3)
+      return Right({
+        output: output,
+        sourceMapOutput: null,
+        privateSourceRoot: null,
+        sourceAliases: []
+      });
+    if (lines[2].length == 0)
+      return Left('the descriptor file "$file" has an empty source-map '
+        + 'output path');
+    final sourceMapOutput = try haxe.crypto.Base64.decode(lines[2])
+      .toString() catch (_:haxe.Exception) return
+      Left('the descriptor file "$file" has no '
+      + 'valid base64 source-map output path');
+    var privateSourceRoot: Null<String> = null;
+    final sourceAliases: Array<{final staged: String; final published: String;}> = [];
+    for (index in 3...(lines.length - 1)) {
+      final line = lines[index];
+      if (StringTools.startsWith(line, 'private-root ')) {
+        if (privateSourceRoot != null)
+          return Left('the descriptor file "$file" specifies private-root more '
+            + 'than once');
+        final encoded = line.substr('private-root '.length);
+        if (encoded.length == 0)
+          return Left('the descriptor file "$file" has an empty private-root '
+            + 'path');
+        final decoded = try haxe.crypto.Base64.decode(encoded)
+          .toString() catch (_:haxe.Exception) return
+          Left('the descriptor file "$file" has no valid base64 private-root '
+          + 'path');
+        if (decoded.trim().length == 0 || decoded.indexOf('\x00') >= 0)
+          return Left('the descriptor file "$file" has an invalid private-root '
+            + 'path');
+        privateSourceRoot = decoded;
+      } else if (StringTools.startsWith(line, 'source-alias ')) {
+        final parts = line.substr('source-alias '.length).split(' ');
+        if (parts.length != 2 || parts[0].length == 0 || parts[1].length == 0)
+          return Left('the descriptor file "$file" has a malformed '
+            + 'source-alias line');
+        final staged = try haxe.crypto.Base64.decode(parts[0])
+          .toString() catch (_:haxe.Exception) return
+          Left('the descriptor file "$file" has no valid base64 source-alias '
+          + 'staged path');
+        final published = try haxe.crypto.Base64.decode(parts[1])
+          .toString() catch (_:haxe.Exception) return
+          Left('the descriptor file "$file" has no valid base64 source-alias '
+          + 'published path');
+        if (staged.trim().length == 0
+          || staged.indexOf('\x00') >= 0
+          || published.trim().length == 0
+          || published.indexOf('\x00') >= 0)
+          return Left('the descriptor file "$file" has an invalid source-alias '
+            + 'path');
+        sourceAliases.push({staged: staged, published: published});
+      } else {
+        return Left('the descriptor file "$file" has an unsupported directive '
+          + 'line');
+      }
+    }
+    return Right({
+      output: output,
+      sourceMapOutput: sourceMapOutput,
+      privateSourceRoot: privateSourceRoot,
+      sourceAliases: sourceAliases
+    });
   }
 
   /** Reports an output descriptor that cannot be used, after the sentinel redirect. */
   static function validateOutputDescriptor(read: Null<haxe.ds.Either<String, {
     final output: String;
     final sourceMapOutput: Null<String>;
+    final privateSourceRoot: Null<String>;
+    final sourceAliases: Array<{final staged: String; final published: String;}>;
   }>>): Void {
     switch read {
       case Left(reason):
@@ -2308,6 +2466,22 @@ class Generator {
         Context.error('[GENES-OUTPUT-TARGET-005] $reason.',
           Context.currentPos());
       case null | Right(_):
+    }
+  }
+
+  /** Ensures line 3 keeps the same filename and extension as line 2. */
+  static function validateSourceMapOutput(output: String,
+      sourceMapOutput: String): Void {
+    final outputName = Path.withoutDirectory(Path.normalize(output));
+    final mapName = Path.withoutDirectory(Path.normalize(sourceMapOutput));
+    if (outputName != mapName) {
+      removeCompilerSentinel();
+      Context.error('[GENES-OUTPUT-TARGET-005] The source-map output path '
+        +
+        '"$sourceMapOutput" in the descriptor of -D $OUTPUT_DESCRIPTOR_DEFINE '
+        + 'must keep the same filename and extension as "$output" '
+        + '(expected "$outputName", got "$mapName").',
+        Context.currentPos());
     }
   }
 
@@ -2337,6 +2511,16 @@ class Generator {
     // The suffix is later used verbatim for generated files and import
     // requests. Accepting `.MJS` as though it were `.mjs` would pass this
     // validation but still produce case-sensitive paths that Node rejects.
+    final normalizedName = Path.withoutDirectory(Path.normalize(output));
+    final stem = Path.withoutExtension(normalizedName);
+    if (stem.length == 0) {
+      removeCompilerSentinel();
+      Context.error('[GENES-OUTPUT-TARGET-001] '
+        +
+        (fromDescriptor ? 'The descriptor of -D $OUTPUT_DESCRIPTOR_DEFINE' : '-D $OUTPUT_DEFINE=<path>')
+        + ' requires a non-empty output filename stem before the extension.',
+        Context.currentPos());
+    }
     final extension = Path.extension(output);
     final supported = if (Context.defined('genes.ts')) extension == 'ts'
       || extension == 'tsx' else extension == 'js' || extension == 'jsx'
