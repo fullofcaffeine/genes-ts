@@ -1380,6 +1380,55 @@ async function assertInvalidOutputOverride(
     extraLineDescriptor,
     `genes.output-descriptor-v1\n${Buffer.from(descriptorOutput).toString("base64")}\n${Buffer.from(descriptorOutput).toString("base64")}\nextra\n`
   );
+  const emptyStemMapAnchor = path.join(tempRoot, "descriptor-output", ".ts");
+  const emptyStemMapAnchorDescriptor = path.join(
+    tempRoot,
+    "descriptor",
+    "empty-stem-map-anchor.descriptor"
+  );
+  writeFileSync(
+    emptyStemMapAnchorDescriptor,
+    `genes.output-descriptor-v1\n${Buffer.from(descriptorOutput).toString("base64")}\n${Buffer.from(emptyStemMapAnchor).toString("base64")}\n`
+  );
+  const differentNameMapAnchor = path.join(tempRoot, "published-output", "other.ts");
+  const differentNameMapAnchorDescriptor = path.join(
+    tempRoot,
+    "descriptor",
+    "different-name-map-anchor.descriptor"
+  );
+  writeFileSync(
+    differentNameMapAnchorDescriptor,
+    `genes.output-descriptor-v1\n${Buffer.from(descriptorOutput).toString("base64")}\n${Buffer.from(differentNameMapAnchor).toString("base64")}\n`
+  );
+  const differentExtMapAnchor = path.join(tempRoot, "published-output", "index.tsx");
+  const differentExtMapAnchorDescriptor = path.join(
+    tempRoot,
+    "descriptor",
+    "different-ext-map-anchor.descriptor"
+  );
+  writeFileSync(
+    differentExtMapAnchorDescriptor,
+    `genes.output-descriptor-v1\n${Buffer.from(descriptorOutput).toString("base64")}\n${Buffer.from(differentExtMapAnchor).toString("base64")}\n`
+  );
+  const duplicatePrivateRootDescriptor = path.join(
+    tempRoot,
+    "descriptor",
+    "dup-private-root.descriptor"
+  );
+  const privateRootB64 = Buffer.from(path.dirname(descriptorOutput)).toString("base64");
+  writeFileSync(
+    duplicatePrivateRootDescriptor,
+    `genes.output-descriptor-v1\n${Buffer.from(descriptorOutput).toString("base64")}\n${Buffer.from(descriptorOutput).toString("base64")}\nprivate-root ${privateRootB64}\nprivate-root ${privateRootB64}\n`
+  );
+  const malformedAliasDescriptor = path.join(
+    tempRoot,
+    "descriptor",
+    "malformed-alias.descriptor"
+  );
+  writeFileSync(
+    malformedAliasDescriptor,
+    `genes.output-descriptor-v1\n${Buffer.from(descriptorOutput).toString("base64")}\n${Buffer.from(descriptorOutput).toString("base64")}\nsource-alias only-one-arg\n`
+  );
   const failures = [
     {
       label: "valueless",
@@ -1494,6 +1543,51 @@ async function assertInvalidOutputOverride(
       selectedOutput: descriptorOutput
     },
     {
+      label: "output descriptor empty stem source-map anchor",
+      scenario: {
+        ...baseline,
+        defines: [`genes.output_descriptor=${emptyStemMapAnchorDescriptor}`]
+      },
+      diagnostic: "GENES-OUTPUT-TARGET-001",
+      selectedOutput: descriptorOutput
+    },
+    {
+      label: "output descriptor mismatched filename source-map anchor",
+      scenario: {
+        ...baseline,
+        defines: [`genes.output_descriptor=${differentNameMapAnchorDescriptor}`]
+      },
+      diagnostic: "GENES-OUTPUT-TARGET-005",
+      selectedOutput: descriptorOutput
+    },
+    {
+      label: "output descriptor mismatched extension source-map anchor",
+      scenario: {
+        ...baseline,
+        defines: [`genes.output_descriptor=${differentExtMapAnchorDescriptor}`]
+      },
+      diagnostic: "GENES-OUTPUT-TARGET-005",
+      selectedOutput: descriptorOutput
+    },
+    {
+      label: "output descriptor duplicate private-root directive",
+      scenario: {
+        ...baseline,
+        defines: [`genes.output_descriptor=${duplicatePrivateRootDescriptor}`]
+      },
+      diagnostic: "GENES-OUTPUT-TARGET-005",
+      selectedOutput: descriptorOutput
+    },
+    {
+      label: "output descriptor malformed source-alias directive",
+      scenario: {
+        ...baseline,
+        defines: [`genes.output_descriptor=${malformedAliasDescriptor}`]
+      },
+      diagnostic: "GENES-OUTPUT-TARGET-005",
+      selectedOutput: descriptorOutput
+    },
+    {
       label: "late macro mutation",
       scenario: { ...baseline, lateOutputOverride: lateOutput },
       diagnostic: "GENES-OUTPUT-TARGET-003",
@@ -1561,6 +1655,45 @@ async function assertInvalidOutputOverride(
         `${failure.label} override left a private Haxe sentinel`
       );
     }
+  }
+
+  // Warm-server line-3 depth change while line-2 stays fixed (genes-f8vc.16):
+  // rewriting line 3 of the same output descriptor file from depth 1 to depth
+  // 2 must update emitted source-map relative paths and match cold output.
+  const projectA = workspace("project-a");
+  const depthDescriptor = path.join(tempRoot, "descriptor", "depth-change.descriptor");
+  const fixedWarmOut = path.join(tempRoot, "descriptor-depth-warm", "index.ts");
+  const fixedColdOut = path.join(tempRoot, "descriptor-depth-cold", "index.ts");
+  for (const [label, anchorRel, expectedSource] of [
+    ["depth-1", "anchor-a/index.ts", "../../src/servercase/Main.hx"],
+    ["depth-2", "anchor-a/deeper/index.ts", "../../../src/servercase/Main.hx"]
+  ] as const) {
+    const anchorAbs = path.join(projectA, anchorRel);
+    writeFileSync(
+      depthDescriptor,
+      `genes.output-descriptor-v1\n${Buffer.from(fixedColdOut).toString("base64")}\n${Buffer.from(anchorAbs).toString("base64")}\n`
+    );
+    const depthScenario: Scenario = {
+      ...baseline,
+      id: `descriptor-depth-${label}`,
+      defines: ["debug", `genes.output_descriptor=${depthDescriptor}`]
+    };
+    const coldRes = await compileCold(compiler, depthScenario, deadlines.successMs);
+    strictEqual(coldRes.code, 0, `${label} cold depth-change failed:\n${resultText(coldRes)}`);
+    writeFileSync(
+      depthDescriptor,
+      `genes.output-descriptor-v1\n${Buffer.from(fixedWarmOut).toString("base64")}\n${Buffer.from(anchorAbs).toString("base64")}\n`
+    );
+    const warmRes = await compileWarm(server, depthScenario, deadlines.successMs);
+    strictEqual(warmRes.code, 0, `${label} warm depth-change failed:\n${resultText(warmRes)}`);
+    const coldMap = readFileSync(path.join(path.dirname(fixedColdOut), "servercase/Main.ts.map"), "utf8");
+    const warmMap = readFileSync(path.join(path.dirname(fixedWarmOut), "servercase/Main.ts.map"), "utf8");
+    strictEqual(warmMap, coldMap, `${label} warm source map drifted from cold`);
+    const parsed = JSON.parse(warmMap) as { readonly sources: ReadonlyArray<string | null> };
+    ok(
+      parsed.sources.includes(expectedSource),
+      `${label} warm map missing ${expectedSource}: ${JSON.stringify(parsed.sources)}`
+    );
   }
 }
 

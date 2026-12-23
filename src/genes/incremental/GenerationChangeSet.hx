@@ -1494,12 +1494,14 @@ class GenerationChangeSet {
     buffer.add('metadata-epoch $metadataEpoch\n');
     final output = genes.Generator.configuredOutput();
     final sourceMapOutput = genes.Generator.configuredSourceMapOutput();
+    final sourceAliasKeyLines = genes.Generator.configuredSourceMapAliasKeyLines();
     // Without a captured output path (no `-js` when `Generator.use()` ran),
     // the key keeps Haxe's output slot as it is: safe, because any change of
     // it changes the key.
     buffer.add(output == null ? 'output-slot ' + Compiler.getOutput() +
       '\n' : outputKeyLines(output, genes.SourceMapGenerator.projectRoot(),
-        sourceMapOutput));
+        sourceMapOutput,
+      sourceAliasKeyLines));
     final defines = defineLines();
     typingDefines = defines;
     buffer.add(defines);
@@ -1575,12 +1577,15 @@ class GenerationChangeSet {
    * while `output-file` keeps the emitted output filename and extension.
    */
   public static function outputKeyLines(output: String, projectRoot: String,
-      ?sourceMapOutput: String): String {
+      ?sourceMapOutput: String, ?sourceAliasKeyLines: Array<String>): String {
     final file = Path.withoutDirectory(output);
     final mapAnchor = sourceMapOutput != null ? sourceMapOutput : output;
     final toRoot = Path.directory(genes.util.PathUtil.relative(mapAnchor,
       Path.join([projectRoot, Path.withoutDirectory(mapAnchor)])));
-    return 'output-root $toRoot\noutput-file $file\n';
+    final base = 'output-root $toRoot\noutput-file $file\n';
+    if (sourceAliasKeyLines == null || sourceAliasKeyLines.length == 0)
+      return base;
+    return base + sourceAliasKeyLines.join('\n') + '\n';
   }
 
   /**

@@ -484,6 +484,15 @@ export async function buildEffectiveHaxeInvocationPlan<
  * roots of the program by the module (`moduleRequestArguments`); the defines
  * stay the same, so a module request uses the cache of the program requests.
  */
+export interface SourceMapOutputBinding {
+  readonly outputFile: string;
+  readonly privateSourceRoot?: string;
+  readonly sourceAliases?: ReadonlyArray<{
+    readonly stagedPath: string;
+    readonly publishedPath: string;
+  }>;
+}
+
 export function bindHaxeInvocation(
   plan: EffectiveHaxeInvocationPlan,
   candidateStageRoot: string,
@@ -491,7 +500,7 @@ export function bindHaxeInvocation(
   requestRoot: string,
   compilerDataDescriptorPath?: string,
   incremental: IncrementalBinding = MEASURE_ONLY,
-  sourceMapOutputFile?: string,
+  sourceMapOutput?: string | SourceMapOutputBinding,
 ): BoundHaxeInvocation {
   const haxeTarget = path.join(candidateStageRoot, "haxe-target", "compiler.js");
   const outputDescriptor = path.join(requestRoot, OUTPUT_DESCRIPTOR_FILE);
@@ -541,6 +550,34 @@ export function bindHaxeInvocation(
   const checkedArguments = incremental.kind === "module"
     ? moduleRequestArguments(bridgedArguments, incremental.module)
     : bridgedArguments;
+  const sourceMapBinding: SourceMapOutputBinding | undefined =
+    typeof sourceMapOutput === "string"
+      ? { outputFile: sourceMapOutput }
+      : sourceMapOutput;
+  const outputDescriptorLines: string[] = [
+    OUTPUT_DESCRIPTOR_HEADER,
+    Buffer.from(candidateOutputFile, "utf8").toString("base64"),
+  ];
+  if (sourceMapBinding !== undefined) {
+    outputDescriptorLines.push(
+      Buffer.from(sourceMapBinding.outputFile, "utf8").toString("base64"),
+    );
+    if (sourceMapBinding.privateSourceRoot !== undefined) {
+      outputDescriptorLines.push(
+        `private-root ${Buffer.from(sourceMapBinding.privateSourceRoot, "utf8").toString("base64")}`,
+      );
+    }
+    if (sourceMapBinding.sourceAliases !== undefined) {
+      const sortedAliases = [...sourceMapBinding.sourceAliases].sort((a, b) =>
+        a.stagedPath < b.stagedPath ? -1 : a.stagedPath > b.stagedPath ? 1 : 0,
+      );
+      for (const alias of sortedAliases) {
+        outputDescriptorLines.push(
+          `source-alias ${Buffer.from(alias.stagedPath, "utf8").toString("base64")} ${Buffer.from(alias.publishedPath, "utf8").toString("base64")}`,
+        );
+      }
+    }
+  }
   return Object.freeze({
     sourceInvocation: plan.invocation,
     executable: plan.invocation.executable,
@@ -568,13 +605,7 @@ export function bindHaxeInvocation(
     requestFiles: Object.freeze([
       Object.freeze({
         path: outputDescriptor,
-        contents: [
-          OUTPUT_DESCRIPTOR_HEADER,
-          Buffer.from(candidateOutputFile, "utf8").toString("base64"),
-          ...(sourceMapOutputFile === undefined
-            ? []
-            : [Buffer.from(sourceMapOutputFile, "utf8").toString("base64")]),
-        ].join("\n") + "\n",
+        contents: `${outputDescriptorLines.join("\n")}\n`,
       }),
       ...(incrementalText === null
         ? []

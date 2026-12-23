@@ -99,6 +99,39 @@ class CleanRuleProbe {
     expectText('sibling folders outside the project root',
       GenerationChangeSet.outputKeyLines('/q/out/index.tsx', root),
       GenerationChangeSet.outputKeyLines('/q/out2/index.tsx', root));
+    // 3-arg source-map anchor (genes-f8vc.16): output-root follows the
+    // published anchor while output-file keeps the emitted filename.
+    final anchored = GenerationChangeSet.outputKeyLines('/p/.genes/dev/candidates/revision-3-ab/output/index.tsx',
+      root,
+      '/p/src-gen/index.tsx');
+    expectText('published source-map anchor',
+      'output-root ..\noutput-file index.tsx\n', anchored);
+    expectText('same published anchor across different candidate depths',
+      anchored,
+      GenerationChangeSet.outputKeyLines('/p/.genes/dev/deep/nested/revision-4-cd/output/index.tsx',
+        root,
+        '/p/src-gen/index.tsx'));
+    expectDifferent('published anchor at another depth changes output-root',
+      anchored,
+      GenerationChangeSet.outputKeyLines('/p/.genes/dev/candidates/revision-3-ab/output/index.tsx',
+        root,
+        '/p/out/src-gen/index.tsx'));
+    final withAlias = GenerationChangeSet.outputKeyLines('/p/.genes/dev/candidates/revision-3-ab/output/index.tsx',
+      root,
+      '/p/src-gen/index.tsx', [
+        'private-root-present 1',
+        'source-alias generated-haxe/Card.hx -> /p/generated-haxe/Card.hx'
+      ]);
+    expectDifferent('source alias key line enters session key', anchored,
+      withAlias);
+    expectText('same relative source alias stays stable across revisions',
+      withAlias,
+      GenerationChangeSet.outputKeyLines('/p/.genes/dev/candidates/revision-4-cd/output/index.tsx',
+        root,
+        '/p/src-gen/index.tsx', [
+          'private-root-present 1',
+          'source-alias generated-haxe/Card.hx -> /p/generated-haxe/Card.hx'
+        ]));
   }
 
   /** Required change 2: a module with no observed declaration stamp is never clean. */

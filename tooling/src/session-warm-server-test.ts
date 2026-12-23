@@ -849,6 +849,143 @@ try {
   } finally {
     await reuseSession.close();
   }
+
+  // Real-Haxe prepareRevision + -debug + coldCheckEvery: 1 (genes-f8vc.16):
+  // both published (`publishPath`) and private-only `.hx` companions must
+  // never leak `.genes/dev/candidates/...` into published `.map` files and
+  // must agree byte-for-byte with cold builds.
+  let preparedVersion = 1;
+  writeFileSync(
+    path.join(projectRoot, "src", "servercase", "PreparedConsumer.hx"),
+    [
+      "package servercase;",
+      "",
+      "@:keep",
+      "class PreparedConsumer {",
+      "  public static function summary(): String {",
+      '    return servercase.PublishedCompanion.label() + ":" + servercase.PrivateCompanion.tag();',
+      "  }",
+      "}",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  writeFileSync(
+    path.join(projectRoot, "build-prepared.hxml"),
+    [...programArguments, "servercase.PreparedConsumer", ""].join("\n"),
+    "utf8",
+  );
+  const preparedEvents: DevelopmentEvent<Diagnostic>[] = [];
+  const preparedSession = createGenesDevelopmentSession<Diagnostic>({
+    projectRoot,
+    projectIdentity: "warm-server-prepared-fixture",
+    hxml: { allowedRoots: [projectRoot, genesSourceRoot, helderSourceRoot] },
+    publicOutputFile: "src-gen-prepared/index.ts",
+    stateDirectory: ".genes/prepared",
+    resolveInvocation: () => ({
+      executable: haxeExecutable,
+      cwd: projectRoot,
+      args: ["build-prepared.hxml"],
+      ioPolicy: "haxe-4.3.7-development-js-v1",
+      compatibilityFacts: { fixture: "warm-server-prepared", haxe: haxeVersion },
+    }),
+    prepareRevision: async () => ({
+      ok: true,
+      prepared: {
+        classPaths: ["generated-haxe"],
+        files: [
+          {
+            relativePath: "generated-haxe/servercase/PublishedCompanion.hx",
+            publishPath: "generated-haxe/servercase/PublishedCompanion.hx",
+            content:
+              `package servercase;\nclass PublishedCompanion {\n  public static function label(): String return "pub-v${preparedVersion}";\n}\n`,
+          },
+          {
+            relativePath: "generated-haxe/servercase/PrivateCompanion.hx",
+            content:
+              `package servercase;\nclass PrivateCompanion {\n  public static function tag(): String return "priv-v${preparedVersion}";\n}\n`,
+          },
+        ],
+      },
+    }),
+    validate: async () => ({ ok: true }),
+    validatorPolicyFacts: { fixture: "accept-every-candidate" },
+    generationReuse: { coldCheckEvery: 1, auditModules: 100 },
+    debounceMs: 0,
+    pollIntervalMs: 20,
+    shutdownTimeoutMs: 5_000,
+  });
+  preparedSession.subscribe((event) => preparedEvents.push(event));
+  const preparedColdChecks = async (count: number, label: string) => {
+    const started = Date.now();
+    for (;;) {
+      const checks = preparedEvents.flatMap((event) =>
+        event.event.kind === "output-check" ? [event.event.outputCheck] : [],
+      );
+      if (checks.length >= count) return checks;
+      assert.equal(
+        preparedSession.state.kind === "degraded" || preparedSession.state.kind === "blocked",
+        false,
+        `${label}: prepared session failed: ${JSON.stringify(preparedSession.inspect())}`,
+      );
+      assert.equal(
+        Date.now() - started < buildTimeoutMs,
+        true,
+        `${label}: no output check ${count}: ${JSON.stringify(checks)}`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  const assertPreparedCompanionMaps = (label: string): void => {
+    const outDir = path.join(projectRoot, "src-gen-prepared");
+    assertPublishedSourceMapsResolveInsideProject(outDir, label);
+    const pubMap = JSON.parse(
+      readFileSync(path.join(outDir, "servercase/PublishedCompanion.ts.map"), "utf8"),
+    ) as { readonly sources: readonly (string | null)[] };
+    assert.equal(
+      pubMap.sources.includes("../../generated-haxe/servercase/PublishedCompanion.hx"),
+      true,
+      `${label}: published companion map must resolve to published path, got ${JSON.stringify(pubMap.sources)}`,
+    );
+    const privMap = JSON.parse(
+      readFileSync(path.join(outDir, "servercase/PrivateCompanion.ts.map"), "utf8"),
+    ) as { readonly sources: readonly (string | null)[] };
+    assert.equal(
+      privMap.sources.includes("haxe://classpath/servercase/PrivateCompanion.hx"),
+      true,
+      `${label}: private companion map must use portable classpath URI, got ${JSON.stringify(privMap.sources)}`,
+    );
+  };
+  try {
+    await preparedSession.start();
+    await preparedSession.firstAccepted;
+    assert.deepEqual((await preparedColdChecks(1, "prepared first build"))[0], {
+      check: "cold-build",
+      revision: 1,
+      generation: 1,
+      result: "equal",
+      paths: [],
+    });
+    assertPreparedCompanionMaps("prepared first build");
+    preparedVersion = 2;
+    const consumerFile = edit(
+      "servercase/PreparedConsumer.hx",
+      '":"',
+      '"/"',
+    );
+    setWholeSecond(consumerFile, Math.floor(statSync(consumerFile).mtimeMs / 1000) + 2);
+    assert.deepEqual((await preparedColdChecks(2, "prepared warm edit"))[1], {
+      check: "cold-build",
+      revision: 2,
+      generation: 2,
+      result: "equal",
+      paths: [],
+    });
+    assertPreparedCompanionMaps("prepared warm edit");
+    console.log("warm session prepareRevision: published and private companion maps verified, cold build equal twice");
+  } finally {
+    await preparedSession.close();
+  }
 } finally {
   rmSync(projectRoot, { recursive: true, force: true });
   rmSync(noiseFlag, { force: true });

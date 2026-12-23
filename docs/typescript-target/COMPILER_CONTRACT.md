@@ -313,14 +313,20 @@ Enable the target:
   `genes.ts`, or `.js`/`.jsx`/`.mjs` in classic mode; suffixes are lowercase
   and case-sensitive.
 - `-D genes.output_descriptor=<file>` — the same selection, read from a file.
-  The file has two or three lines: `genes.output-descriptor-v1`, the base64
-  UTF-8 output path to write, and optionally the base64 UTF-8 published output
-  path used to compute relative source-map paths when a host stages candidates
-  in a private folder and publishes their bytes unchanged. A compiler-server
-  host writes a new path into the same file for each request, so the define
-  value stays the same and Haxe 4.3.7 keeps one server cache (it selects the
-  cache by all define values). Do not set it together with `genes.output`;
-  that, or a file that cannot be read, fails with `GENES-OUTPUT-TARGET-005`.
+  The file has two or three base64 lines: `genes.output-descriptor-v1`, the
+  base64 UTF-8 output path to write, and optionally the base64 UTF-8 published
+  output path (same filename and extension, non-empty stem) used to compute
+  relative source-map paths when a host stages candidates in a private folder
+  and publishes their bytes unchanged. When line 3 is present, optional
+  directive lines may also name `private-root <base64>` (an ephemeral
+  candidate staging root whose unmapped files emit portable
+  `haxe://classpath/...` identities) and
+  `source-alias <base64 staged> <base64 published>` pairs for prepared
+  companions published with the generation. A compiler-server host writes a
+  new path into the same file for each request, so the define value stays the
+  same and Haxe 4.3.7 keeps one server cache (it selects the cache by all
+  define values). Do not set it together with `genes.output`; that, or a file
+  that cannot be read, fails with `GENES-OUTPUT-TARGET-005`.
 
 Import mode:
 - `-D genes.ts.no_extension` — emit extensionless import specifiers (bundler-first). Default is `.js` specifiers.
