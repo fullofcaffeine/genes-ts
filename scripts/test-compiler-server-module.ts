@@ -366,6 +366,17 @@ type Step = {
    */
   readonly restartServer?: boolean;
   /**
+   * Delete the stored cache-facts file (`<descriptor>.typed-sources.json`)
+   * before `display` and `apply`, so a new macro state enters the lost-facts
+   * path (`GENES-MODULE-REQUEST-004`, genes-6n6g).
+   */
+  readonly deleteCacheFacts?: boolean;
+  /**
+   * Optional assertion run after the step's requests complete (for example
+   * checking the stored cache-facts file after a lost-facts failure).
+   */
+  readonly afterStep?: (label: string) => void;
+  /**
    * The text after `apply` has a type error (genes-u8fq): the cold build,
    * the step's module request and its full request must each fail, and the
    * warm full request must report the errors of the cold build. Neither
@@ -2118,7 +2129,17 @@ function displayRequestGroups(): ReadonlyArray<Group> {
  *   defines answers between the requests, also on the failed text;
  * - `failed-display-cli`: `--display ...@diagnostics` without the descriptor
  *   define answers between the requests, so the next full request starts
- *   Genes with new macro state and reads the stored cache facts.
+ *   Genes with new macro state and reads the stored cache facts;
+ * - `failed-lost-facts` (genes-6n6g): the facts file is deleted, an editor
+ *   diagnostics request resets macro state, and `mr/Fresh.hx` is saved with a
+ *   type error and its modification time kept; the full request warns
+ *   `GENES-MODULE-REQUEST-004`, fails, and still records the files it made
+ *   Haxe parse as `unknown`. Saving `mr/Fresh.hx` back with the modification
+ *   time kept recovers at once, also across another editor diagnostics
+ *   request, and subsequent no-edit requests settle to zero retyped modules;
+ * - `failed-lost-facts-module` (genes-6n6g): same lost-facts failure on a
+ *   module request for `mr.Fresh`, followed by saving back with the same
+ *   modification time and recovering cleanly.
  */
 function failedRequestGroups(): ReadonlyArray<Group> {
   const files = {
@@ -2128,6 +2149,31 @@ function failedRequestGroups(): ReadonlyArray<Group> {
   // The same length as `return 'one';`, so the save back keeps the size too.
   const broken = (): void => edit("Fresh.hx", "return 'one';", "return 1.000;");
   const savedBack = (): void => editSameSecond("Fresh.hx", "return 1.000;", "return 'one';");
+  const assertLostFactsRecordedUnknown = (label: string): void => {
+    const factsPath = `${descriptorFile}.typed-sources.json`;
+    ok(existsSync(factsPath), `${label}: expected cache-facts file ${factsPath} after lost-facts failure`);
+    const parsed = JSON.parse(readFileSync(factsPath, "utf8")) as {
+      readonly typed?: ReadonlyArray<readonly unknown[]>;
+    };
+    const typed = parsed.typed ?? [];
+    ok(typed.length > 0, `${label}: lost-facts failure wrote 0 files to ${factsPath}`);
+    const freshEntry = typed.find(
+      (entry) => typeof entry[0] === "string" && entry[0].endsWith("mr/Fresh.hx")
+    );
+    ok(freshEntry !== undefined, `${label}: expected mr/Fresh.hx in ${factsPath}`);
+    strictEqual(freshEntry[1], "unknown",
+      `${label}: expected mr/Fresh.hx to be marked unknown after lost-facts failure`);
+  };
+  const assertPrunedUnknownFacts = (label: string): void => {
+    const factsPath = `${descriptorFile}.typed-sources.json`;
+    ok(existsSync(factsPath), `${label}: expected cache-facts file ${factsPath}`);
+    const parsed = JSON.parse(readFileSync(factsPath, "utf8")) as {
+      readonly typed?: ReadonlyArray<readonly unknown[]>;
+    };
+    const unknownEntries = (parsed.typed ?? []).filter((entry) => entry[1] === "unknown");
+    deepStrictEqual(unknownEntries, [],
+      `${label}: expected no stale unknown entries in ${factsPath} after recovery`);
+  };
   return [
     {
       name: "failed-revert-full",
@@ -2239,6 +2285,70 @@ function failedRequestGroups(): ReadonlyArray<Group> {
         {
           id: "no edit after the recovery",
           apply: () => {},
+          fullTypedAgainModules: []
+        }
+      ]
+    },
+    {
+      // genes-6n6g: delete the facts file, send an editor diagnostics request,
+      // save mr/Fresh.hx with a type error keeping its modification time, then
+      // save it back with the same modification time.
+      name: "failed-lost-facts",
+      files,
+      noInvalidate: true,
+      steps: [
+        {
+          id: "facts deleted, CLI diagnostics request, Fresh gets a type error with mtime kept",
+          deleteCacheFacts: true,
+          display: { when: "before-save", form: "cli" },
+          apply: () => editSameSecond("Fresh.hx", "return 'one';", "return 1.000;"),
+          typeError: true,
+          afterStep: assertLostFactsRecordedUnknown
+        },
+        {
+          id: "Fresh saved back with the modification time of the failed save, after CLI diagnostics",
+          display: { when: "before-save", form: "cli" },
+          apply: savedBack,
+          afterStep: assertPrunedUnknownFacts
+        },
+        {
+          id: "no edit after lost-facts recovery",
+          apply: () => {},
+          fullTypedAgain: 0,
+          fullTypedAgainModules: []
+        },
+        {
+          id: "Fresh text edit after lost-facts recovery",
+          apply: () => edit("Fresh.hx", "return 'one';", "return 'two';"),
+          module: "mr.Fresh",
+          expect: "preview"
+        }
+      ]
+    },
+    {
+      name: "failed-lost-facts-module",
+      files,
+      noInvalidate: true,
+      steps: [
+        {
+          id: "facts deleted, CLI diagnostics request, Fresh gets a type error on module request",
+          deleteCacheFacts: true,
+          display: { when: "before-save", form: "cli" },
+          apply: () => editSameSecond("Fresh.hx", "return 'one';", "return 1.000;"),
+          module: "mr.Fresh",
+          skipProgram: true,
+          typeError: true,
+          afterStep: assertLostFactsRecordedUnknown
+        },
+        {
+          id: "Fresh saved back with the modification time of the failed save",
+          apply: savedBack,
+          afterStep: assertPrunedUnknownFacts
+        },
+        {
+          id: "no edit after lost-facts module recovery",
+          apply: () => {},
+          fullTypedAgain: 0,
           fullTypedAgainModules: []
         }
       ]
@@ -6800,7 +6910,8 @@ async function coldBuild(
  * warm request that reports an older error, or none, fails the gate.
  */
 async function failingProgramRequest(server: OwnedHaxeCompilerServer,
-    compiler: ReturnType<typeof selectedHaxeCompiler>, label: string): Promise<number> {
+    compiler: ReturnType<typeof selectedHaxeCompiler>, label: string,
+    expectLostFactsWarning = false): Promise<number> {
   rmSync(folder("cold"), { recursive: true, force: true });
   const cold = await runBoundedProcess(compiler.binary,
     programArguments(folder("cold")), {
@@ -6826,6 +6937,9 @@ async function failingProgramRequest(server: OwnedHaxeCompilerServer,
   for (const error of errors)
     ok(output.includes(error),
       `${label}: the full request must report the error of the cold build ${JSON.stringify(error)}\n${describe(result)}`);
+  if (expectLostFactsWarning)
+    ok(output.includes("GENES-MODULE-REQUEST-004"),
+      `${label}: expected GENES-MODULE-REQUEST-004 warning on lost-facts failure\n${describe(result)}`);
   deepStrictEqual(existsSync(folder("program")) ? hashTree(folder("program")) : [], before,
     `${label}: a full request that failed with a type error changed the program tree`);
   return elapsed;
@@ -7039,8 +7153,19 @@ async function moduleStep(server: OwnedHaxeCompilerServer,
   }
   if (step.typeError === true) {
     ok(result.code !== 0, `${label}: the module request of a text with a type error must fail\n${describe(result)}`);
-    ok(!`${result.stdout}\n${result.stderr}`.includes("GENES-"),
-      `${label}: the module request must fail with the type error, not a Genes diagnostic\n${describe(result)}`);
+    const output = `${result.stdout}\n${result.stderr}`;
+    if (step.deleteCacheFacts === true) {
+      ok(output.includes("Warning : [GENES-MODULE-REQUEST-004]"),
+        `${label}: expected GENES-MODULE-REQUEST-004 warning on lost-facts module failure\n${describe(result)}`);
+      const withoutLostFactsWarning = output.split("\n")
+        .filter((line) => !line.includes("Warning : [GENES-MODULE-REQUEST-004]"))
+        .join("\n");
+      ok(!withoutLostFactsWarning.includes("GENES-"),
+        `${label}: the module request must fail with the type error, not another Genes diagnostic\n${describe(result)}`);
+    } else {
+      ok(!output.includes("GENES-"),
+        `${label}: the module request must fail with the type error, not a Genes diagnostic\n${describe(result)}`);
+    }
     deepStrictEqual(publishedFiles(previewFolder), [],
       `${label}: a module request that failed with a type error published files`);
     return { outcome: "type-error", ms, report: null };
@@ -7134,6 +7259,8 @@ async function runGroup(group: Group,
         // A new process holds no records.
         records = null;
       }
+      if (step.deleteCacheFacts === true)
+        rmSync(`${descriptorFile}.typed-sources.json`, { force: true });
       if (step.display?.when === "before-save")
         await displayRequest(server, step.display.form, label);
       step.apply();
@@ -7216,7 +7343,7 @@ async function runGroup(group: Group,
         base = previewCold;
       let programMs = 0;
       if (step.skipProgram !== true && (step.typeError === true || step.programFails === true)) {
-        programMs = await failingProgramRequest(server, compiler, label);
+        programMs = await failingProgramRequest(server, compiler, label, step.deleteCacheFacts === true && step.module === undefined);
       } else if (step.skipProgram !== true) {
         // The cold build of the preview check holds the same sources, unless
         // the step changes a file after the module request.
@@ -7279,6 +7406,8 @@ async function runGroup(group: Group,
         if (step.checkFull !== undefined && !observe)
           step.checkFull(readRecordsReport(), label);
       }
+      if (step.afterStep !== undefined && !observe)
+        step.afterStep(label);
       rows.push({
         group: group.name,
         id: step.id,
