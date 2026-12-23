@@ -172,16 +172,16 @@ function treeDigest(root: string): string[] {
 /**
  * Builds the current sources in a new Haxe process, outside the session.
  *
- * Source maps hold source paths relative to the folder where Genes wrote
- * them. The session writes into a private candidate folder five levels
- * below the project (`.genes/dev/candidates/<revision>/output`) and
- * publishes those bytes unchanged, so the cold tree is written at the same
- * depth. Then every byte, source maps included, must be equal.
+ * Published source maps hold source paths relative to the public output
+ * folder (`src-gen/`, one level below the project), even though the session
+ * compiles into a deeper private candidate folder and publishes those bytes
+ * unchanged (genes-f8vc.16). Writing the cold tree at the same depth as
+ * `src-gen/` proves every byte, source maps included, matches a direct build
+ * into the public location.
  */
 function coldTree(label: string): string[] {
-  const coldParent = path.join(projectRoot, "cold");
-  const coldRoot = path.join(coldParent, "same", "depth", "as", "candidate");
-  rmSync(coldParent, { recursive: true, force: true });
+  const coldRoot = path.join(projectRoot, "cold");
+  rmSync(coldRoot, { recursive: true, force: true });
   const result = spawnSync(
     haxeExecutable,
     [
@@ -199,6 +199,71 @@ function coldTree(label: string): string[] {
     `${label}: cold build failed\n${result.stdout}${result.stderr}`,
   );
   return treeDigest(coldRoot);
+}
+
+/**
+ * Verifies every published `.map` file under `outputRoot` resolves its
+ * relative `sources` entries to existing files strictly inside `projectRoot`,
+ * with no private candidate path segments (genes-f8vc.16).
+ */
+function assertPublishedSourceMapsResolveInsideProject(
+  outputRoot: string,
+  label: string,
+): void {
+  let mapCount = 0;
+  let relativeSourceCount = 0;
+  const walk = (directory: string): void => {
+    for (const name of readdirSync(directory).sort()) {
+      const absolute = path.join(directory, name);
+      if (statSync(absolute).isDirectory()) {
+        walk(absolute);
+        continue;
+      }
+      if (!name.endsWith(".map")) continue;
+      mapCount += 1;
+      const parsed = JSON.parse(readFileSync(absolute, "utf8")) as {
+        readonly version: unknown;
+        readonly sources: unknown;
+      };
+      assert.equal(parsed.version, 3, `${label}: ${absolute} is not a v3 source map`);
+      assert.equal(Array.isArray(parsed.sources), true, `${label}: ${absolute} has no sources array`);
+      for (const source of parsed.sources as readonly unknown[]) {
+        if (source === null) continue;
+        assert.equal(typeof source, "string", `${label}: ${absolute} has non-string source`);
+        const entry = source as string;
+        if (entry.startsWith("haxe://classpath/")) continue;
+        assert.equal(path.isAbsolute(entry), false, `${label}: ${absolute} leaked absolute source ${entry}`);
+        assert.equal(
+          entry.includes(".genes") || entry.includes("candidates"),
+          false,
+          `${label}: ${absolute} leaked private candidate path ${entry}`,
+        );
+        const resolved = path.resolve(path.dirname(absolute), entry);
+        const fromProject = path.relative(projectRoot, resolved);
+        assert.equal(
+          fromProject.length > 0 &&
+            fromProject !== ".." &&
+            !fromProject.startsWith(`..${path.sep}`) &&
+            !path.isAbsolute(fromProject),
+          true,
+          `${label}: ${absolute} source ${entry} resolved outside projectRoot to ${resolved}`,
+        );
+        assert.equal(
+          existsSync(resolved) && statSync(resolved).isFile(),
+          true,
+          `${label}: ${absolute} source ${entry} resolved to missing file ${resolved}`,
+        );
+        relativeSourceCount += 1;
+      }
+    }
+  };
+  walk(outputRoot);
+  assert.equal(mapCount > 0, true, `${label}: expected published .map files under ${outputRoot}`);
+  assert.equal(
+    relativeSourceCount > 0,
+    true,
+    `${label}: expected project-relative source entries under ${outputRoot}`,
+  );
 }
 
 /** Moves a file time to an exact whole second. */
@@ -399,6 +464,10 @@ try {
     let generation = 1;
     await observe(generation, "first build", await waitForGeneration(generation, "first build"));
     assert.deepEqual(publicTree(), coldTree("first build"), "first build: tree differs from cold");
+    assertPublishedSourceMapsResolveInsideProject(
+      path.join(projectRoot, "src-gen"),
+      "first build",
+    );
 
     const leaf = "servercase/UnimportedLeaf.ts";
     const steps: readonly {
@@ -461,6 +530,10 @@ try {
     );
 
     assert.deepEqual(publicTree(), coldTree("after the edits"), "after the edits: tree differs from cold");
+    assertPublishedSourceMapsResolveInsideProject(
+      path.join(projectRoot, "src-gen"),
+      "after the edits",
+    );
     const serverStarts = (): number =>
       events.filter(
         (event) =>
@@ -698,6 +771,10 @@ try {
         .includes("leaf-reuse-"),
       true,
     );
+    assertPublishedSourceMapsResolveInsideProject(
+      path.join(projectRoot, "src-gen-reuse"),
+      "reuse leaf edit",
+    );
     console.log(
       `warm session reuse: ${report.replayed} replayed modules, audit ${report.audit.audited.length} modules in ${report.audit.ms} ms, cold build equal twice`,
     );
@@ -763,6 +840,10 @@ try {
       readFileSync(path.join(projectRoot, "src-gen-reuse/servercase/UnimportedLeaf.ts"), "utf8")
         .includes("leaf-noise-"),
       true,
+    );
+    assertPublishedSourceMapsResolveInsideProject(
+      path.join(projectRoot, "src-gen-reuse"),
+      "reuse edit after broken pipe",
     );
     console.log("warm session broken pipe: reported, rebuilt on a new server, cold build equal");
   } finally {

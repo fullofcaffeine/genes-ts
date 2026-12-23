@@ -443,11 +443,13 @@ class SourceMapGenerator {
     return map;
   }
 
-  public function write(path: String, withSources: Bool) {
+  public function write(path: String, withSources: Bool,
+      ?sourceMapPath: String) {
     final dir = Path.directory(path);
     if (!FileSystem.exists(dir))
       FileSystem.createDirectory(dir);
-    File.saveContent(path, serialize(path, withSources));
+    File.saveContent(path,
+      serialize(sourceMapPath == null ? path : sourceMapPath, withSources));
   }
 
   /**

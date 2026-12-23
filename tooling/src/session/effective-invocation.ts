@@ -491,6 +491,7 @@ export function bindHaxeInvocation(
   requestRoot: string,
   compilerDataDescriptorPath?: string,
   incremental: IncrementalBinding = MEASURE_ONLY,
+  sourceMapOutputFile?: string,
 ): BoundHaxeInvocation {
   const haxeTarget = path.join(candidateStageRoot, "haxe-target", "compiler.js");
   const outputDescriptor = path.join(requestRoot, OUTPUT_DESCRIPTOR_FILE);
@@ -567,7 +568,13 @@ export function bindHaxeInvocation(
     requestFiles: Object.freeze([
       Object.freeze({
         path: outputDescriptor,
-        contents: `${OUTPUT_DESCRIPTOR_HEADER}\n${Buffer.from(candidateOutputFile, "utf8").toString("base64")}\n`,
+        contents: [
+          OUTPUT_DESCRIPTOR_HEADER,
+          Buffer.from(candidateOutputFile, "utf8").toString("base64"),
+          ...(sourceMapOutputFile === undefined
+            ? []
+            : [Buffer.from(sourceMapOutputFile, "utf8").toString("base64")]),
+        ].join("\n") + "\n",
       }),
       ...(incrementalText === null
         ? []

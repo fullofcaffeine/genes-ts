@@ -2350,6 +2350,7 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
         requestRoot,
         stagedCompilerData?.descriptorPath,
         incremental,
+        this.#layout.publicOutputFile,
       );
       // A report of an earlier request must not count for this one.
       if (reuse !== null) rmSync(generationReport, { force: true });
@@ -2825,8 +2826,8 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
       ...stageRelative.split("/"),
     );
     try {
-      // `output/<entry>` as in a program candidate: the same depth below
-      // the project, so relative paths in source maps are the same.
+      // `output/<entry>` beside program candidates; line 3 of
+      // `genes-output.descriptor` anchors source-map paths at `publicOutputFile`.
       const outputRoot = path.join(stageRoot, "output");
       const requestRoot = path.join(
         this.#layout.projectRoot,
@@ -2856,6 +2857,7 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
           module,
           ...(this.#processCounters ? { requestMeasure: true } : {}),
         }),
+        this.#layout.publicOutputFile,
       );
       const reportPath = path.join(requestRoot, GENERATION_REPORT_FILE);
       rmSync(reportPath, { force: true });
@@ -3409,6 +3411,7 @@ class DevelopmentSessionRuntime<Diagnostic extends JsonValue>
         requestRoot,
         stagedCompilerData?.descriptorPath,
         Object.freeze({ kind: "none" }),
+        this.#layout.publicOutputFile,
       );
       for (const input of bound.privateArgumentFiles) {
         mkdirSync(path.dirname(input.path), { recursive: true, mode: 0o700 });

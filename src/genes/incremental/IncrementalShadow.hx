@@ -737,7 +737,7 @@ class IncrementalShadow {
    * such a request neither reads nor writes the generation cache.
    */
   public static function start(outputFile: String,
-      transaction: OutputTransaction): Void {
+      transaction: OutputTransaction, ?sourceMapOutputFile: String): Void {
     current = null;
     final descriptor = IncrementalRequest.requestedDescriptor();
     if (descriptor == null || descriptor.generation == Regenerate)
@@ -768,7 +768,7 @@ class IncrementalShadow {
     current = shadow;
     final key = GenerationChangeSet.sessionKey();
     shadow.sessionKey = key == null ? '' : key;
-    shadow.outputFolder = absoluteFolder(outputFile);
+    shadow.outputFolder = absoluteFolder(sourceMapOutputFile != null ? sourceMapOutputFile : outputFile);
     TypedModuleInventory.startRecording();
     HaxePrinterUse.record();
     transaction.onRegister = (relative,

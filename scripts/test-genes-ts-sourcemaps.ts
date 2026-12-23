@@ -1,5 +1,5 @@
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { deepStrictEqual, ok, strictEqual } from "node:assert";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -517,6 +517,141 @@ function assertBoundaryWrapperMappings(): void {
   }
 }
 
+function assertOutputDescriptorPublishedSourceMapPaths(
+  compilerSourceRoot: string,
+  expectedDirectMainMapText: string
+): void {
+  const stagingRoot = realpathSync.native(
+    mkdtempSync(path.join(tmpdir(), "genes-source-map-descriptor-"))
+  );
+  try {
+    const deepCandidateOutput = path.join(
+      stagingRoot,
+      "deep",
+      "candidate",
+      "revision-1",
+      "output",
+      "index.ts"
+    );
+    const publishedOutput = path.join(fixtureRoot, "out/src-gen/index.ts");
+    const descriptorPath = path.join(stagingRoot, "genes-output.descriptor");
+    writeFileSync(
+      descriptorPath,
+      [
+        "genes.output-descriptor-v1",
+        Buffer.from(deepCandidateOutput, "utf8").toString("base64"),
+        Buffer.from(publishedOutput, "utf8").toString("base64")
+      ].join("\n") + "\n",
+      "utf8"
+    );
+    const sentinelJs = path.join(stagingRoot, "haxe-target", "compiler.js");
+    mkdirSync(path.dirname(sentinelJs), { recursive: true });
+    run("haxe", [
+      "-lib", "helder.set",
+      "-cp", path.dirname(compilerSourceRoot),
+      "-cp", compilerSourceRoot,
+      "-cp", path.join(fixtureRoot, "src"),
+      "--macro", "genes.Generator.use()",
+      "--macro", "genes.js.Async.enable()",
+      "--macro", "genes.react.InlineMarkup.enable()",
+      "--macro", "addMetadata('@:genes.disableNativeAccessors', 'haxe.Exception')",
+      "--main", "Main",
+      "-js", sentinelJs,
+      "-D", "js-es=6",
+      "-D", "genes.ts",
+      "-D", "genes.ts.lower_private_helpers",
+      "-D", `genes.output_descriptor=${descriptorPath}`,
+      "-debug"
+    ], { cwd: fixtureRoot });
+
+    const stagedOutDir = path.dirname(deepCandidateOutput);
+    const stagedMainMapPath = path.join(stagedOutDir, "Main.ts.map");
+    ok(existsSync(stagedMainMapPath), `Expected staged map at ${stagedMainMapPath}`);
+    const stagedMainMap = readSourceMap(stagedMainMapPath);
+    strictEqual(
+      stagedMainMap.text,
+      expectedDirectMainMapText,
+      "3-line output descriptor source map drifted from direct published-location map"
+    );
+
+    // Every emitted .map under the deep candidate directory must resolve all
+    // relative sources inside fixtureRoot when evaluated from the published
+    // location (genes-f8vc.16).
+    let mapCount = 0;
+    const walk = (dir: string, rel: string): void => {
+      for (const name of readdirSync(dir).sort()) {
+        const abs = path.join(dir, name);
+        const childRel = rel.length === 0 ? name : `${rel}/${name}`;
+        if (statSync(abs).isDirectory()) {
+          walk(abs, childRel);
+          continue;
+        }
+        if (!name.endsWith(".map")) continue;
+        mapCount += 1;
+        const publishedMapPath = path.join(path.dirname(publishedOutput), childRel);
+        const parsed = readSourceMap(abs).value;
+        ok(isRecord(parsed), `Expected JSON object in ${abs}`);
+        const sources = parsed.sources;
+        ok(Array.isArray(sources), `Expected sources array in ${abs}`);
+        for (const source of sources) {
+          if (source === null) continue;
+          ok(typeof source === "string", `Expected string source in ${abs}`);
+          if (source.startsWith("haxe://classpath/")) continue;
+          const resolved = path.resolve(path.dirname(publishedMapPath), source);
+          ok(
+            isWithin(fixtureRoot, resolved),
+            `Published map ${childRel} source ${source} escaped fixtureRoot (${resolved})`
+          );
+          ok(
+            existsSync(resolved) && statSync(resolved).isFile(),
+            `Published map ${childRel} source ${source} did not resolve to an existing file (${resolved})`
+          );
+        }
+      }
+    };
+    walk(stagedOutDir, "");
+    ok(mapCount > 0, "Expected at least one staged .map file");
+
+    // 2-line descriptor backward compatibility: without a 3rd line, paths stay
+    // relative to the output path on line 2.
+    const twoLineDescriptorPath = path.join(stagingRoot, "two-line.descriptor");
+    rmrf("tests/genes-ts/snapshot/basic/out");
+    writeFileSync(
+      twoLineDescriptorPath,
+      [
+        "genes.output-descriptor-v1",
+        Buffer.from(publishedOutput, "utf8").toString("base64")
+      ].join("\n") + "\n",
+      "utf8"
+    );
+    run("haxe", [
+      "-lib", "helder.set",
+      "-cp", path.dirname(compilerSourceRoot),
+      "-cp", compilerSourceRoot,
+      "-cp", path.join(fixtureRoot, "src"),
+      "--macro", "genes.Generator.use()",
+      "--macro", "genes.js.Async.enable()",
+      "--macro", "genes.react.InlineMarkup.enable()",
+      "--macro", "addMetadata('@:genes.disableNativeAccessors', 'haxe.Exception')",
+      "--main", "Main",
+      "-js", sentinelJs,
+      "-D", "js-es=6",
+      "-D", "genes.ts",
+      "-D", "genes.ts.lower_private_helpers",
+      "-D", `genes.output_descriptor=${twoLineDescriptorPath}`,
+      "-debug"
+    ], { cwd: fixtureRoot });
+    const twoLineMap = readSourceMap(path.join(path.dirname(publishedOutput), "Main.ts.map"));
+    strictEqual(
+      twoLineMap.text,
+      expectedDirectMainMapText,
+      "2-line output descriptor source map drifted from direct build"
+    );
+  } finally {
+    rmSync(stagingRoot, { recursive: true, force: true });
+  }
+}
+
 run("haxe", [
   "-cp", path.join(repoRoot, "src"),
   "-cp", path.join(repoRoot, "tests/source-map-paths/src"),
@@ -584,6 +719,7 @@ try {
   strictEqual(configuredRootMap.text, firstMap.text,
     "A relative genes.source_map_root changed the application source identities");
 
+  assertOutputDescriptorPublishedSourceMapPaths(secondCompilerSource, firstMap.text);
   assertOverlappingClassPathIdentities();
   assertInlinedJsxChildMapping();
   assertNormalizedHxxPropMappings();
