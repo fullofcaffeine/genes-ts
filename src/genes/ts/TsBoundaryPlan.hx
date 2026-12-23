@@ -439,11 +439,15 @@ class TsBoundaryPlan {
     return TsBoundaryPlanBuilder.compareExactTypes(expected, actual);
   }
 
-  /** Whether TypeScript directly accepts this outer nullish widening. */
-  public static function acceptsTopLevelWidening(expected: Type,
-      actual: Type): Bool {
+  /**
+   * Whether TypeScript directly accepts this outer absence widening (and,
+   * when `allowJsxUnion` is true, widening into a closed `@:genes.jsxUnion`
+   * union abstract).
+   */
+  public static function acceptsTopLevelWidening(expected: Type, actual: Type,
+      allowJsxUnion = true): Bool {
     return TsBoundaryPlanBuilder.isTypeScriptAcceptedTopLevelWidening(expected,
-      actual);
+      actual, 0, allowJsxUnion);
   }
 
   /**
@@ -3664,104 +3668,119 @@ private class TsBoundaryPlanBuilder {
   }
 
   /**
-   * Returns true when TypeScript already accepts this outer absence widening.
+   * Returns true when TypeScript already accepts this outer widening without
+   * a `Register.unsafeCast`.
    *
-   * `T` assigns directly to `T | null`, and adding another outer Haxe
-   * `Null<...>` wrapper does not add another TypeScript union member. The
-   * explicit `Undefinable<T>` contract similarly emits `T | undefined`, which
-   * already accepts a present `T`. Neither case needs an assertion.
+   * Supported widenings:
+   * - `T` assigns directly to `T | null` (`Null<T>`), and adding another outer
+   *   Haxe `Null<...>` wrapper does not add a new TypeScript union member;
+   * - `Undefinable<T>` emits `T | undefined`, which accepts a value only when
+   *   that value is already accepted into `T` (and does not drop `null`);
+   * - `genes.ts.Unknown` emits `unknown`, which accepts any non-null value;
+   * - when `allowJsxUnion` is true, closed `@:genes.jsxUnion` abstracts whose
+   *   `@:ts.type` prints the exact union `$0 | $1 | ...` accept any value
+   *   already accepted into one of their union arms.
+   *
+   * Abstract types carrying `@:ts.type` or `@:genes.type` are never peeled to
+   * their backing primitive on either side; `@:enum` abstracts inside a
+   * `@:genes.jsxUnion` arm also require exact abstract identity (while direct
+   * outer `Null<EnumAbstract>` keeps `compareBoundaryTypes` because Haxe folds
+   * inline enum-abstract literals like `ReviewState.Approved` to `String`
+   * constants inside `TCast(..., null)`). Non-null named record `TType` shells
+   * are preserved when stripping outer `Null<...>` wrappers so `[TType, TType]`
+   * matching works.
    *
    * Nested generic changes are different: `Box<T>` may not assign to
    * `Box<T | null>` when `Box` both accepts and returns `T`.
    */
   public static function isTypeScriptAcceptedTopLevelWidening(expected: Type,
-      actual: Type, depth = 0): Bool {
+      actual: Type, depth = 0, allowJsxUnion = true): Bool {
     if (depth > MAX_TYPE_DEPTH)
       return false;
     final expectedNullish = NullishContract.forType(expected);
     final actualNullish = NullishContract.forType(actual);
-    if (expectedNullish.preservesUndefined && !actualNullish.haxeAllowsNull)
+    if (expectedNullish.unknownBoundary && !actualNullish.haxeAllowsNull)
       return true;
+    if (actualNullish.preservesUndefined && !expectedNullish.preservesUndefined)
+      return false;
 
     final expectedPromiseValue = TypeUtil.jsPromiseValueType(expected);
     final actualPromiseValue = TypeUtil.jsPromiseValueType(actual);
     if (expectedPromiseValue != null
       && actualPromiseValue != null
       && isTypeScriptAcceptedTopLevelWidening(expectedPromiseValue,
-        actualPromiseValue))
+        actualPromiseValue, depth + 1, allowJsxUnion))
       return true;
 
-    // Preserve a named record before `resolve` follows its anonymous body.
-    // The boundary comparator can prove the same typedef and parameters;
-    // it deliberately cannot prove arbitrary anonymous structure equality.
-    var expectedShell = resolveBoundaryShell(expected);
-    var actualShell = resolveBoundaryShell(actual);
-    if (expectedShell != null && actualShell != null) {
-      var expectedShellHadNull = false;
-      while (expectedShell != null) {
-        final nextExpected = nullableInner(expectedShell);
-        if (nextExpected == null)
-          break;
-        expectedShellHadNull = true;
-        expectedShell = resolveBoundaryShell(nextExpected);
-      }
-      if (expectedShellHadNull && expectedShell != null) {
-        while (actualShell != null) {
-          final nextActual = nullableInner(actualShell);
-          if (nextActual == null)
-            break;
-          actualShell = resolveBoundaryShell(nextActual);
-        }
-        if (actualShell != null
-          && compareBoundaryTypes(expectedShell, actualShell) == Identical)
-          return true;
-      }
-    }
+    final expectedStripped = stripOuterNullShell(expected);
+    final actualStripped = stripOuterNullShell(actual);
+    final expectedShell = expectedStripped.inner;
+    final actualShell = actualStripped.inner;
+    if (expectedShell == null || actualShell == null)
+      return false;
+    final expectedHadNull = expectedStripped.hadNull;
+    final actualHadNull = actualStripped.hadNull;
 
-    var expectedInner = resolve(expected);
-    var actualInner = resolve(actual);
-    if (expectedInner == null || actualInner == null)
+    final expectedResolved = resolve(expectedShell);
+    final actualResolved = resolve(actualShell);
+    if (expectedResolved == null || actualResolved == null)
       return false;
 
-    var expectedHadNull = false;
-    while (nullableInner(expectedInner) != null) {
-      expectedHadNull = true;
-      expectedInner = resolve(nullableInner(expectedInner));
-      if (expectedInner == null)
+    final expectedUndefinable = undefinableInner(expectedResolved);
+    if (expectedUndefinable != null) {
+      if (actualHadNull && !expectedHadNull && !expectedNullish.haxeAllowsNull)
         return false;
+      final actualUndefinable = undefinableInner(actualResolved);
+      final candidate = if (actualUndefinable != null) {
+        actualUndefinable;
+      } else if (actualHadNull && !expectedHadNull) {
+        actual;
+      } else {
+        actualShell;
+      }
+      return matchesWideningPayload(expectedUndefinable, candidate)
+        || isTypeScriptAcceptedTopLevelWidening(expectedUndefinable,
+          candidate, depth + 1, allowJsxUnion);
     }
-    var actualHadNull = false;
-    while (nullableInner(actualInner) != null) {
-      actualHadNull = true;
-      actualInner = resolve(nullableInner(actualInner));
-      if (actualInner == null)
-        return false;
-    }
-    if (expectedHadNull
-      && compareBoundaryTypes(expectedInner, actualInner) == Identical)
+
+    if (expectedHadNull && matchesWideningPayload(expectedShell, actualShell))
       return true;
 
     // Closed `@:genes.jsxUnion` abstracts whose `@:ts.type` prints the exact
     // union of their type parameters (`$0 | $1 | ...`) accept their own
     // members directly in TypeScript without a `Register.unsafeCast`.
-    final unionMembers = jsxUnionMembers(expectedInner);
+    final unionMembers = allowJsxUnion ? jsxUnionMembers(expectedResolved) : null;
     if (unionMembers != null) {
-      if (actualNullish.preservesUndefined
-        && !expectedNullish.preservesUndefined)
-        return false;
       final candidate = actualHadNull
-        && !expectedHadNull ? actual : actualInner;
-      if (compareBoundaryTypes(expectedInner, candidate) == Identical)
+        && !expectedHadNull ? actual : actualShell;
+      if (matchesWideningPayload(expectedShell, candidate))
         return true;
-      if (hasAbstractTypeOverride(candidate)) {
-        for (member in unionMembers)
+      final actualNeedsExact = hasAbstractTypeOverride(candidate)
+        || hasAbstractTypeOverride(actualShell);
+      for (member in unionMembers) {
+        final memberResolved = resolve(member);
+        if (memberResolved != null && jsxUnionMembers(memberResolved) != null) {
+          if (isTypeScriptAcceptedTopLevelWidening(member, candidate,
+            depth + 1, allowJsxUnion))
+            return true;
+          continue;
+        }
+        if (actualNeedsExact || hasAbstractTypeOverride(member)
+          || isEnumAbstract(member)) {
           if (compareExactTypes(member, candidate))
             return true;
-        return false;
-      }
-      for (member in unionMembers) {
-        if (compareBoundaryTypes(member, candidate) == Identical
-          || isTypeScriptAcceptedTopLevelWidening(member, candidate, depth + 1))
+          if (!actualHadNull
+            && (peelNullThroughTypedefs(member) != null
+              || (memberResolved != null
+                && undefinableInner(memberResolved) != null))
+            && isTypeScriptAcceptedTopLevelWidening(member, candidate,
+              depth + 1, allowJsxUnion))
+            return true;
+          continue;
+        }
+        if (matchesWideningPayload(member, candidate)
+          || isTypeScriptAcceptedTopLevelWidening(member, candidate,
+            depth + 1, allowJsxUnion))
           return true;
       }
       return false;
@@ -3769,13 +3788,83 @@ private class TsBoundaryPlanBuilder {
     return false;
   }
 
-  static function hasAbstractTypeOverride(type: Type): Bool {
+  static function peelNullThroughTypedefs(type: Type, depth = 0): Null<Type> {
+    if (depth > MAX_TYPE_DEPTH)
+      return null;
+    final shell = resolveBoundaryShell(type);
+    if (shell == null)
+      return null;
+    final direct = nullableInner(shell);
+    if (direct != null)
+      return direct;
+    return switch shell {
+      case TType(ref, params):
+        peelNullThroughTypedefs(TypeTools.applyTypeParameters(ref.get().type,
+          ref.get().params, params),
+          depth
+          + 1);
+      default:
+        null;
+    };
+  }
+
+  static function stripOuterNullShell(type: Type): {
+    final inner: Null<Type>;
+    final hadNull: Bool;
+  } {
+    var current = resolveBoundaryShell(type);
+    var hadNull = false;
+    var depth = 0;
+    while (current != null && depth <= MAX_TYPE_DEPTH) {
+      final unwrapped = peelNullThroughTypedefs(current);
+      if (unwrapped == null)
+        break;
+      hadNull = true;
+      current = resolveBoundaryShell(unwrapped);
+      depth++;
+    }
+    return {inner: current, hadNull: hadNull};
+  }
+
+  static function undefinableInner(type: Type): Null<Type> {
     return switch type {
+      case TAbstract(reference, [inner])
+        if (reference.get().module == "genes.ts.Undefinable"
+          && reference.get().name == "Undefinable"):
+        inner;
+      default:
+        null;
+    };
+  }
+
+  static function hasAbstractTypeOverride(type: Type): Bool {
+    final resolved = resolveExact(type);
+    if (resolved == null)
+      return false;
+    return switch resolved {
       case TAbstract(reference, _): final meta = reference.get()
           .meta; meta.has(":ts.type") || meta.has(":genes.type");
       default:
         false;
-    }
+    };
+  }
+
+  static function isEnumAbstract(type: Type): Bool {
+    final resolved = resolveExact(type);
+    if (resolved == null)
+      return false;
+    return switch resolved {
+      case TAbstract(reference, _):
+        reference.get().meta.has(":enum");
+      default:
+        false;
+    };
+  }
+
+  static function matchesWideningPayload(expected: Type, actual: Type): Bool {
+    if (hasAbstractTypeOverride(expected) || hasAbstractTypeOverride(actual))
+      return compareExactTypes(expected, actual);
+    return compareBoundaryTypes(expected, actual) == Identical;
   }
 
   static function isExactUnionTypeOverride(meta: MetaAccess, arity: Int): Bool {

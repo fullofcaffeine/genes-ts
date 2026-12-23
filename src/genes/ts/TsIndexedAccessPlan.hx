@@ -726,7 +726,8 @@ private final class TsIndexedAccessPlanBuilder {
   function implicitCastIsTransparent(castExpression: TypedExpr,
       inner: TypedExpr): Bool {
     return TsBoundaryPlan.hasExactTypeIdentity(castExpression.t, inner.t)
-      || TsBoundaryPlan.acceptsTopLevelWidening(castExpression.t, inner.t)
+      || TsBoundaryPlan.acceptsTopLevelWidening(castExpression.t, inner.t,
+        false)
       || (boundaryPlan != null
         && boundaryPlan.localReadNeedsNonNullAssertion(inner))
       || isFlowProvedPresent(inner);

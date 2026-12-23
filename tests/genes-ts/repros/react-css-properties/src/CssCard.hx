@@ -1,11 +1,13 @@
 import genes.react.CSSProperties;
 import genes.react.Element;
+import genes.react.OneOf3;
 import genes.react.ReactProps.FormValue;
 import genes.react.ReactProps.Key;
 import genes.react.ReactProps.NumberLike;
 
 typedef BoxProps<T> = {final value: T;}
 typedef FramedProps = {final style: CSSProperties; final width: NumberLike;}
+typedef CustomStyleToken = {final label: String; final size: Int;}
 
 /** Ordinary styles that the former hand-written property list rejected. */
 @:keep
@@ -55,6 +57,13 @@ class CssCard {
       opacity: 0.75
     };
 
+  /** Escaping array signatures keep `(string | number | number)[]` and `(string | number | string[])[]` in TS output. */
+  public static function numberLikeList(width: NumberLike): Array<NumberLike>
+    return [width, 24, 1.5];
+
+  public static function formValueList(values: Array<FormValue>): Array<FormValue>
+    return values;
+
   /** Typed style locals and union values built outside markup stay wrapper-free. */
   public static function outsideMarkup(width: Int): Element {
     final card: CSSProperties = {
@@ -67,14 +76,42 @@ class CssCard {
     final imgWidth: NumberLike = "50%";
     final imgHeight: NumberLike = 24;
     final imgRatio: NumberLike = 1.5;
+    final dynamicWidth: NumberLike = width > 0 ? width : "100%";
+    final composedStyle: CSSProperties = {
+      width: imgWidth,
+      minWidth: dynamicWidth
+    };
+    final widths: Array<NumberLike> = numberLikeList(imgWidth);
+    final formValues: Array<FormValue> = formValueList(["ready", ["a", "b"]]);
+    final namedToken: CustomStyleToken = {label: "hero", size: 16};
+    final widenedToken: OneOf3<String, Int, CustomStyleToken> = namedToken;
     final inputValue: FormValue = "ready";
     final selectValue: FormValue = ["a", "b"];
-    return <div key={rowKey} style={card}>
+    final narrowedKind = Std.isOfType(imgWidth, String)
+      && js.Syntax.typeof(imgHeight) == "number" ? "ok" : "bad";
+    return
+      <div key={rowKey} style={card} data-widths={Std.string(widths.length)}
+      data-forms={Std.string(formValues.length)} data-narrowed={narrowedKind}
+      data-token={widenedToken != null ? "present" : "missing"}>
       <span style={typedStyle(width)}>sized</span>
+      <span style={composedStyle}>composed</span>
       <img width={imgWidth} height={imgHeight} alt="" />
       <img width={imgRatio} alt="" />
       <input defaultValue={inputValue} />
       <select defaultValue={selectValue} multiple={true} />
     </div>;
+  }
+
+  /** Strict null-safety parity for typed styles and union values outside markup. */
+  @:nullSafety(Strict)
+  public static function strictOutsideMarkup(width: Int): CSSProperties {
+    final w: NumberLike = width > 0 ? width : "100%";
+    final sizes: Array<NumberLike> = [w, 12, 1.5];
+    final first: NumberLike = sizes.length > 0 ? sizes[0] : "0";
+    return {
+      position: "relative",
+      width: first,
+      opacity: 1
+    };
   }
 }

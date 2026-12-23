@@ -281,7 +281,9 @@ class TypeEmitter {
    * `@:ts.type`, so array element rendering must account for raw type
    * overrides as well as ordinary `Null`/`EitherType` unions.
    */
-  static function arrayElementNeedsParens(t: Type): Bool {
+  static function arrayElementNeedsParens(t: Type, depth = 0): Bool {
+    if (depth > 32)
+      return false;
     return switch t {
       case TAbstract(_.get() => {pack: [], name: "Null"}, _) |
         TType(_.get() => {pack: [], name: "Null"}, _) |
@@ -297,10 +299,35 @@ class TypeEmitter {
           cached != null && cached.indexOf('|') != -1
           ;
         }
-      case TInst(_.get().meta => meta, _) |
-        TAbstract(_.get().meta => meta, _) | TType(_.get().meta => meta, _): final overrideType = typeOverrideFromMeta(meta); overrideType != null && overrideType.indexOf('|') != -1;
+      case TType(_.get() => dt, params):
+        final overrideType = typeOverrideFromMeta(dt.meta);
+        if (overrideType != null && overrideType.indexOf('|') != -1) {
+          true;
+        } else if (CompilerInternal.isType(dt.meta)
+          && CompilerInternal.isSemanticOnlyType(dt.meta)) {
+          arrayElementNeedsParens(dt.type.applyTypeParameters(dt.params,
+            params), depth
+            + 1);
+        } else if (dt.name == "RegExpMatch") {
+          true;
+        } else {
+          switch dt.type {
+            case TInst(_.get() => {isExtern: true}, _):
+              arrayElementNeedsParens(dt.type.applyTypeParameters(dt.params,
+                params), depth
+                + 1);
+            case TAbstract(target = _.get() => {
+              pack: ["haxe", "extern"],
+              name: "EitherType"
+            }, x) if (x.length == params.length):
+              arrayElementNeedsParens(TAbstract(target, params), depth + 1);
+            default:
+              false;
+          }
+        }
+      case TInst(_.get().meta => meta, _) | TAbstract(_.get().meta => meta, _): final overrideType = typeOverrideFromMeta(meta); overrideType != null && overrideType.indexOf('|') != -1;
       case TLazy(f):
-        arrayElementNeedsParens(f());
+        arrayElementNeedsParens(f(), depth + 1);
       default:
         false;
     }

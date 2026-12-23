@@ -45,6 +45,10 @@ const card = readFileSync(path.join(fixture, "out/tsx/CssCard.tsx"), "utf8");
 assert.ok(card.includes('"boxShadow": "0 1px 2px rgba(0, 0, 0, 0.2)"'), "TSX keeps the authored style object");
 assert.ok(!card.includes(" as "), "a checked style needs no assertion");
 assert.ok(!card.includes("unsafeCast"), "implicit union conversions emit no unsafeCast");
+assert.ok(card.includes("(string | number | number)[]"),
+  "Array<NumberLike> must parenthesize the inlined OneOf3 union before []");
+assert.ok(card.includes("(string | number | string[])[]"),
+  "Array<FormValue> must parenthesize the inlined OneOf3 union before []");
 assert.ok(!existsSync(path.join(fixture, "out/tsx/genes/react/OneOf3.ts")),
   "OneOf3 emits no runtime TypeScript module");
 assert.ok(!existsSync(path.join(fixture, "out/classic/genes/react/OneOf3.js")),
@@ -64,19 +68,34 @@ for (const output of ["runtime", "classic"]) {
     '<div style="line-height:2;cursor:pointer"><img width="40" alt=""/></div>', output);
   assert.equal(renderToStaticMarkup(CssCard.generic()), "<p>box</p>", output);
   assert.equal(renderToStaticMarkup(CssCard.outsideMarkup(240)),
-    '<div style="position:absolute;width:100%;opacity:0.5;z-index:2">'
+    '<div style="position:absolute;width:100%;opacity:0.5;z-index:2" data-widths="3" data-forms="2" data-narrowed="ok" data-token="present">'
     + '<span style="position:absolute;width:240px;min-width:12rem;opacity:0.75">sized</span>'
+    + '<span style="width:50%;min-width:240px">composed</span>'
     + '<img width="50%" height="24" alt=""/><img width="1.5" alt=""/>'
     + '<input value="ready"/><select multiple=""></select></div>', output);
+  assert.deepEqual(CssCard.strictOutsideMarkup(160), {
+    position: "relative",
+    width: 160,
+    opacity: 1
+  }, output);
 }
 
 // Negative controls: OneOf3 rejects unrelated types and never silently unwraps via `to`.
+// Note: Haxe stdlib `Any` defines `@:to extern inline function __promote<T>():T`
+// so `Any` converts to every Haxe type (including `String`/`Int`); Genes's closed
+// boundary type `genes.ts.Unknown` and arbitrary records must be rejected.
 const negativeCases = [
   ["style-bool-width", "final s: genes.react.CSSProperties = {width: true};"],
+  ["style-empty-obj", "final s: genes.react.CSSProperties = {width: {}};"],
   ["numberlike-bool", "final w: genes.react.ReactProps.NumberLike = true;"],
+  ["numberlike-empty-obj", "final w: genes.react.ReactProps.NumberLike = {};"],
+  ["struct-to-numberlike", "final o: {final x: Int;} = {x: 1}; final w: genes.react.ReactProps.NumberLike = o;"],
+  ["unknown-to-numberlike", 'final u: genes.ts.Unknown = genes.ts.Unknown.fromBoundary("100%"); final w: genes.react.ReactProps.NumberLike = u;'],
   ["no-implicit-to", 'final w: genes.react.ReactProps.NumberLike = "100%"; final s: String = w;'],
   ["formvalue-int-array", "final v: genes.react.ReactProps.FormValue = [1];"],
-  ["key-bool", "final k: genes.react.ReactProps.Key = true;"]
+  ["key-bool", "final k: genes.react.ReactProps.Key = true;"],
+  ["style-position-number", "final s: genes.react.CSSProperties = {position: 120};"],
+  ["style-typo-width", "final s: genes.react.CSSProperties = {widht: 120};"]
 ];
 for (const [name, body] of negativeCases) {
   const dir = path.join(fixture, "out/neg", name);
@@ -91,5 +110,51 @@ for (const [name, body] of negativeCases) {
     "-D", "genes.ts.jsx_import_source=react"
   ], { cwd: root, encoding: "utf8" });
   assert.notEqual(result.status, 0, `${name} must fail Haxe type checking`);
+}
+
+// Strict TypeScript still rejects invalid CSS keyword literals outside markup.
+{
+  const dir = path.join(fixture, "out/neg/tsc-invalid-css-keyword");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    path.join(dir, "BadStyle.hx"),
+    'import genes.react.CSSProperties;\nimport genes.react.Element;\n@:keep\nclass BadStyle {\n  public static function render(): Element {\n    final s: CSSProperties = {position: "absolut"};\n    return <div style={s} />;\n  }\n}\n'
+  );
+  const haxeResult = spawnSync("haxe", [
+    "-lib", "genes-ts",
+    "-cp", dir,
+    "BadStyle",
+    "-js", path.join(dir, "out/index.tsx"),
+    "-D", "genes.ts",
+    "-D", "genes.ts.jsx_import_source=react"
+  ], { cwd: root, encoding: "utf8" });
+  assert.equal(haxeResult.status, 0, `invalid CSS keyword fixture should reach tsc:\n${haxeResult.stderr}`);
+  writeFileSync(
+    path.join(dir, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: {
+        target: "ES2022",
+        module: "NodeNext",
+        moduleResolution: "NodeNext",
+        strict: true,
+        types: ["node", "react"],
+        jsx: "react-jsx",
+        noEmit: true,
+        skipLibCheck: false
+      },
+      include: ["out/**/*.ts", "out/**/*.tsx"]
+    }, null, 2)
+  );
+  const tscResult = spawnSync(
+    process.execPath,
+    [path.join(root, "scripts/run-typescript.mjs"), "apiBridge", "-p", path.join(dir, "tsconfig.json")],
+    { cwd: root, encoding: "utf8" }
+  );
+  assert.notEqual(tscResult.status, 0, "strict tsc must reject invalid CSS keyword position: 'absolut'");
+  const tscOutput = `${tscResult.stdout}\n${tscResult.stderr}`;
+  assert.ok(
+    /TS2(?:322|820)/u.test(tscOutput) && tscOutput.includes("not assignable to type"),
+    `expected TS2322/TS2820 assignability error for invalid CSS keyword, got:\n${tscOutput}`
+  );
 }
 console.log(`React CSS properties: ${fields.length} accepted by Haxe and React, ${numeric.length} of them with numbers.`);
