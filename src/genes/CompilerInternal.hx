@@ -157,12 +157,17 @@ class CompilerInternal {
       case TMeta(_, inner) | TParenthesis(inner) | TCast(inner, null):
         sideEffectImportMarkerCall(inner);
       case TCall({
-        expr: TField(_, FStatic(_.get() => owner, _.get() => field))
-      },
-        arguments)
-        if (owner.module == SIDE_EFFECT_MARKER_MODULE
-          && (field.name == 'external' || field.name == 'internal')):
-        {method: field.name, arguments: arguments};
+        expr: TField(_, FStatic(ownerRef, fieldRef))
+      }, arguments) if (ownerRef.toString() == SIDE_EFFECT_MARKER_MODULE):
+        final fieldName = fieldRef.toString();
+        if ((fieldName == 'external' || fieldName == 'internal')
+          && ownerRef.get().module == SIDE_EFFECT_MARKER_MODULE) {
+          final field = fieldRef.get();
+          (field.name == 'external' || field.name == 'internal') ? {
+            method: field.name,
+            arguments: arguments
+          } : null;
+        } else null;
       default:
         null;
     }
@@ -185,14 +190,18 @@ class CompilerInternal {
       arguments: Array<TypedExpr>): Null<DynamicImportMarkerCall> {
     return switch [callee.expr, arguments] {
       case [
-        TField(_, FStatic(_.get() => owner, _.get() => {name: 'load'})),
+        TField(_, FStatic(ownerRef, fieldRef)),
         [
           {expr: TConst(TString(path))},
           {expr: TConst(TString(file))},
           {expr: TConst(TInt(min))},
           {expr: TConst(TInt(max))}
         ]
-      ] if (owner.module == DYNAMIC_IMPORT_MARKER_MODULE):
+      ]
+        if (fieldRef.toString() == 'load'
+          && ownerRef.toString() == DYNAMIC_IMPORT_MARKER_MODULE
+          && ownerRef.get().module == DYNAMIC_IMPORT_MARKER_MODULE
+          && fieldRef.get().name == 'load'):
         {
           path: path,
           pos: Context.makePosition({file: file, min: min, max: max})
@@ -265,10 +274,12 @@ class CompilerInternal {
   public static function dynamicImportTypeMarkerPath(callee: TypedExpr,
       arguments: Array<TypedExpr>): Null<String> {
     return switch [callee.expr, arguments] {
-      case [
-        TField(_, FStatic(_.get() => owner, _.get() => {name: 'typeOf'})),
-        [{expr: TConst(TString(path))}]
-      ] if (owner.module == DYNAMIC_IMPORT_MARKER_MODULE):
+      case [TField(_,
+        FStatic(ownerRef, fieldRef)), [{expr: TConst(TString(path))}]]
+        if (fieldRef.toString() == 'typeOf'
+          && ownerRef.toString() == DYNAMIC_IMPORT_MARKER_MODULE
+          && ownerRef.get().module == DYNAMIC_IMPORT_MARKER_MODULE
+          && fieldRef.get().name == 'typeOf'):
         path;
       default:
         null;
@@ -278,8 +289,11 @@ class CompilerInternal {
   /** Returns whether a callee is the exact compiler-owned marker field. */
   public static function isDynamicImportMarkerCallee(callee: TypedExpr): Bool {
     return switch callee.expr {
-      case TField(_, FStatic(_.get() => owner, _.get() => {name: 'load'})):
-        owner.module == DYNAMIC_IMPORT_MARKER_MODULE;
+      case TField(_, FStatic(ownerRef, fieldRef)):
+        fieldRef.toString() == 'load'
+        && ownerRef.toString() == DYNAMIC_IMPORT_MARKER_MODULE
+        && ownerRef.get().module == DYNAMIC_IMPORT_MARKER_MODULE
+        && fieldRef.get().name == 'load';
       default:
         false;
     }
@@ -292,8 +306,13 @@ class CompilerInternal {
       case TMeta(_, inner) | TParenthesis(inner) | TCast(inner, null):
         lexicalBindingQueryMarkerCall(inner);
       case TCall({
-        expr: TField(_, FStatic(_.get() => owner, _.get() => {name: 'mark'}))
-      }, arguments) if (owner.module == LEXICAL_BINDING_QUERY_MARKER_MODULE):
+        expr: TField(_, FStatic(ownerRef, fieldRef))
+      },
+        arguments)
+        if (fieldRef.toString() == 'mark'
+          && ownerRef.toString() == LEXICAL_BINDING_QUERY_MARKER_MODULE
+          && ownerRef.get().module == LEXICAL_BINDING_QUERY_MARKER_MODULE
+          && fieldRef.get().name == 'mark'):
         switch arguments {
           case [
             {expr: TConst(TString(group))},
@@ -327,10 +346,13 @@ class CompilerInternal {
       case TMeta(_, inner) | TParenthesis(inner) | TCast(inner, null):
         dynamicBindingDeclarationMarkerCall(inner);
       case TCall({
-        expr: TField(_, FStatic(_.get() => owner, _.get() => {name: 'declare'}))
+        expr: TField(_, FStatic(ownerRef, fieldRef))
       },
         [{expr: TConst(TString(token))}, value])
-        if (owner.module == DYNAMIC_BINDING_DECLARATION_MARKER_MODULE):
+        if (fieldRef.toString() == 'declare'
+          && ownerRef.toString() == DYNAMIC_BINDING_DECLARATION_MARKER_MODULE
+          && ownerRef.get().module == DYNAMIC_BINDING_DECLARATION_MARKER_MODULE
+          && fieldRef.get().name == 'declare'):
         {token: token, value: value};
       default:
         null;
@@ -351,14 +373,20 @@ class CompilerInternal {
    */
   public static function undefinablePresentMarkerCall(callee: TypedExpr,
       arguments: Array<TypedExpr>): Null<UndefinablePresentMarkerCall> {
-    return switch [callee.expr, arguments, Context.follow(callee.t)] {
-      case [
-        TField(_,
-          FStatic(_.get() => owner, _.get() => {name: 'assumePresent'})),
-        [value],
-        TFun(_, resultType)
-      ] if (owner.module == UNDEFINABLE_PRESENT_MARKER_MODULE):
-        {value: value, resultType: resultType};
+    if (arguments.length != 1)
+      return null;
+    return switch callee.expr {
+      case TField(_, FStatic(ownerRef, fieldRef))
+        if (fieldRef.toString() == 'assumePresent'
+          && ownerRef.toString() == UNDEFINABLE_PRESENT_MARKER_MODULE
+          && ownerRef.get().module == UNDEFINABLE_PRESENT_MARKER_MODULE
+          && fieldRef.get().name == 'assumePresent'):
+        switch Context.follow(callee.t) {
+          case TFun(_, resultType):
+            {value: arguments[0], resultType: resultType};
+          default:
+            null;
+        }
       default:
         null;
     }
@@ -451,9 +479,11 @@ class CompilerInternal {
   /** Returns whether a callee is the exact presence-proof marker field. */
   public static function isUndefinablePresentMarkerCallee(callee: TypedExpr): Bool {
     return switch callee.expr {
-      case TField(_,
-        FStatic(_.get() => owner, _.get() => {name: 'assumePresent'})):
-        owner.module == UNDEFINABLE_PRESENT_MARKER_MODULE;
+      case TField(_, FStatic(ownerRef, fieldRef)):
+        fieldRef.toString() == 'assumePresent'
+        && ownerRef.toString() == UNDEFINABLE_PRESENT_MARKER_MODULE
+        && ownerRef.get().module == UNDEFINABLE_PRESENT_MARKER_MODULE
+        && fieldRef.get().name == 'assumePresent';
       default:
         false;
     }
@@ -466,11 +496,14 @@ class CompilerInternal {
     return switch expression.expr {
       case TMeta(_, inner) | TParenthesis(inner) | TCast(inner, null):
         nativeAsyncMarkerCall(inner, method);
-      case TCall(callee = {
-        expr: TField(_, FStatic(_.get() => owner, _.get() => field))
+      case TCall({
+        expr: TField(_, FStatic(ownerRef, fieldRef))
       },
         arguments)
-        if (owner.module == NATIVE_ASYNC_MARKER_MODULE && field.name == method):
+        if (fieldRef.toString() == method
+          && ownerRef.toString() == NATIVE_ASYNC_MARKER_MODULE
+          && ownerRef.get().module == NATIVE_ASYNC_MARKER_MODULE
+          && fieldRef.get().name == method):
         final value = switch [method, arguments] {
           case ['functionValue', [carried]]: carried;
           case ['returnValue', [expected, carried]]
@@ -525,11 +558,13 @@ class CompilerInternal {
       return null;
     return switch expression.expr {
       case TCall({
-        expr: TField(_, FStatic(_.get() => owner, _.get() => field))
+        expr: TField(_, FStatic(ownerRef, fieldRef))
       },
         [carried])
-        if (owner.module == NATIVE_ASYNC_MARKER_MODULE
-          && field.name == 'awaitValue'):
+        if (fieldRef.toString() == 'awaitValue'
+          && ownerRef.toString() == NATIVE_ASYNC_MARKER_MODULE
+          && ownerRef.get().module == NATIVE_ASYNC_MARKER_MODULE
+          && fieldRef.get().name == 'awaitValue'):
         {value: carried};
       default:
         null;
@@ -545,15 +580,24 @@ class CompilerInternal {
   public static function isNativeAsyncMarkerCall(expression: TypedExpr): Bool {
     if (expression == null)
       return false;
-    if (directNativeAsyncAwaitValueCall(expression) != null)
-      return true;
     return switch expression.expr {
       case TMeta(_, inner) | TParenthesis(inner) | TCast(inner, null):
         isWrappedNativeAsyncNonAwaitMarkerCall(inner);
       case TCall({
-        expr: TField(_, FStatic(_.get() => owner, _.get() => field))
-      }, _): owner.module == NATIVE_ASYNC_MARKER_MODULE && (field.name == 'functionValue'
-        || field.name == 'returnValue' || field.name == 'awaitValue');
+        expr: TField(_, FStatic(ownerRef, fieldRef))
+      }, _):
+        if (ownerRef.toString() != NATIVE_ASYNC_MARKER_MODULE) false else {
+          final fn = fieldRef.toString();
+          if ((fn == 'functionValue' || fn == 'returnValue'
+            || fn == 'awaitValue')
+            && ownerRef.get().module == NATIVE_ASYNC_MARKER_MODULE) {
+            final name = fieldRef.get().name;
+            name == 'functionValue'
+            || name == 'returnValue'
+            || name == 'awaitValue';
+          } else
+            false;
+        }
       default:
         false;
     }
@@ -566,9 +610,18 @@ class CompilerInternal {
       case TMeta(_, inner) | TParenthesis(inner) | TCast(inner, null):
         isWrappedNativeAsyncNonAwaitMarkerCall(inner);
       case TCall({
-        expr: TField(_, FStatic(_.get() => owner, _.get() => field))
-      }, _): owner.module == NATIVE_ASYNC_MARKER_MODULE && (field.name == 'functionValue'
-        || field.name == 'returnValue');
+        expr: TField(_, FStatic(ownerRef, fieldRef))
+      }, _):
+        if (ownerRef.toString() != NATIVE_ASYNC_MARKER_MODULE) false else {
+          final fn = fieldRef.toString();
+          if ((fn == 'functionValue' || fn == 'returnValue')
+            && ownerRef.get().module == NATIVE_ASYNC_MARKER_MODULE) {
+            final name = fieldRef.get().name;
+            name == 'functionValue'
+            || name == 'returnValue';
+          } else
+            false;
+        }
       default:
         false;
     }

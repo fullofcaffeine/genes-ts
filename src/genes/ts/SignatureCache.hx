@@ -504,11 +504,24 @@ class SignatureCache {
 
   static function isDirectEnumAbstractType(t: Type): Bool {
     return switch followTypedefs(unlazy(t)) {
-      case TAbstract(_.get() => {pack: [], name: "Null"}, [inner]) |
-        TType(_.get() => {pack: [], name: "Null"}, [inner]):
+      case TAbstract(ref, [inner]) if (ref.toString() == "Null"):
         isDirectEnumAbstractType(inner);
-      case TAbstract(_.get() => ab, _):
-        ab.meta.has(':enum');
+      case TType(ref, [inner]) if (ref.toString() == "Null"):
+        isDirectEnumAbstractType(inner);
+      case TAbstract(ref, _):
+        final path = ref.toString();
+        if (path == 'Int'
+          || path == 'Float'
+          || path == 'Bool'
+          || path == 'Void') false else {
+          final answer = declarationAnswers.get('A:' + path);
+          if (answer == ENUM_ABSTRACT)
+            true
+          else if (answer == BODY_WITHOUT_ENUM_ABSTRACT)
+            false
+          else
+            ref.get().meta.has(':enum');
+        }
       default:
         false;
     }
@@ -521,7 +534,7 @@ class SignatureCache {
       capturedSourceType = false): Null<String> {
     final normalized = followTypedefs(unlazy(t));
     switch normalized {
-      case TAbstract(_.get() => {pack: [], name: "Null"}, [inner]):
+      case TAbstract(ref, [inner]) if (ref.toString() == "Null"):
         final innerUnion = enumAbstractLiteralUnionTsType(inner,
           capturedSourceType);
         if (innerUnion == null)
@@ -529,7 +542,7 @@ class SignatureCache {
         return
           Context.defined('genes.ts.no_null_union') ? innerUnion : (innerUnion
           + ' | null');
-      case TType(_.get() => {pack: [], name: "Null"}, [inner]):
+      case TType(ref, [inner]) if (ref.toString() == "Null"):
         final innerUnion = enumAbstractLiteralUnionTsType(inner,
           capturedSourceType);
         if (innerUnion == null)
@@ -537,7 +550,16 @@ class SignatureCache {
         return
           Context.defined('genes.ts.no_null_union') ? innerUnion : (innerUnion
           + ' | null');
-      case TAbstract(_.get() => ab, _):
+      case TAbstract(ref, _):
+        final path = ref.toString();
+        if (path == 'Int'
+          || path == 'Float'
+          || path == 'Bool'
+          || path == 'Void')
+          return null;
+        if (declarationAnswers.get('A:' + path) == BODY_WITHOUT_ENUM_ABSTRACT)
+          return null;
+        final ab = ref.get();
         if (!ab.meta.has(':enum'))
           return null;
         // A declaration-backed request may run after DCE removes enum fields.

@@ -115,6 +115,29 @@ function useComputedSummary(initial: Int, label: String,
     deps(state.value, label.toUpperCase(), enabled));
 }
 
+/**
+ * Exercises a 20-argument `React.deps(...)` chain (`EitherType` nesting depth
+ * 19) so `TsBoundaryPlan` assignability stays linear-time and emits a plain
+ * TypeScript dependency array with no identity-cast bridge.
+ */
+@:genes.reactHook
+function useManyEffectDeps(d0: Int, d1: String, d2: Bool, d3: Float,
+    d4: Null<String>, d5: Int, d6: String, d7: Bool, d8: Float, d9: Null<Int>,
+    d10: Int, d11: String, d12: Bool, d13: Float, d14: Null<Bool>, d15: Int,
+    d16: String, d17: Bool, d18: Float, d19: Array<Int>): Int {
+  final summary = useState(0);
+  useEffect(() -> {
+    final total = d0 + d5 + d10 + d15 + d19.length + d1.length + d6.length
+      + d11.length + d16.length + (d2 ? 1 : 0) + (d7 ? 1 : 0) + (d12 ? 1 : 0)
+      + (d17 ? 1 : 0) + (d4 != null ? d4.length : 0) + (d9 ?? 0)
+      + (d14 == true ? 1 : 0) + Std.int(d3 + d8 + d13 + d18);
+    summary.set(total);
+  },
+    deps(d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15,
+      d16, d17, d18, d19));
+  return summary.value;
+}
+
 /** Generic module component consuming the same semantic Hook surface. */
 @:genes.reactComponent
 function Counter(props: CounterProps): Element {
@@ -137,6 +160,7 @@ class Main {
     final label = useLazyLabel;
     final list = useStringList;
     final computed = useComputedSummary;
+    final manyDeps = useManyEffectDeps;
     final component = Counter;
     final typeOnlyComponent = TypeOnlyComponent.Identity;
     final optionalTypeOnlyComponent = TypeOnlyComponent.OptionalIdentity;
@@ -187,6 +211,7 @@ class Main {
       || label == null
       || list == null
       || computed == null
+      || manyDeps == null
       || component == null
       || typeOnlyComponent == null
       || optionalTypeOnlyComponent == null

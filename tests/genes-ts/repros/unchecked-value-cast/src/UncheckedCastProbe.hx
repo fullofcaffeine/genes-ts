@@ -1,7 +1,28 @@
 import UncheckedCastCrossModule.CrossTarget;
+import genes.react.DependencyList;
+import genes.react.OneOf2;
 import genes.ts.Undefinable;
 import haxe.DynamicAccess;
+import haxe.ds.ReadOnlyArray;
 import haxe.extern.EitherType;
+
+typedef DeepEither5<T> = EitherType<T,
+  EitherType<Int, EitherType<String, EitherType<Bool, Float>>>>;
+
+typedef DeepEither10<T> = EitherType<T,
+  EitherType<Int,
+    EitherType<String, EitherType<Bool, EitherType<Float, DeepEither5<T>>>>>>;
+
+typedef DeepEither20<T> = EitherType<T,
+  EitherType<Int,
+    EitherType<String,
+      EitherType<Bool,
+        EitherType<Float,
+          EitherType<Null<String>,
+            EitherType<Null<Int>,
+              EitherType<Null<Bool>,
+                EitherType<Null<Float>, EitherType<Array<Int>,
+                  DeepEither10<T>>>>>>>>>>>;
 
 enum abstract CastMode(String) {
   var Fast = "fast";
@@ -314,6 +335,44 @@ class UncheckedCastProbe {
     final out: Array<Int> = [];
     cast runDynamicLoop(items, out);
     return out;
+  }
+
+  public static function castMutableArrayUpcast(children: Array<ChildTarget>): Array<ParentTarget> {
+    final parents: Array<ParentTarget> = cast children;
+    return parents;
+  }
+
+  public static function castMutableArrayNullable(items: Array<String>): Array<Null<String>> {
+    final nullableItems: Array<Null<String>> = cast items;
+    return nullableItems;
+  }
+
+  public static function castReadOnlyToMutableArray(items: ReadOnlyArray<ChildTarget>): Array<ParentTarget> {
+    final parents: Array<ParentTarget> = cast items;
+    return parents;
+  }
+
+  public static function castOneOf2Downcast(value: OneOf2<ParentTarget,
+    String>): OneOf2<ChildTarget, String> {
+    final narrowed: OneOf2<ChildTarget, String> = cast value;
+    return narrowed;
+  }
+
+  public static function keepAssignableDependencyList(children: Array<ChildTarget>): DependencyList<ParentTarget> {
+    final list: DependencyList<ParentTarget> = cast children;
+    return list;
+  }
+
+  public static function keepAssignableOneOf2(value: OneOf2<ChildTarget,
+    String>): OneOf2<ParentTarget, String> {
+    final widened: OneOf2<ParentTarget, String> = cast value;
+    return widened;
+  }
+
+  public static function keepAssignableReorderedEither(value: EitherType<Int,
+    String>): EitherType<String, Int> {
+    final reordered: EitherType<String, Int> = cast value;
+    return reordered;
   }
 
   public static function keepAssignableUpcast(child: ChildTarget): ParentTarget {

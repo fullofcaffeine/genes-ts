@@ -564,7 +564,8 @@ private final class ReactStateProjectionPlanBuilder {
   /** Recognizes the one helper that safely wraps callable replacements. */
   public static function isExactCallableReplacement(expression: TypedExpr): Bool {
     return switch unwrap(expression).expr {
-      case TField(_, FStatic(ownerRef, fieldRef)): final owner = ownerRef.get(); owner.module == 'genes.react.StateRuntime' && DirectModuleBinding.isModuleFieldsOwner(owner) && fieldRef.get()
+      case TField(_, FStatic(ownerRef, fieldRef))
+        if (fieldRef.toString() == 'replaceCallable'): final owner = ownerRef.get(); owner.module == 'genes.react.StateRuntime' && DirectModuleBinding.isModuleFieldsOwner(owner) && fieldRef.get()
           .name == 'replaceCallable';
       default:
         false;
@@ -576,8 +577,11 @@ private final class ReactStateProjectionPlanBuilder {
     return switch unwrap(expression).expr {
       case TIdent('__js__'):
         true;
-      case TField(_, FStatic(ownerRef, fieldRef)): final owner = ownerRef.get(); owner.module == 'js.Syntax' && owner.name == 'Syntax' && fieldRef.get()
-          .name == 'code';
+      case TField(_, FStatic(ownerRef, fieldRef))
+        if (fieldRef.toString() == 'code' && ownerRef.toString() == 'js.Syntax'):
+        final owner = ownerRef.get();
+        owner.module == 'js.Syntax' && owner.name == 'Syntax'
+        && fieldRef.get().name == 'code';
       default:
         false;
     }

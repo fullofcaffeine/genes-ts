@@ -717,6 +717,8 @@ class JsxPlan {
 
   public static function build(module: Module): JsxPlan {
     final plan = new JsxPlan();
+    if (!hasAnyJsxMarker(module))
+      return plan;
     var checker: Null<JsxTypeChecker> = null;
     plan.visitImplementationExpressions(module,
       expression -> plan.implementationExpressions.set(expression, true));
@@ -788,9 +790,49 @@ class JsxPlan {
         + 'failure for output-transaction evidence.',
         plan.sourcePropsFacts[0].marker.pos);
     #end
-    plan.planSourceInlineLocals(module);
-    plan.validateSourceInlineFacts();
+    if (plan.intentCount > 0) {
+      plan.planSourceInlineLocals(module);
+      plan.validateSourceInlineFacts();
+    }
     return plan;
+  }
+
+  static function hasAnyJsxMarker(module: Module): Bool {
+    var found = false;
+    function scan(expression: TypedExpr): Void {
+      if (expression == null || found)
+        return;
+      switch expression.expr {
+        case TConst(_) | TLocal(_) | TTypeExpr(_) | TIdent(_):
+          return;
+        case TCall(callee, _):
+          if (markerKind(callee) != null) {
+            found = true;
+            return;
+          }
+        default:
+      }
+      genes.incremental.RequestMeasure.plannerNode();
+      expression.iter(scan);
+    }
+    for (member in module.members) {
+      if (found)
+        break;
+      switch member {
+        case MClass(owner, _, fields):
+          for (field in fields) {
+            scan(field.expr);
+            if (found)
+              break;
+          }
+          if (!found)
+            scan(owner.init);
+        case MMain(expression):
+          scan(expression);
+        default:
+      }
+    }
+    return found;
   }
 
   function new() {}
@@ -1397,15 +1439,8 @@ class JsxPlan {
    */
   function planSourceInlineLocals(module: Module): Void {
     final uses: Map<Int, Array<TypedExpr>> = [];
-    visitModuleExpressions(module, expression -> {
-      switch expression.expr {
-        case TLocal(local):
-          final occurrences = uses.exists(local.id) ? uses.get(local.id) : [];
-          occurrences.push(expression);
-          uses.set(local.id, occurrences);
-        default:
-      }
-    });
+    for (id => inventory in localUseInventory)
+      uses.set(id, inventory.occurrences);
 
     var nextFunctionOrdinal = 0;
     function visitScopes(expression: TypedExpr,
@@ -1884,6 +1919,11 @@ class JsxPlan {
       if (expression == null)
         return;
       visit(expression);
+      switch expression.expr {
+        case TConst(_) | TLocal(_) | TTypeExpr(_) | TIdent(_):
+          return;
+        default:
+      }
       genes.incremental.RequestMeasure.plannerNode();
       expression.iter(walk);
     }
@@ -1907,6 +1947,11 @@ class JsxPlan {
       if (expression == null)
         return;
       visit(expression);
+      switch expression.expr {
+        case TConst(_) | TLocal(_) | TTypeExpr(_) | TIdent(_):
+          return;
+        default:
+      }
       genes.incremental.RequestMeasure.plannerNode();
       expression.iter(walk);
     }

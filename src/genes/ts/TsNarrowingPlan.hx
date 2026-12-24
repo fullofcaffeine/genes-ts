@@ -114,13 +114,23 @@ enum TsNarrowLookupProvenance {
 final class TsNarrowProgramPoint {
   public final functionOrdinal: Int;
   public final expressionOrdinal: Int;
-  public final source: SourcePosition;
+
+  final pos: haxe.macro.Expr.Position;
+  var sourceCache: Null<SourcePosition> = null;
+
+  public var source(get, never): SourcePosition;
 
   public function new(functionOrdinal: Int, expressionOrdinal: Int,
-      source: SourcePosition) {
+      pos: haxe.macro.Expr.Position) {
     this.functionOrdinal = functionOrdinal;
     this.expressionOrdinal = expressionOrdinal;
-    this.source = source;
+    this.pos = pos;
+  }
+
+  function get_source(): SourcePosition {
+    if (sourceCache == null)
+      sourceCache = pos;
+    return sourceCache;
   }
 
   public function describe(): String {
@@ -400,10 +410,16 @@ final class TsNarrowingPlan {
 
   public static function hasExplicitTypeProjection(type: Type,
       ?seen: Map<String, Bool>): Bool {
-    if (seen == null)
-      seen = [];
     return switch type {
       case TAbstract(ref, params):
+        final path = ref.toString();
+        if (path == "Int"
+          || path == "Float"
+          || path == "Bool"
+          || path == "Void")
+          return false;
+        if (path == "Null" && params.length == 1)
+          return hasExplicitTypeProjection(params[0], seen);
         final abs = ref.get();
         if (hasTsTypeOverride(abs.meta))
           return true;
@@ -414,13 +430,15 @@ final class TsNarrowingPlan {
         final def = ref.get();
         if (hasTsTypeOverride(def.meta))
           return true;
+        if (seen == null)
+          seen = [];
         final key = def.module + "." + def.name;
         if (seen.exists(key))
           return false;
         seen.set(key, true);
         hasExplicitTypeProjection(Context.follow(type), seen);
-      case TInst(ref, _):
-        hasTsTypeOverride(ref.get().meta);
+      case TInst(ref, _): ref.toString() != "String" && hasTsTypeOverride(ref.get()
+          .meta);
       case TEnum(ref, _):
         hasTsTypeOverride(ref.get().meta);
       case TMono(ref): final inner = ref.get(); inner != null && hasExplicitTypeProjection(inner,
@@ -434,10 +452,18 @@ final class TsNarrowingPlan {
 
   public static function isArbitraryUnionType(type: Type,
       ?seen: Map<String, Bool>): Bool {
-    if (seen == null)
-      seen = [];
     return switch type {
       case TAbstract(ref, params):
+        final path = ref.toString();
+        if (path == "haxe.extern.EitherType")
+          return true;
+        if (path == "Int"
+          || path == "Float"
+          || path == "Bool"
+          || path == "Void")
+          return false;
+        if (path == "Null" && params.length == 1)
+          return isArbitraryUnionType(params[0], seen);
         final abs = ref.get();
         if (abs.pack.length == 2
           && abs.pack[0] == "haxe"
@@ -448,6 +474,8 @@ final class TsNarrowingPlan {
           return isArbitraryUnionType(params[0], seen);
         false;
       case TType(ref, _):
+        if (seen == null)
+          seen = [];
         final def = ref.get();
         final key = def.module + "." + def.name;
         if (seen.exists(key))
@@ -527,8 +555,14 @@ private typedef IteratorOrigin = {
   final map: TsNarrowValueIdentity;
 }
 
-/** Mutable builder state; snapshots copied into the public immutable plan. */
+/** Mutable builder state; snapshots are immutable once constructed (copy-on-write). */
 private final class TsNarrowingState {
+  public static final EMPTY_FACTS: Array<TsNarrowFact> = [];
+  public static final EMPTY_INVALIDATED: Array<TsNarrowedFactInvalidation> = [];
+  public static final EMPTY_ORIGINS: Array<IteratorOrigin> = [];
+  public static final EMPTY_STATE = new TsNarrowingState(EMPTY_FACTS,
+    EMPTY_INVALIDATED, EMPTY_ORIGINS);
+
   public final facts: Array<TsNarrowFact>;
   public final invalidated: Array<TsNarrowedFactInvalidation>;
   public final iteratorOrigins: Array<IteratorOrigin>;
@@ -536,9 +570,9 @@ private final class TsNarrowingState {
   public function new(?facts: Array<TsNarrowFact>,
       ?invalidated: Array<TsNarrowedFactInvalidation>,
       ?iteratorOrigins: Array<IteratorOrigin>) {
-    this.facts = facts == null ? [] : facts;
-    this.invalidated = invalidated == null ? [] : invalidated;
-    this.iteratorOrigins = iteratorOrigins == null ? [] : iteratorOrigins;
+    this.facts = facts == null ? EMPTY_FACTS : facts;
+    this.invalidated = invalidated == null ? EMPTY_INVALIDATED : invalidated;
+    this.iteratorOrigins = iteratorOrigins == null ? EMPTY_ORIGINS : iteratorOrigins;
   }
 
   public function copy(): TsNarrowingState {
@@ -562,6 +596,8 @@ private final class TsNarrowingState {
   }
 
   public function addFacts(values: Array<TsNarrowFact>): TsNarrowingState {
+    if (values.length == 0)
+      return this;
     var next = this;
     for (fact in values)
       next = next.addFact(fact);
@@ -570,8 +606,8 @@ private final class TsNarrowingState {
 
   /** Removes branch-only proofs before control flow rejoins. */
   public function removeFacts(values: Array<TsNarrowFact>): TsNarrowingState {
-    if (values.length == 0)
-      return copy();
+    if (values.length == 0 || facts.length == 0)
+      return this;
     final next = copy();
     var index = next.facts.length;
     while (index > 0) {
@@ -587,6 +623,8 @@ private final class TsNarrowingState {
   }
 
   public function apply(cause: TsNarrowInvalidation): TsNarrowingState {
+    if (facts.length == 0 && iteratorOrigins.length == 0)
+      return this;
     final next = copy();
     final kept: Array<TsNarrowFact> = [];
     for (fact in next.facts) {
@@ -603,20 +641,25 @@ private final class TsNarrowingState {
 
     switch cause.kind {
       case ValueChanged(value):
-        final origins: Array<IteratorOrigin> = [];
-        for (origin in next.iteratorOrigins)
-          if (origin.localId != localId(value)
-            && !TsNarrowValueIdentityTools.dependsOn(origin.map, value))
-            origins.push(origin);
-        next.iteratorOrigins.resize(0);
-        for (origin in origins)
-          next.iteratorOrigins.push(origin);
+        if (next.iteratorOrigins.length > 0) {
+          final origins: Array<IteratorOrigin> = [];
+          for (origin in next.iteratorOrigins)
+            if (origin.localId != localId(value)
+              && !TsNarrowValueIdentityTools.dependsOn(origin.map, value))
+              origins.push(origin);
+          next.iteratorOrigins.resize(0);
+          for (origin in origins)
+            next.iteratorOrigins.push(origin);
+        }
       case MapEntryRemoved(_) | MapEntryPossiblyRemoved(_) | MapCleared(_):
     }
     return next;
   }
 
   public function applyAll(causes: Array<TsNarrowInvalidation>): TsNarrowingState {
+    if (causes.length == 0
+      || (facts.length == 0 && iteratorOrigins.length == 0))
+      return this;
     var next = this;
     for (cause in causes)
       next = next.apply(cause);
@@ -733,13 +776,17 @@ private final class TsNarrowingState {
 }
 
 private final class TsNarrowFlow {
+  public static final EMPTY_EFFECTS: Array<TsNarrowInvalidation> = [];
+  public static final EMPTY_FLOW = new TsNarrowFlow(TsNarrowingState.EMPTY_STATE,
+    EMPTY_EFFECTS);
+
   public final normal: Null<TsNarrowingState>;
   public final effects: Array<TsNarrowInvalidation>;
 
   public function new(normal: Null<TsNarrowingState>,
       ?effects: Array<TsNarrowInvalidation>) {
     this.normal = normal;
-    this.effects = effects == null ? [] : effects;
+    this.effects = effects == null ? EMPTY_EFFECTS : effects;
   }
 }
 
@@ -756,6 +803,7 @@ private final class TsNarrowingPlanBuilder {
   #if genes.ts.narrowing_inventory
   final sourceExpressions = new ObjectMap<TypedExpr, Bool>();
   #end
+  var currentModule: Null<Module> = null;
   var localBindingPlan: Null<genes.LocalBindingPlan> = null;
   var nextFunctionOrdinal = 0;
   var functionOrdinal = -1;
@@ -763,8 +811,15 @@ private final class TsNarrowingPlanBuilder {
 
   public function new() {}
 
+  inline function getLocalBindingPlan(): Null<genes.LocalBindingPlan> {
+    if (localBindingPlan == null && currentModule != null)
+      localBindingPlan = currentModule.localBindingPlan;
+    return localBindingPlan;
+  }
+
   public function build(module: Module): TsNarrowingPlan {
-    localBindingPlan = module.localBindingPlan;
+    currentModule = module;
+    localBindingPlan = null;
     for (member in module.members) {
       switch member {
         case MClass(classType, _, fields):
@@ -832,7 +887,7 @@ private final class TsNarrowingPlanBuilder {
     functionOrdinal = nextFunctionOrdinal;
     nextFunctionOrdinal++;
     expressionOrdinal = 0;
-    var initialState = new TsNarrowingState();
+    var initialState = TsNarrowingState.EMPTY_STATE;
     if (args != null) {
       for (arg in args) {
         if (arg.value != null && isNonNullDefaultConstant(arg.value)
@@ -856,9 +911,9 @@ private final class TsNarrowingPlanBuilder {
     final point = new TsNarrowProgramPoint(functionOrdinal, expressionOrdinal,
       expression.pos);
     expressionOrdinal++;
+    // TsNarrowingState is copy-on-write and never mutates its arrays in place.
     decisions.set(expression,
-      new TsNarrowDecision(point, state.facts.copy(),
-        state.invalidated.copy()));
+      new TsNarrowDecision(point, state.facts, state.invalidated));
   }
 
   /**
@@ -886,9 +941,9 @@ private final class TsNarrowingPlanBuilder {
         analyzeFor(variable, iteratorExpression, body, state);
       case TFunction(func):
         analyzeFunctionScope(func.expr, func.args);
-        new TsNarrowFlow(state.copy());
+        new TsNarrowFlow(state);
       case TReturn(value):
-        final valueFlow = value == null ? new TsNarrowFlow(state.copy()) : analyze(value,
+        final valueFlow = value == null ? new TsNarrowFlow(state) : analyze(value,
           state);
         new TsNarrowFlow(null, valueFlow.effects);
       case TThrow(value):
@@ -909,20 +964,66 @@ private final class TsNarrowingPlanBuilder {
       case TSwitch(subject, cases, defaultExpression):
         analyzeSwitch(subject, cases, defaultExpression, state);
       case TTry(body, catches): analyzeTry(body, catches, state);
-      case TConst(_) | TLocal(_) | TArray(_, _) | TField(_, _) |
-        TTypeExpr(_) | TParenthesis(_) | TObjectDecl(_) | TArrayDecl(_) |
-        TNew(_, _, _) | TBinop(_, _, _) | TUnop(_, _, _) | TCast(_, _) |
-        TMeta(_, _) | TEnumParameter(_, _, _) | TEnumIndex(_) | TIdent(_):
-        analyzeChildren(expression, state);
+      case TConst(_) | TLocal(_) | TTypeExpr(_) | TIdent(_):
+        state == TsNarrowingState.EMPTY_STATE ? TsNarrowFlow.EMPTY_FLOW : new TsNarrowFlow(state);
+      case TParenthesis(inner) | TCast(inner, _) | TMeta(_, inner) |
+        TUnop(_, _, inner) | TEnumParameter(inner, _, _) | TEnumIndex(inner) |
+        TField(inner, _):
+        genes.incremental.RequestMeasure.plannerNode();
+        analyze(inner, state);
+      case TArray(left, right) | TBinop(_, left, right):
+        genes.incremental.RequestMeasure.plannerNode();
+        final leftFlow = analyze(left, state);
+        final nextState = leftFlow.normal == null ? TsNarrowingState.EMPTY_STATE : leftFlow.normal;
+        final rightFlow = analyze(right, nextState);
+        final normal = leftFlow.normal == null ? null : rightFlow.normal;
+        final effects = appendEffects(leftFlow.effects, rightFlow.effects);
+        (normal == TsNarrowingState.EMPTY_STATE && effects.length == 0) ? TsNarrowFlow.EMPTY_FLOW : new TsNarrowFlow(normal,
+          effects);
+      case TArrayDecl(elements) | TNew(_, _, elements):
+        genes.incremental.RequestMeasure.plannerNode();
+        analyzeSequence(elements, state);
+      case TObjectDecl(fields):
+        genes.incremental.RequestMeasure.plannerNode();
+        var normal: Null<TsNarrowingState> = state;
+        var effects = TsNarrowFlow.EMPTY_EFFECTS;
+        for (field in fields) {
+          final childState = normal == null ? TsNarrowingState.EMPTY_STATE : normal;
+          final flow = analyze(field.expr, childState);
+          effects = appendEffects(effects, flow.effects);
+          if (normal != null)
+            normal = flow.normal;
+        }
+        (normal == TsNarrowingState.EMPTY_STATE && effects.length == 0) ? TsNarrowFlow.EMPTY_FLOW : new TsNarrowFlow(normal,
+          effects);
     }
+  }
+
+  function analyzeSequence(elements: Array<TypedExpr>,
+      state: TsNarrowingState): TsNarrowFlow {
+    if (elements.length == 0)
+      return
+        state == TsNarrowingState.EMPTY_STATE ? TsNarrowFlow.EMPTY_FLOW : new TsNarrowFlow(state);
+    var normal: Null<TsNarrowingState> = state;
+    var effects = TsNarrowFlow.EMPTY_EFFECTS;
+    for (element in elements) {
+      final childState = normal == null ? TsNarrowingState.EMPTY_STATE : normal;
+      final flow = analyze(element, childState);
+      effects = appendEffects(effects, flow.effects);
+      if (normal != null)
+        normal = flow.normal;
+    }
+    return
+      (normal == TsNarrowingState.EMPTY_STATE && effects.length == 0) ? TsNarrowFlow.EMPTY_FLOW : new TsNarrowFlow(normal,
+        effects);
   }
 
   function analyzeBlock(elements: Array<TypedExpr>,
       state: TsNarrowingState): TsNarrowFlow {
     var normal: Null<TsNarrowingState> = state;
-    var effects: Array<TsNarrowInvalidation> = [];
+    var effects = TsNarrowFlow.EMPTY_EFFECTS;
     for (element in elements) {
-      final input = normal == null ? new TsNarrowingState() : normal;
+      final input = normal == null ? TsNarrowingState.EMPTY_STATE : normal;
       final flow = analyze(element, input);
       effects = appendEffects(effects, flow.effects);
       if (normal != null) {
@@ -954,7 +1055,7 @@ private final class TsNarrowingPlanBuilder {
   function analyzeShortCircuit(op: Binop, left: TypedExpr, right: TypedExpr,
       state: TsNarrowingState): TsNarrowFlow {
     final leftFlow = analyze(left, state);
-    final afterLeft = leftFlow.normal == null ? new TsNarrowingState() : leftFlow.normal;
+    final afterLeft = leftFlow.normal == null ? TsNarrowingState.EMPTY_STATE : leftFlow.normal;
     final leftFacts = conditionFactsAfterEvaluation(left, leftFlow.effects);
     final rightFacts = op == OpBoolAnd ? leftFacts.whenTrue : leftFacts.whenFalse;
     final introducedFacts = [
@@ -971,7 +1072,7 @@ private final class TsNarrowingPlanBuilder {
       thenExpression: TypedExpr, elseExpression: Null<TypedExpr>,
       state: TsNarrowingState): TsNarrowFlow {
     final conditionFlow = analyze(condition, state);
-    final afterCondition = conditionFlow.normal == null ? new TsNarrowingState() : conditionFlow.normal;
+    final afterCondition = conditionFlow.normal == null ? TsNarrowingState.EMPTY_STATE : conditionFlow.normal;
     final facts = conditionFactsAfterEvaluation(condition,
       conditionFlow.effects);
     final thenState = afterCondition.addFacts(facts.whenTrue);
@@ -979,19 +1080,26 @@ private final class TsNarrowingPlanBuilder {
     final thenFlow = analyze(thenExpression, thenState);
     final elseFlow = elseExpression == null ? new TsNarrowFlow(elseState) : analyze(elseExpression,
       elseState);
-    if (elseExpression != null && conditionFlow.effects.length == 0
-      && isPureCondition(condition)) {
-      final plainFieldFacts = conditionalPlainFieldFacts(condition);
-      final thenPlainFields = new TsNarrowingState(plainFieldFacts.whenTrue);
-      final elsePlainFields = new TsNarrowingState(plainFieldFacts.whenFalse);
-      recordConditionalPlainFieldRead(thenExpression, thenPlainFields);
-      recordConditionalPlainFieldRead(elseExpression, elsePlainFields);
-      if (canProveNonNullConditionalResultType(expression.t)
-        && isGuaranteedNonNullConditionalBranch(thenExpression, thenState,
-          thenPlainFields)
-        && isGuaranteedNonNullConditionalBranch(elseExpression, elseState,
-          elsePlainFields)) {
-        guaranteedNonNullConditionals.set(expression, true);
+    if (elseExpression != null && conditionFlow.effects.length == 0) {
+      final isVoidResult = isVoidAbstract(expression.t);
+      final needsPlainFieldCheck = !isVoidResult
+        || isFieldBranch(thenExpression) || isFieldBranch(elseExpression);
+      if (needsPlainFieldCheck && isPureCondition(condition)) {
+        final plainFieldFacts = conditionalPlainFieldFacts(condition);
+        final thenPlainFields = plainFieldFacts.whenTrue.length == 0 ? TsNarrowingState.EMPTY_STATE : new TsNarrowingState(plainFieldFacts.whenTrue);
+        final elsePlainFields = plainFieldFacts.whenFalse.length == 0 ? TsNarrowingState.EMPTY_STATE : new TsNarrowingState(plainFieldFacts.whenFalse);
+        if (plainFieldFacts.whenTrue.length > 0)
+          recordConditionalPlainFieldRead(thenExpression, thenPlainFields);
+        if (plainFieldFacts.whenFalse.length > 0)
+          recordConditionalPlainFieldRead(elseExpression, elsePlainFields);
+        if (!isVoidResult
+          && canProveNonNullConditionalResultType(expression.t)
+          && isGuaranteedNonNullConditionalBranch(thenExpression, thenState,
+            thenPlainFields)
+          && isGuaranteedNonNullConditionalBranch(elseExpression, elseState,
+            elsePlainFields)) {
+          guaranteedNonNullConditionals.set(expression, true);
+        }
       }
     }
     final normal = if (thenFlow.normal != null && elseFlow.normal != null) {
@@ -1021,7 +1129,7 @@ private final class TsNarrowingPlanBuilder {
       // fact learned after the first iteration cannot be used there: it was
       // not true when that same source expression ran the first time.
       final bodyFlow = analyze(body, stableEntry);
-      final afterBody = bodyFlow.normal == null ? new TsNarrowingState() : bodyFlow.normal;
+      final afterBody = bodyFlow.normal == null ? TsNarrowingState.EMPTY_STATE : bodyFlow.normal;
       final conditionFlow = analyze(condition, afterBody);
       /**
        * A `break` can leave this loop before a guard later in the body runs.
@@ -1039,7 +1147,7 @@ private final class TsNarrowingPlanBuilder {
           appendEffects(bodyFlow.effects, conditionFlow.effects)));
     }
     final conditionFlow = analyze(condition, stableEntry);
-    final afterCondition = conditionFlow.normal == null ? new TsNarrowingState() : conditionFlow.normal;
+    final afterCondition = conditionFlow.normal == null ? TsNarrowingState.EMPTY_STATE : conditionFlow.normal;
     final facts = conditionFactsAfterEvaluation(condition,
       conditionFlow.effects);
     final bodyFlow = analyze(body, afterCondition.addFacts(facts.whenTrue));
@@ -1052,7 +1160,7 @@ private final class TsNarrowingPlanBuilder {
   function analyzeFor(variable: TVar, iteratorExpression: TypedExpr,
       body: TypedExpr, state: TsNarrowingState): TsNarrowFlow {
     final iteratorFlow = analyze(iteratorExpression, state);
-    final afterIterator = iteratorFlow.normal == null ? new TsNarrowingState() : iteratorFlow.normal;
+    final afterIterator = iteratorFlow.normal == null ? TsNarrowingState.EMPTY_STATE : iteratorFlow.normal;
     final loopEffects = collectEffects(body);
     var bodyEntry = afterIterator.applyAll(loopEffects);
     final map = mapKeysOrigin(iteratorExpression, afterIterator);
@@ -1067,22 +1175,28 @@ private final class TsNarrowingPlanBuilder {
         appendEffects(loopEffects, bodyFlow.effects)));
   }
 
+  inline function isLocalNotReassigned(variable: TVar): Bool {
+    final lbp = getLocalBindingPlan();
+    return lbp != null && !lbp.isReassigned(variable);
+  }
+
   function analyzeVariable(expression: TypedExpr, variable: TVar,
       initializer: Null<TypedExpr>, state: TsNarrowingState): TsNarrowFlow {
     if (initializer == null)
-      return new TsNarrowFlow(state.copy());
-    final knownInitializer = isKnownInState(initializer, state);
+      return new TsNarrowFlow(state);
+    final knownInitializer = state.facts.length > 0
+      && isKnownInState(initializer, state);
     final mapOrigin = mapKeysOrigin(initializer, state);
-    final keyOrigin = mapIteratorNextOrigin(initializer, state);
+    final keyOrigin = state.iteratorOrigins.length > 0 ? mapIteratorNextOrigin(initializer,
+      state) : null;
     final initializerFlow = analyze(initializer, state);
     final knownConditionalInitializer = !knownInitializer
-      && localBindingPlan != null
-      && !localBindingPlan.isReassigned(variable)
+      && guaranteedNonNullConditionals.exists(unwrapNonCast(initializer))
+      && isLocalNotReassigned(variable)
       && !TsNarrowingPlan.hasTsTypeOverride(variable.meta)
-      && TsNarrowingPlan.canNarrowNullishType(variable.t)
-      && guaranteedNonNullConditionals.exists(unwrapNonCast(initializer));
-    var normal = initializerFlow.normal == null ? new TsNarrowingState() : initializerFlow.normal;
-    if ((knownInitializer && NullishContract.forType(variable.t).haxeAllowsNull)
+      && TsNarrowingPlan.canNarrowNullishType(variable.t);
+    var normal = initializerFlow.normal == null ? TsNarrowingState.EMPTY_STATE : initializerFlow.normal;
+    if ((knownInitializer && NullishContract.allowsNull(variable.t))
       || knownConditionalInitializer) {
       normal = normal.addFact(new TsNarrowFact(LocalValue(variable.id),
         NarrowedInitializer, expression.pos));
@@ -1101,15 +1215,19 @@ private final class TsNarrowingPlanBuilder {
       left: TypedExpr, right: TypedExpr,
       state: TsNarrowingState): TsNarrowFlow {
     final leftFlow = analyze(left, state);
-    final afterLeft = leftFlow.normal == null ? new TsNarrowingState() : leftFlow.normal;
+    final afterLeft = leftFlow.normal == null ? TsNarrowingState.EMPTY_STATE : leftFlow.normal;
     final rightFlow = analyze(right, afterLeft);
-    var normal = rightFlow.normal == null ? new TsNarrowingState() : rightFlow.normal;
+    var normal = rightFlow.normal == null ? TsNarrowingState.EMPTY_STATE : rightFlow.normal;
     final effect = changedValueEffect(left, expression);
-    final effects = appendEffects(leftFlow.effects, rightFlow.effects);
+    final priorEffects = appendEffects(leftFlow.effects, rightFlow.effects);
     if (effect == null)
-      return new TsNarrowFlow(normal, effects);
+      return new TsNarrowFlow(normal, priorEffects);
     normal = normal.apply(effect);
-    effects.push(effect);
+    final effects = if (priorEffects.length == 0) [effect] else {
+      final copy = priorEffects.copy();
+      copy.push(effect);
+      copy;
+    };
     switch op {
       case OpAssign:
         switch unwrap(left).expr {
@@ -1143,13 +1261,18 @@ private final class TsNarrowingPlanBuilder {
   function analyzeMutationExpression(expression: TypedExpr, target: TypedExpr,
       state: TsNarrowingState): TsNarrowFlow {
     final targetFlow = analyze(target, state);
-    var normal = targetFlow.normal == null ? new TsNarrowingState() : targetFlow.normal;
+    var normal = targetFlow.normal == null ? TsNarrowingState.EMPTY_STATE : targetFlow.normal;
     final effect = changedValueEffect(target, expression);
-    final effects = targetFlow.effects.copy();
-    if (effect != null) {
+    final effects = if (effect == null) targetFlow.effects else {
       normal = normal.apply(effect);
-      effects.push(effect);
-    }
+      if (targetFlow.effects.length == 0)
+        [effect]
+      else {
+        final copy = targetFlow.effects.copy();
+        copy.push(effect);
+        copy;
+      }
+    };
     final simpleLocal = TypeUtil.unwrapSimpleNullableNumericLocal(target);
     if (simpleLocal != null) {
       switch simpleLocal.expr {
@@ -1167,17 +1290,19 @@ private final class TsNarrowingPlanBuilder {
   function analyzeCall(expression: TypedExpr, callee: TypedExpr,
       arguments: Array<TypedExpr>, state: TsNarrowingState): TsNarrowFlow {
     var flow = analyze(callee, state);
-    var normal = flow.normal == null ? new TsNarrowingState() : flow.normal;
-    var effects = flow.effects.copy();
+    var normal = flow.normal == null ? TsNarrowingState.EMPTY_STATE : flow.normal;
+    var effects = flow.effects;
     for (argument in arguments) {
       flow = analyze(argument, normal);
-      normal = flow.normal == null ? new TsNarrowingState() : flow.normal;
+      normal = flow.normal == null ? TsNarrowingState.EMPTY_STATE : flow.normal;
       effects = appendEffects(effects, flow.effects);
     }
     final ownEffects = callEffects(expression);
     normal = normal.applyAll(ownEffects);
     effects = appendEffects(effects, ownEffects);
-    return new TsNarrowFlow(normal, effects);
+    return
+      (normal == TsNarrowingState.EMPTY_STATE && effects.length == 0) ? TsNarrowFlow.EMPTY_FLOW : new TsNarrowFlow(normal,
+        effects);
   }
 
   function analyzeSwitch(subject: TypedExpr,
@@ -1185,14 +1310,14 @@ private final class TsNarrowingPlanBuilder {
       defaultExpression: Null<TypedExpr>,
       state: TsNarrowingState): TsNarrowFlow {
     final subjectFlow = analyze(subject, state);
-    final branchState = subjectFlow.normal == null ? new TsNarrowingState() : subjectFlow.normal;
+    final branchState = subjectFlow.normal == null ? TsNarrowingState.EMPTY_STATE : subjectFlow.normal;
     var normal: Null<TsNarrowingState> = null;
-    var effects = subjectFlow.effects.copy();
+    var effects = subjectFlow.effects;
     for (caseEntry in cases) {
       var caseState = branchState;
       for (value in caseEntry.values) {
         final valueFlow = analyze(value, caseState);
-        caseState = valueFlow.normal == null ? new TsNarrowingState() : valueFlow.normal;
+        caseState = valueFlow.normal == null ? TsNarrowingState.EMPTY_STATE : valueFlow.normal;
         effects = appendEffects(effects, valueFlow.effects);
       }
       final caseFlow = analyze(caseEntry.expr, caseState);
@@ -1215,7 +1340,7 @@ private final class TsNarrowingPlanBuilder {
     final bodyEffects = collectEffects(body);
     final bodyFlow = analyze(body, state);
     var normal = bodyFlow.normal;
-    var effects = bodyFlow.effects.copy();
+    var effects = bodyFlow.effects;
     final catchEntry = state.applyAll(bodyEffects);
     for (entry in catches) {
       final catchFlow = analyze(entry.expr, catchEntry);
@@ -1228,10 +1353,10 @@ private final class TsNarrowingPlanBuilder {
   function analyzeChildren(expression: TypedExpr,
       state: TsNarrowingState): TsNarrowFlow {
     var normal: Null<TsNarrowingState> = state;
-    var effects: Array<TsNarrowInvalidation> = [];
+    var effects = TsNarrowFlow.EMPTY_EFFECTS;
     genes.incremental.RequestMeasure.plannerNode();
     expression.iter(child -> {
-      final childState = normal == null ? new TsNarrowingState() : normal;
+      final childState = normal == null ? TsNarrowingState.EMPTY_STATE : normal;
       final flow = analyze(child, childState);
       effects = appendEffects(effects, flow.effects);
       if (normal != null)
@@ -1327,7 +1452,7 @@ private final class TsNarrowingPlanBuilder {
         if (definitelyExits(thenExpression)):
         conditionFactsAfterEvaluation(condition,
           collectEffects(condition)).whenFalse;
-      default: [];
+      default: TsNarrowingState.EMPTY_FACTS;
     }
   }
 
@@ -1351,8 +1476,13 @@ private final class TsNarrowingPlanBuilder {
     };
   }
 
-  static function emptyCondition(): TsNarrowCondition {
-    return {whenTrue: [], whenFalse: []};
+  static final EMPTY_CONDITION: TsNarrowCondition = {
+    whenTrue: TsNarrowingState.EMPTY_FACTS,
+    whenFalse: TsNarrowingState.EMPTY_FACTS
+  };
+
+  static inline function emptyCondition(): TsNarrowCondition {
+    return EMPTY_CONDITION;
   }
 
   static function uniqueFacts(facts: Array<TsNarrowFact>): Array<TsNarrowFact> {
@@ -1429,7 +1559,7 @@ private final class TsNarrowingPlanBuilder {
       state: TsNarrowingState): Null<TsNarrowValueIdentity> {
     return switch unwrap(expression).expr {
       case TCall({expr: TField(mapExpression, field)}, [])
-        if (fieldAccessName(field) == "keys"):
+        if (fieldAccessHasName(field, "keys")):
         stableNonNullableMap(mapExpression);
       case TLocal(variable): state.iteratorOrigin(variable.id);
       default: null;
@@ -1441,7 +1571,7 @@ private final class TsNarrowingPlanBuilder {
       state: TsNarrowingState): Null<TsNarrowValueIdentity> {
     return switch unwrap(expression).expr {
       case TCall({expr: TField({expr: TLocal(iterator)}, field)}, [])
-        if (fieldAccessName(field) == "next"):
+        if (fieldAccessHasName(field, "next")):
         state.iteratorOrigin(iterator.id);
       default: null;
     }
@@ -1456,24 +1586,23 @@ private final class TsNarrowingPlanBuilder {
 
   static function callEffects(expression: TypedExpr): Array<TsNarrowInvalidation> {
     return switch unwrap(expression).expr {
-      case TCall({expr: TField(mapExpression, field)}, arguments):
-        final name = fieldAccessName(field);
+      case TCall({expr: TField(mapExpression, field)}, arguments)
+        if ((arguments.length == 1 && fieldAccessHasName(field, "remove"))
+          || (arguments.length == 0 && fieldAccessHasName(field, "clear"))):
         final map = stableValue(mapExpression);
         if (map == null) {
-          [];
-        } else if (name == "remove" && arguments.length == 1) {
+          TsNarrowFlow.EMPTY_EFFECTS;
+        } else if (arguments.length == 1) {
           final key = stableValue(arguments[0]);
           [
             new TsNarrowInvalidation(key == null ? MapEntryPossiblyRemoved(map) : MapEntryRemoved(map,
               key),
               expression.pos)
           ];
-        } else if (name == "clear" && arguments.length == 0) {
-          [new TsNarrowInvalidation(MapCleared(map), expression.pos)];
         } else {
-          [];
+          [new TsNarrowInvalidation(MapCleared(map), expression.pos)];
         }
-      default: [];
+      default: TsNarrowFlow.EMPTY_EFFECTS;
     }
   }
 
@@ -1515,6 +1644,10 @@ private final class TsNarrowingPlanBuilder {
 
   static function appendEffects(left: Array<TsNarrowInvalidation>,
       right: Array<TsNarrowInvalidation>): Array<TsNarrowInvalidation> {
+    if (left.length == 0)
+      return right;
+    if (right.length == 0)
+      return left;
     final result = left.copy();
     for (effect in right)
       result.push(effect);
@@ -1525,8 +1658,41 @@ private final class TsNarrowingPlanBuilder {
     return switch field {
       case FAnon(reference) | FInstance(_, _, reference) |
         FStatic(_, reference):
-        NullishContract.forField(reference.get()).mayBeOmitted;
+        reference.get().meta.has(':optional');
       default: false;
+    }
+  }
+
+  static function fieldAccessHasName(field: FieldAccess,
+      expected: String): Bool {
+    return switch field {
+      case FInstance(_, _, reference) | FStatic(_, reference) |
+        FAnon(reference):
+        if (reference.toString() == expected)
+          TypeUtil.classFieldName(reference.get()) == expected else false;
+      case FDynamic(name): name == expected;
+      default: false;
+    }
+  }
+
+  static function isVoidAbstract(type: Type): Bool {
+    return switch type {
+      case TAbstract(ref, []): ref.toString() == "Void";
+      default: false;
+    }
+  }
+
+  static function isFieldBranch(branch: TypedExpr): Bool {
+    var current = branch;
+    while (true) {
+      switch current.expr {
+        case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
+          current = inner;
+        case TField(_, _):
+          return true;
+        default:
+          return false;
+      }
     }
   }
 

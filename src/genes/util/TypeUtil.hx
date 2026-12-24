@@ -652,15 +652,31 @@ class TypeUtil {
   /** Whether a Haxe JS type is one of Promise.resolve's thenable overloads. */
   public static function isJsPromiseThenableType(t: Type): Bool {
     return switch t {
-      case TAbstract(_.get() => {pack: ["js", "lib"], name: "Thenable"}, _):
-        true;
-      case TType(_.get() => {pack: ["js", "lib"], name: "ThenableStruct"}, _):
-        true;
-      case TAbstract(_.get() => {pack: ["haxe", "extern"], name: "EitherType"},
-        [left, right]): isJsPromiseThenableType(left) || isJsPromiseThenableType(right);
+      case TAbstract(ref, [left, right])
+        if (ref.toString() == 'haxe.extern.EitherType'): isJsPromiseThenableType(left) || isJsPromiseThenableType(right);
+      case TAbstract(ref, _):
+        final path = ref.toString();
+        if (path == 'js.lib.Thenable') true else if (StringTools.endsWith(path,
+          '.Thenable')) {
+          final ab = ref.get();
+          ab.pack.length == 2
+          && ab.pack[0] == 'js'
+          && ab.pack[1] == 'lib'
+          && ab.name == 'Thenable';
+        } else false;
+      case TType(ref, _):
+        final path = ref.toString();
+        if (path == 'js.lib.ThenableStruct') true else {
+          final def = ref.get();
+          if (def.pack.length == 2
+            && def.pack[0] == 'js'
+            && def.pack[1] == 'lib'
+            && def.name == 'ThenableStruct')
+            true
+          else
+            isJsPromiseThenableType(Context.follow(t));
+        }
       case TMono(tref): final inner = tref.get(); inner != null && isJsPromiseThenableType(inner);
-      case TType(_, _):
-        isJsPromiseThenableType(Context.follow(t));
       default:
         false;
     }
@@ -669,8 +685,16 @@ class TypeUtil {
   /** Whether an exact typed callee is the native `Promise.resolve` method. */
   public static function isJsPromiseResolveCallee(callee: TypedExpr): Bool {
     return switch unwrapTransparent(callee).expr {
-      case TField(_, f = FStatic(_.get() => cl, _)): (cl.module == 'js.lib.Promise'
-          || (cl.pack.join('.') == 'js.lib' && cl.name == 'Promise')) && fieldName(f) == 'resolve';
+      case TField(_, f = FStatic(clRef, fieldRef))
+        if (fieldRef.toString() == 'resolve'):
+        final path = clRef.toString();
+        if (path != 'Promise' && path != 'js.lib.Promise'
+          && !StringTools.endsWith(path, '.Promise')) false else {
+          final cl = clRef.get();
+          (cl.module == 'js.lib.Promise'
+            || (cl.pack.join('.') == 'js.lib' && cl.name == 'Promise')) && fieldName(f) == 'resolve'
+            ;
+        }
       default:
         false;
     }
@@ -679,10 +703,14 @@ class TypeUtil {
   /** Returns the resolved value type `T` when `t` is `js.lib.Promise<T>`. */
   public static function jsPromiseValueType(t: Type): Null<Type> {
     return switch Context.follow(t) {
-      case TInst(_.get() => cl, [valueType])
-        if (cl.module == 'js.lib.Promise'
-          || (cl.pack.join('.') == 'js.lib' && cl.name == 'Promise')):
-        valueType;
+      case TInst(clRef, [valueType]):
+        final path = clRef.toString();
+        if (path != 'Promise' && path != 'js.lib.Promise'
+          && !StringTools.endsWith(path, '.Promise')) null else {
+          final cl = clRef.get();
+          (cl.module == 'js.lib.Promise'
+            || (cl.pack.join('.') == 'js.lib' && cl.name == 'Promise')) ? valueType : null;
+        }
       default:
         null;
     }
@@ -692,8 +720,7 @@ class TypeUtil {
   public static function isHaxeNumberLike(t: Type): Bool {
     return
       switch Context.followWithAbstracts(genes.NullishContract.stripHaxeNull(t)) {
-      case TAbstract(_.get() => {pack: [], name: "Int" | "Float"}, _):
-        true;
+      case TAbstract(ref, _): final path = ref.toString(); path == 'Int' || path == 'Float';
       default:
         false;
     }
@@ -795,14 +822,18 @@ class TypeUtil {
       case TField(_, FEnum(ref, _)): ref;
       default: return null;
     };
+    final enumPath = enumRef.toString();
     function find(type: Type): Null<Array<Type>>
       return switch type {
         case TEnum(ref, params)
-          if (ref.get().module == enumRef.get().module
-            && ref.get().name == enumRef.get().name):
+          if (ref == enumRef
+            || (ref.toString() == enumPath
+              && ref.get().module == enumRef.get().module
+              && ref.get().name == enumRef.get().name)):
           params;
-        case TAbstract(_.get() => {pack: [], name: "Null"}, [inner]) |
-          TType(_.get() => {pack: [], name: "Null"}, [inner]):
+        case TAbstract(ref, [inner]) if (ref.toString() == "Null"):
+          find(inner);
+        case TType(ref, [inner]) if (ref.toString() == "Null"):
           find(inner);
         case TType(_, _):
           find(Context.follow(type));
@@ -852,7 +883,7 @@ class TypeUtil {
    * future metadata validation pass rather than scattered through emitters.
    */
   public static function nativeName(meta: Null<MetaAccess>): Null<String> {
-    if (meta == null)
+    if (meta == null || !meta.has(':native'))
       return null;
     return switch meta.extract(':native') {
       case [{params: [{expr: EConst(CString(name))}]}]:
@@ -865,7 +896,7 @@ class TypeUtil {
   /** Returns one exact literal-string metadata argument. */
   public static function stringMetadata(meta: Null<MetaAccess>,
       name: String): Null<String> {
-    if (meta == null)
+    if (meta == null || !meta.has(name))
       return null;
     return switch meta.extract(name) {
       case [{params: [{expr: EConst(CString(value))}]}]: value;
@@ -1061,8 +1092,18 @@ class TypeUtil {
     return switch expression.expr {
       case TCall({expr: TField(_, access)}, []):
         switch access {
-          case FInstance(owner, _, field): isNativeArray(owner.get()) && isArrayRemovalField(field.get());
-          case FClosure({c: owner}, field): isNativeArray(owner.get()) && isArrayRemovalField(field.get());
+          case FInstance(owner, _, field):
+            final fn = field.toString();
+            (fn == 'shift' || fn == 'pop')
+            && owner.toString() == 'Array'
+            && isNativeArray(owner.get())
+            && isArrayRemovalField(field.get());
+          case FClosure({c: owner}, field):
+            final fn = field.toString();
+            (fn == 'shift' || fn == 'pop')
+            && owner.toString() == 'Array'
+            && isNativeArray(owner.get())
+            && isArrayRemovalField(field.get());
           default:
             false;
         }
@@ -1115,9 +1156,13 @@ class TypeUtil {
 
   public static function isRest(type: Type) {
     return switch type {
-      case TType(_.get() => {module: 'haxe.extern.Rest', name: 'Rest'}, _) |
-        TAbstract(_.get() => {module: 'haxe.Rest', name: 'Rest'}, _):
-        true;
+      case TType(ref, _): final path = ref.toString(); path == 'haxe.extern.Rest' || (StringTools.endsWith(path,
+          '.Rest')
+          && ref.get().module == 'haxe.extern.Rest'
+          && ref.get().name == 'Rest');
+      case TAbstract(ref, _): final path = ref.toString(); path == 'haxe.Rest' || (StringTools.endsWith(path,
+          '.Rest')
+          && ref.get().module == 'haxe.Rest' && ref.get().name == 'Rest');
       default:
         false;
     }

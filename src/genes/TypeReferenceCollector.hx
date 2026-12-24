@@ -66,18 +66,57 @@ class TypeReferenceCollector {
   }
 
   /** Collects every named declaration required to render one Haxe type. */
-  public function collect(type: Type, rule: String, pos: Position): Void {
-    if (type == null)
+  public function collect(type: Type, rule: String, pos: Position,
+      depth = 0): Void {
+    if (type == null || depth > 64)
       return;
-    final stackKey = type.toString();
-    if (stack.exists(stackKey))
-      return;
-    stack.set(stackKey, true);
-    collectInner(type, rule, pos);
-    stack.remove(stackKey);
+    final stackKey: Null<String> = switch type {
+      case TAbstract(ref, []):
+        final path = ref.toString();
+        if (path == 'Int'
+          || path == 'Float'
+          || path == 'Bool'
+          || path == 'Void'
+          || path == 'js.lib.Symbol')
+          return;
+        'A:' + path;
+      case TAbstract(ref, [underlying]) if (ref.toString() == 'Null'):
+        collect(underlying, '$rule.abstract-value', pos, depth + 1);
+        return;
+      case TAbstract(ref, [left, right])
+        if (ref.toString() == 'haxe.extern.EitherType'):
+        collect(left, '$rule.union-left', pos, depth + 1);
+        collect(right, '$rule.union-right', pos, depth + 1);
+        return;
+      case TInst(ref, []):
+        'C:' + ref.toString();
+      case TEnum(ref, []):
+        'E:' + ref.toString();
+      case TType(ref, []):
+        'T:' + ref.toString();
+      case TDynamic(null):
+        return;
+      case TMono(ref) if (ref.get() == null):
+        return;
+      case TAnonymous(_) | TFun(_, _) | TDynamic(_) | TInst(_, _) |
+        TEnum(_, _) | TMono(_) | TLazy(_):
+        null;
+      default:
+        type.toString();
+    };
+    if (stackKey != null) {
+      if (stack.exists(stackKey))
+        return;
+      stack.set(stackKey, true);
+      collectInner(type, rule, pos, depth);
+      stack.remove(stackKey);
+    } else {
+      collectInner(type, rule, pos, depth);
+    }
   }
 
-  function collectInner(type: Type, rule: String, pos: Position): Void {
+  function collectInner(type: Type, rule: String, pos: Position,
+      depth: Int): Void {
     switch type {
       case TInst(ref, params):
         // One copy of the class for every check: `ref.get()` copies the
@@ -85,28 +124,34 @@ class TypeReferenceCollector {
         // before made three copies for each class type.
         collectClass(ref, ref.get(), params, rule, pos);
 
-      case TAbstract(_.get() => abstractType, params)
-        if (hasTypeOverride(abstractType.meta)):
-        collectOverride(abstractType.meta, params, '$rule.type-override', pos);
-
-      case TAbstract(_.get() => abstractType, params):
+      case TAbstract(ref, params):
+        final abstractType = ref.get();
+        if (hasTypeOverride(abstractType.meta)) {
+          collectOverride(abstractType.meta, params, '$rule.type-override',
+            pos);
+          return;
+        }
         if (Context.defined('genes.ts')
-          && TypeEmitter.enumAbstractLiteralUnion(abstractType) != null)
+          && abstractType.meta.has(':enum')
+          && (genes.ts.SignatureCache.getEnumAbstractTsType(abstractType) != null
+            || TypeEmitter.enumAbstractLiteralUnion(abstractType) != null))
           return;
         switch [abstractType, params] {
           case [{module: "js.lib.Symbol", name: "Symbol"}, _] |
             [{pack: [], name: "Int" | "Float" | "Bool" | "Void"}, _]:
           case [{pack: [], name: "Null"}, [underlying]] |
             [{pack: ["haxe", "extern"] | ["haxe"], name: "Rest"}, [underlying]]:
-            collect(underlying, '$rule.abstract-value', abstractType.pos);
+            collect(underlying, '$rule.abstract-value', abstractType.pos,
+              depth + 1);
           case [{pack: ["haxe", "extern"], name: "EitherType"}, [left, right]]:
-            collect(left, '$rule.union-left', abstractType.pos);
-            collect(right, '$rule.union-right', abstractType.pos);
+            collect(left, '$rule.union-left', abstractType.pos, depth + 1);
+            collect(right, '$rule.union-right', abstractType.pos, depth + 1);
           default:
             if (!abstractType.meta.has(':coreType'))
               collect(abstractType.type.applyTypeParameters(abstractType.params,
                 params),
-              '$rule.abstract-underlying', abstractType.pos);
+              '$rule.abstract-underlying', abstractType.pos, depth
+              + 1);
         }
 
       case TAnonymous(_.get() => anonymous):
@@ -131,10 +176,13 @@ class TypeReferenceCollector {
           }
           final cachedFieldType = Context.defined('genes.ts') ? genes.ts.SignatureCache.getAnonFieldTsType(field.pos,
             null, field.name) : null;
-          if (cachedFieldType == null)
+          if (cachedFieldType == null) {
+            final fieldType = field.meta.has(':optional') ? NullishContract.forField(field)
+              .emittedType : field.type;
             genes.ts.SignatureCache.readingAnonField(field.name,
-              () -> collect(NullishContract.forField(field).emittedType,
-                '$fieldRule.value', field.pos));
+              () -> collect(fieldType, '$fieldRule.value', field.pos,
+                depth + 1));
+          }
         }
 
       case TType(ref = _.get() => definition, params):
@@ -148,7 +196,8 @@ class TypeReferenceCollector {
           final body = definition.type.applyTypeParameters(definition.params,
             params);
           genes.ts.SignatureCache.readingTypedefBody(definition,
-            () -> collect(body, '$rule.semantic-only-typedef', definition.pos));
+            () -> collect(body, '$rule.semantic-only-typedef', definition.pos,
+              depth + 1));
         } else
           switch [definition, params] {
             case [
@@ -161,7 +210,8 @@ class TypeReferenceCollector {
               [{module: "js.lib.Iterator", name: "AsyncIterator"}, [element]] |
               [{module: "js.lib.Iterator", name: "IteratorStep"}, [element]] |
               [{pack: [], name: "Null"}, [element]]:
-              collect(element, '$rule.typedef-value', definition.pos);
+              collect(element, '$rule.typedef-value', definition.pos,
+                depth + 1);
             case [{module: "js.node.Fs", name: "FsPath"}, _] |
               [{name: "RegExpMatch"}, _]:
             case [{name: name}, _] if (name.indexOf('<') > -1):
@@ -172,13 +222,14 @@ class TypeReferenceCollector {
                 case TInst(_.get() => {isExtern: true}, _):
                   collect(definition.type.applyTypeParameters(definition.params,
                     params),
-                    '$rule.extern-typedef', definition.pos);
+                    '$rule.extern-typedef', definition.pos, depth
+                    + 1);
                 case TAbstract(abstractRef = _.get() => {
                   pack: ["haxe", "extern"],
                   name: "EitherType"
                 }, arguments) if (arguments.length == params.length):
                   collect(TAbstract(abstractRef, params),
-                    '$rule.either-typedef', definition.pos);
+                    '$rule.either-typedef', definition.pos, depth + 1);
                 default:
                   includeType(TTypeDecl(ref), '$rule.named-typedef',
                     definition.pos);
@@ -192,12 +243,13 @@ class TypeReferenceCollector {
         for (index in 0...arguments.length) {
           final argument = arguments[index];
           final nullish = NullishContract.forParameter(argument.t, argument.opt && index > noOptionalUntil);
-          collect(nullish.emittedType, '$rule.function-argument', pos);
+          collect(nullish.emittedType, '$rule.function-argument', pos,
+            depth + 1);
         }
-        collect(result, '$rule.function-result', pos);
+        collect(result, '$rule.function-result', pos, depth + 1);
 
       case TDynamic(element) if (element != null):
-        collect(element, '$rule.dynamic-value', pos);
+        collect(element, '$rule.dynamic-value', pos, depth + 1);
 
       case TEnum(ref = _.get() => enumType, params):
         if (enumType.module == null
@@ -368,6 +420,8 @@ class TypeReferenceCollector {
   }
 
   static function isGlobalBuffer(meta: MetaAccess): Bool {
+    if (!meta.has(':jsRequire'))
+      return false;
     return switch meta.extract(':jsRequire') {
       case [
         {
@@ -379,6 +433,8 @@ class TypeReferenceCollector {
   }
 
   static function isNativeRegExp(meta: MetaAccess): Bool {
+    if (!meta.has(':native'))
+      return false;
     return switch meta.extract(':native') {
       case [{params: [{expr: EConst(CString("RegExp"))}]}]: true;
       default: false;

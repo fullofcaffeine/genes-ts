@@ -553,6 +553,10 @@ ok(typed.includes(
   "nullable ref initialization retains its selected element type");
 ok(typed.includes("return function ()"),
   "cleanup-returning effects preserve React's native cleanup callback");
+ok(typed.includes(
+  "}, [d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19])"
+) && !typed.includes("Register.unsafeCast<"),
+  "20-argument React.deps(...) chain lowers in linear time to a plain TS dependency array without unsafeCast");
 
 const typeOnly = source(
   "out/ts/src-gen/react_hooks/TypeOnlyComponent.ts"
