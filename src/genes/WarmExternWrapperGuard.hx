@@ -288,6 +288,24 @@ class WarmExternWrapperGuard {
   }
 
   /**
+   * Pre-DCE pass (`Context.onGenerate(..., false)`) running before
+   * `ModuleRequest.afterSave` on warm full requests under `-dce std`/`-dce no`
+   * so `isClassPruned` and `filterLiveStatics` are already populated when
+   * `ModuleRequest` computes `externOnlyModules`, `shapeOf`, and records
+   * (genes-f8vc.21).
+   */
+  public static function onBeforeDceTypes(types: Array<Type>): Void {
+    if (!enabledForRequest
+      || !isWarmForRequest
+      || isModuleForRequest
+      || Context.definedValue('dce') == 'full'
+      || !hasEntries(waveWrappers))
+      return;
+    scanLiveWrapperStatics(genes.incremental.ModuleFingerprint.unwrapTypes(types),
+      false);
+  }
+
+  /**
    * On warm full requests under `-dce std` or `-dce no` where at least one
    * extern-wrapper class is present, finds which wrapper statics are actually
    * referenced by post-DCE typed bodies so dead cached wrapper statics/classes
@@ -302,6 +320,31 @@ class WarmExternWrapperGuard {
       || Context.definedValue('dce') == 'full'
       || !hasEntries(waveWrappers))
       return;
+    scanLiveWrapperStatics(unwrapped, true);
+  }
+
+  static inline function isInlineExternField(field: ClassField): Bool {
+    return switch field.kind {
+      case FMethod(MethInline) | FVar(AccInline, _): true;
+      default: false;
+    };
+  }
+
+  static function shouldVisitExternInlineBodies(cls: ClassType,
+      isDceNo: Bool): Bool {
+    if (isDceNo)
+      return true;
+    if (cls.meta.has(':dce'))
+      return false;
+    return !genes.incremental.DceStdUses.isStdFile(Context.getPosInfos(cls.pos)
+      .file);
+  }
+
+  static function scanLiveWrapperStatics(unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>,
+      queueInvalidations: Bool): Void {
+    liveWrapperStatics = null;
+    prunedWrapperClasses = null;
+    final isDceNo = Context.definedValue('dce') == 'no';
 
     final wrapperClasses = new Map<String, ClassType>();
     final wrapperFields = new Map<String, Map<String, ClassField>>();
@@ -402,8 +445,26 @@ class WarmExternWrapperGuard {
     for (decl in unwrapped) {
       switch decl {
         case UDClass(cls):
-          if (cls.isExtern)
+          if (cls.isExtern) {
+            if (!shouldVisitExternInlineBodies(cls, isDceNo))
+              continue;
+            for (field in cls.statics.get())
+              if (isInlineExternField(field))
+                visitField(field);
+            for (field in cls.fields.get())
+              if (isInlineExternField(field))
+                visitField(field);
+            final ctor = cls.constructor;
+            if (ctor != null) {
+              final ctorField = ctor.get();
+              if (isInlineExternField(ctorField))
+                visitField(ctorField);
+            }
+            final init = cls.init;
+            if (init != null)
+              visitExpr(init);
             continue;
+          }
           if (Module.mayBeExternWrapperClass(cls)
             && wrapperClasses.exists(wrapperKeyOf(cls)))
             continue;
@@ -459,6 +520,8 @@ class WarmExternWrapperGuard {
         prunedWrapperClasses.set(key, true);
       }
 
+      if (!queueInvalidations)
+        continue;
       final wave = waveWrappers.get(key);
       final file = wave == null ? null : wave.file;
       if (scopeKey != null && file != null) {
@@ -471,7 +534,7 @@ class WarmExternWrapperGuard {
       }
     }
 
-    if (dirty && scopeKey != null && scope != null)
+    if (queueInvalidations && dirty && scopeKey != null && scope != null)
       putScope(scopeKey, scope);
   }
 

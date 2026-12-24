@@ -3133,6 +3133,35 @@ function privateReachGroups(): ReadonlyArray<Group> {
           apply: () => edit("Caller.hx", "return FableWrap.one(3);", "final f = FableWrap.one;\n    return f(3);"),
           module: "mr.Caller", expect: "target-facts-changed" }
       ]
+    },
+    {
+      // genes-f8vc.21 R3: an eagerly typed `MethInline` body on a loaded
+      // non-std extern class (`mr.FableHelper.forward`) references
+      // `FableWrap_Impl_.two`; warm `-dce std` builds must keep `two` live
+      // (matching cold) without pruning or looping invalidations.
+      name: "extern-wrapper-inline-extern-dce-std",
+      dce: "std",
+      files: {
+        "mr/FableWrap.hx": "package mr;\n\nextern class FableWrap {\n"
+          + "  public static inline function one(value: Int): Int {\n    return value + 1;\n  }\n\n"
+          + "  public static inline function two(value: Int): Int {\n    return value + 2;\n  }\n}\n",
+        "mr/FableHelper.hx": "package mr;\n\nextern class FableHelper {\n"
+          + "  public static inline function ping(): Int {\n    return 1;\n  }\n\n"
+          + "  public static inline function forward(): Int {\n    final g = FableWrap.two;\n    return g(4);\n  }\n}\n",
+        "mr/Caller.hx": "package mr;\n\nclass Caller {\n"
+          + "  public static function label(): String {\n    return 'h1';\n  }\n\n"
+          + "  public static function run(): Int {\n    return FableHelper.ping();\n  }\n}\n",
+        "mr/Main.hx": "package mr;\n\nclass Main {\n  static function main() {\n"
+          + "    trace(Caller.label() + ':' + Caller.run());\n  }\n}\n"
+      },
+      steps: [
+        { id: "std extern-inline wrapper: literal edit keeps wrapper referenced by extern inline body live (preview)",
+          apply: () => edit("Caller.hx", "return 'h1';", "return 'h2';"),
+          module: "mr.Caller", expect: "preview" },
+        { id: "std extern-inline wrapper: second literal edit stays settled and matches cold (preview)",
+          apply: () => edit("Caller.hx", "return 'h2';", "return 'h3';"),
+          module: "mr.Caller", expect: "preview" }
+      ]
     }
   ];
 }

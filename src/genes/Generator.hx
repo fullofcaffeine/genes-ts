@@ -2047,6 +2047,8 @@ class Generator {
         // Module requests (G3) only; without the incremental define this
         // registers nothing. Registered here, after the other installers,
         // as before; `ModuleRequest.begin` above only read the files.
+        Context.onGenerate(types ->
+          WarmExternWrapperGuard.onBeforeDceTypes(types), false);
         ModuleRequest.install();
       }
       // Kept outside `if (!alreadyInstalled)` with its own `onAfterTyping`
