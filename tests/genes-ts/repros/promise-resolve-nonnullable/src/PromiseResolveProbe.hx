@@ -130,6 +130,32 @@ class PromiseResolveProbe {
     return Promise.resolve(cast raw);
   }
 
+  public static function completedDualNestedSlotFromString(raw: PromiseResolveCrossModule.DualNestedStringSlot): Promise<PromiseResolveCrossModule.DualNestedSlot> {
+    return Promise.resolve(cast raw);
+  }
+
+  public static function castDualNestedSlotFromString(raw: PromiseResolveCrossModule.DualNestedStringSlot): PromiseResolveCrossModule.DualNestedSlot {
+    final slot: PromiseResolveCrossModule.DualNestedSlot = cast raw;
+    return slot;
+  }
+
+  public static function castNullableModeSlotAlias(raw: Null<PromiseResolveCrossModule.StringSlot>): PromiseResolveCrossModule.NullableModeSlotAlias {
+    final slot: PromiseResolveCrossModule.NullableModeSlotAlias = cast raw;
+    return slot;
+  }
+
+  public static function castChainedDualNestedModeToTone(slot: PromiseResolveCrossModule.DualNestedSlot): PromiseResolveCrossModule.Tone {
+    final tone: PromiseResolveCrossModule.Tone = cast slot.a.mode;
+    return tone;
+  }
+
+  public static function completedDualNestedLiteral(): Promise<PromiseResolveCrossModule.DualNestedSlot> {
+    return Promise.resolve(({
+      a: {mode: Fast, ok: true},
+      b: {mode: Warm, ok: true}
+    } : PromiseResolveCrossModule.DualNestedSlot));
+  }
+
   static function main() {
     PromiseResolveBoundaryProbe.validate();
     final reply: Reply = {status: 200};

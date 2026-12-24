@@ -56,6 +56,31 @@ typedef StringSlot = {
   final ok: Bool;
 }
 
+enum abstract Tone(String) {
+  var Warm = "warm";
+  var Cool = "cool";
+}
+
+typedef DualNestedSlot = {
+  final a: {
+    > GenericSlot<Mode>, final ok: Bool;
+  };
+  final b: {
+    > GenericSlot<Tone>, final ok: Bool;
+  };
+}
+
+typedef DualNestedStringSlot = {
+  final a: {
+    > GenericSlot<String>, final ok: Bool;
+  };
+  final b: {
+    > GenericSlot<String>, final ok: Bool;
+  };
+}
+
+typedef NullableModeSlotAlias = Null<ModeSlot>;
+
 /** Cross-module consumer and contract types for `Promise.resolve` boundary tests. */
 @:keep
 class PromiseResolveCrossModule {

@@ -353,7 +353,7 @@ class CleanRuleProbe {
     final allowedMeta = [
       'DependencyPlanBuilder.hx' => 2,
       'TsModuleEmitter.hx' => 4,
-      'TsNarrowingPlan.hx' => 11,
+      'TsNarrowingPlan.hx' => 10,
       'DefinitionEmitter.hx' => 1
     ];
     final comment = ~/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;

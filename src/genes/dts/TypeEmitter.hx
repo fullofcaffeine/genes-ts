@@ -754,7 +754,8 @@ class TypeEmitter {
             if (fieldTypeOverride != null) {
               emitNullishProjection(fieldWriter, fieldNullish, () -> {
                 if (fieldParamTypes != null)
-                  emitParams(fieldWriter, fieldParamTypes, true);
+                  genes.ts.SignatureCache.readingAnonField(field.name,
+                    () -> emitParams(fieldWriter, fieldParamTypes, true));
                 emitTypeOverride(fieldWriter, fieldTypeOverride,
                   fieldParamTypes != null ? fieldParamTypes : []);
               }, true);
@@ -771,7 +772,8 @@ class TypeEmitter {
                     () -> emitGenericAnonymousFieldType(fieldWriter,
                       fieldParamTypes, cachedFieldSourceType, true));
                 else if (cachedFieldType != null) {
-                  emitParams(fieldWriter, fieldParamTypes, true);
+                  genes.ts.SignatureCache.readingAnonField(field.name,
+                    () -> emitParams(fieldWriter, fieldParamTypes, true));
                   fieldWriter.write(cachedFieldType);
                 } else
                   genes.ts.SignatureCache.readingAnonField(field.name,

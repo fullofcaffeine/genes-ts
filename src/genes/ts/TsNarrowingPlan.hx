@@ -1948,8 +1948,7 @@ private final class TsNarrowingPlanBuilder {
     return contract.haxeAllowsNull
       && !contract.preservesUndefined
       && !contract.dynamicBoundary
-      && !variable.meta.has(':ts.type')
-      && !variable.meta.has(':genes.type')
+      && !TsNarrowingPlan.hasTsTypeOverride(variable.meta)
       && !hasExplicitTypeProjection(variable.t)
       && !hasExplicitTypeProjection(NullishContract.stripHaxeNull(variable.t));
   }
@@ -1991,8 +1990,7 @@ private final class TsNarrowingPlanBuilder {
             blockState = blockState.applyAll(collectEffects(elements[index]));
           isGuaranteedNonNullValue(elements[elements.length - 1], blockState);
         }
-      case TLocal(variable): if (variable.meta.has(':ts.type')
-          || variable.meta.has(':genes.type')
+      case TLocal(variable): if (TsNarrowingPlan.hasTsTypeOverride(variable.meta)
           || hasExplicitTypeProjection(variable.t)) return false; final declared = NullishContract.forType(variable.t); !declared.haxeAllowsNull && !declared.preservesUndefined && !declared.dynamicBoundary && hasNonNullTsType(unwrapped.t);
       case TField(_, FDynamic(_)):
         false;
@@ -2002,7 +2000,7 @@ private final class TsNarrowingPlanBuilder {
             false;
           case TField(_, field):
             !fieldHasExplicitTsReturnOrType(field);
-          case TLocal(calleeLocal): !calleeLocal.meta.has(':ts.type') && !calleeLocal.meta.has(':genes.type') && !hasExplicitTypeProjection(calleeLocal.t);
+          case TLocal(variable): !TsNarrowingPlan.hasTsTypeOverride(variable.meta) && !hasExplicitTypeProjection(variable.t);
           default:
             !hasExplicitTypeProjection(unwrappedCallee.t);
         }; calleeSafe && hasNonNullTsType(unwrapped.t);
