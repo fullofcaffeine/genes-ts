@@ -312,6 +312,7 @@ class Generator {
     // pass records no witness of the module that holds it (see
     // `IncrementalShadow.startRerun`).
     TypeUtil.startGenerationNames();
+    genes.ts.TsBoundaryPlan.startGeneration();
     if (!rerun)
       ModuleDirectivePlan.validate();
     // With `-D genes.compile_stage_profile`, `haxe --times` splits the
@@ -1304,6 +1305,7 @@ class Generator {
 
     final endInventoryTimer = timer('genes.plan.inventory');
     TypeUtil.startGenerationNames();
+    genes.ts.TsBoundaryPlan.startGeneration();
     ModuleDirectivePlan.validate();
     // The member lists of this request are compared with the stored ones,
     // which name the declarations of the generator's list
@@ -2009,6 +2011,7 @@ class Generator {
         WarmMonomorphGuard.beginInit(warmServerRequest, isModuleRequest);
         WarmMacroDefinerGuard.beginInit(isModuleRequest);
         TypeUtil.refreshCompilerTypes();
+        genes.ts.TsBoundaryPlan.resetGeneration();
       }
       isolateCompilerOutput(alreadyInstalled);
       LibraryProfile.validate();

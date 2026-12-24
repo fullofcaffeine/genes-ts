@@ -83,23 +83,48 @@ class RuntimeTypeOccurrenceCollector {
       Ref<ClassField>) -> Null<String>,
       ?resolveNativeAsyncValue: TypedExpr->
       Null<TypedExpr>): Array<RuntimeTypeOccurrence> {
-    return switch expression {
-      case null:
-        [];
-      case value if (CompilerInternal.isNativeAsyncMarkerCall(value)):
-        final planned = resolveNativeAsyncValue == null ? null : resolveNativeAsyncValue(value);
-        if (planned == null)
-          CompilerDiagnostic.fail('GENES-NATIVE-ASYNC-PLAN-003: native async marker has no exact planned value',
-            value.pos);
-        collect(planned, resolveDirectModuleFunction,
-          resolveDirectModuleValue, resolveNativeAsyncValue);
-      case {
-        expr: TCall(call = {
-          expr: TField(_,
-            FStatic(_.get() => {module: 'genes.Genes'},
-              _.get() => {name: 'ignore'}))
-        }, [{expr: TArrayDecl(typeExpressions)}, body])
-      }:
+    final out: Array<RuntimeTypeOccurrence> = [];
+    collectInto(expression, out, resolveDirectModuleFunction,
+      resolveDirectModuleValue, resolveNativeAsyncValue);
+    return out;
+  }
+
+  static function collectInto(expression: TypedExpr,
+      out: Array<RuntimeTypeOccurrence>,
+      resolveDirectModuleFunction: Null<(Ref<ClassType>,
+        Ref<ClassField>) -> Null<ModuleFunctionEntry>>,
+      resolveDirectModuleValue: Null<(Ref<ClassType>,
+        Ref<ClassField>) -> Null<String>>,
+      resolveNativeAsyncValue: Null<TypedExpr->Null<TypedExpr>>): Void {
+    if (expression == null)
+      return;
+    switch expression.expr {
+      case TConst(_) | TLocal(_) | TIdent(_):
+        return;
+      case TTypeExpr(type):
+        out.push(RuntimeType(type));
+        return;
+      case TCall(_, _):
+        if (CompilerInternal.isNativeAsyncMarkerCall(expression)) {
+          final planned = resolveNativeAsyncValue == null ? null : resolveNativeAsyncValue(expression);
+          if (planned == null)
+            CompilerDiagnostic.fail('GENES-NATIVE-ASYNC-PLAN-003: native async marker has no exact planned value',
+              expression.pos);
+          collectInto(planned, out, resolveDirectModuleFunction,
+            resolveDirectModuleValue, resolveNativeAsyncValue);
+          return;
+        }
+      default:
+    }
+    switch expression.expr {
+      case TCall(call = {
+        expr: TField(_, FStatic(ownerRef, fieldRef))
+      },
+        [{expr: TArrayDecl(typeExpressions)}, body])
+        if (fieldRef.toString() == 'ignore'
+          && ownerRef.toString() == 'genes.Genes'
+          && ownerRef.get().module == 'genes.Genes'
+          && fieldRef.get().name == 'ignore'):
         final names = [
           for (typeExpression in typeExpressions)
             switch typeExpression.expr {
@@ -109,69 +134,78 @@ class RuntimeTypeOccurrenceCollector {
                 continue;
             }
         ];
-        collect(call, resolveDirectModuleFunction, resolveDirectModuleValue,
-          resolveNativeAsyncValue).concat(collect(body,
-            resolveDirectModuleFunction, resolveDirectModuleValue,
-            resolveNativeAsyncValue).filter(occurrence -> {
-              for (name in names) {
-                final token = DynamicImportBindingPlan.decode(name);
-                final matches = switch [token, occurrence] {
-                  case [Declaration(kind, module, declarationName, _,
-                    _), RuntimeType(type)]: final key = HaxeDeclarationKey.fromModuleType(type); Std.string(key.kind) == kind && key.module == module && key.name == declarationName;
-                  case [
-                    StaticField(ownerModule, ownerName, fieldName, _, _),
-                    DirectModuleFunction(_, _, request)
-                  ]: request.origin.ownerModule == ownerModule && request.origin.ownerName == ownerName && request.origin.fieldName == fieldName;
-                  case [
-                    StaticField(ownerModule, ownerName, fieldName, _, _),
-                    DirectModuleValue(owner, field, _)
-                  ]: owner.get()
-                      .module == ownerModule && owner.get()
-                      .name == ownerName && field.get().name == fieldName;
-                  default:
-                    false;
-                };
-                if (matches)
-                  return false;
-              }
-              return true;
-            }));
-      case {
-        expr: TField(_, FStatic(owner, field))
-      }
-        if (resolveDirectModuleFunction != null
-          && resolveDirectModuleFunction(owner, field) != null):
-        [DirectModuleFunction(owner, field,
-          resolveDirectModuleFunction(owner, field))];
-      case {expr: TField(_, FStatic(owner, field))}
-        if (resolveDirectModuleValue != null
-          && resolveDirectModuleValue(owner, field) != null):
-        [DirectModuleValue(owner, field,
-          resolveDirectModuleValue(owner, field))];
-      case {expr: TTypeExpr(type)}:
-        [RuntimeType(type)];
-      case {expr: TNew(owner, _, arguments)}:
-        var result = [RuntimeType(TClassDecl(owner))];
-        for (argument in arguments)
-          result = result.concat(collect(argument,
-            resolveDirectModuleFunction, resolveDirectModuleValue,
-            resolveNativeAsyncValue));
-        result;
-      case {expr: TCast(inner, null)}:
-        collect(inner, resolveDirectModuleFunction, resolveDirectModuleValue,
-          resolveNativeAsyncValue);
-      case {expr: TCast(inner, target)}:
-        collect(inner, resolveDirectModuleFunction, resolveDirectModuleValue,
-          resolveNativeAsyncValue)
-          .concat([RuntimeType(target), RuntimeType(TypeUtil.bootType)]);
-      case other:
-        var result = [];
+        collectInto(call, out, resolveDirectModuleFunction,
+          resolveDirectModuleValue, resolveNativeAsyncValue);
+        final bodyOccurrences: Array<RuntimeTypeOccurrence> = [];
+        collectInto(body, bodyOccurrences, resolveDirectModuleFunction,
+          resolveDirectModuleValue, resolveNativeAsyncValue);
+        for (occurrence in bodyOccurrences) {
+          var ignored = false;
+          for (name in names) {
+            final token = DynamicImportBindingPlan.decode(name);
+            final matches = switch [token, occurrence] {
+              case [Declaration(kind, module, declarationName, _,
+                _), RuntimeType(type)]: final key = HaxeDeclarationKey.fromModuleType(type); Std.string(key.kind) == kind && key.module == module && key.name == declarationName;
+              case [
+                StaticField(ownerModule, ownerName, fieldName, _, _),
+                DirectModuleFunction(_, _, request)
+              ]: request.origin.ownerModule == ownerModule && request.origin.ownerName == ownerName && request.origin.fieldName == fieldName;
+              case [
+                StaticField(ownerModule, ownerName, fieldName, _, _),
+                DirectModuleValue(owner, field, _)
+              ]: owner.get()
+                  .module == ownerModule && owner.get()
+                  .name == ownerName && field.get().name == fieldName;
+              default:
+                false;
+            };
+            if (matches) {
+              ignored = true;
+              break;
+            }
+          }
+          if (!ignored)
+            out.push(occurrence);
+        }
+      case TField(_, FStatic(owner, field)):
+        if (resolveDirectModuleFunction != null) {
+          final directFn = resolveDirectModuleFunction(owner, field);
+          if (directFn != null) {
+            out.push(DirectModuleFunction(owner, field, directFn));
+            return;
+          }
+        }
+        if (resolveDirectModuleValue != null) {
+          final directVal = resolveDirectModuleValue(owner, field);
+          if (directVal != null) {
+            out.push(DirectModuleValue(owner, field, directVal));
+            return;
+          }
+        }
         genes.incremental.RequestMeasure.plannerNode();
-        other.iter(child -> {
-          result = result.concat(collect(child, resolveDirectModuleFunction,
-            resolveDirectModuleValue, resolveNativeAsyncValue));
-        });
-        result;
+        expression.iter(child -> collectInto(child, out,
+          resolveDirectModuleFunction, resolveDirectModuleValue,
+          resolveNativeAsyncValue));
+      case TTypeExpr(type):
+        out.push(RuntimeType(type));
+      case TNew(owner, _, arguments):
+        out.push(RuntimeType(TClassDecl(owner)));
+        for (argument in arguments)
+          collectInto(argument, out, resolveDirectModuleFunction,
+            resolveDirectModuleValue, resolveNativeAsyncValue);
+      case TCast(inner, null):
+        collectInto(inner, out, resolveDirectModuleFunction,
+          resolveDirectModuleValue, resolveNativeAsyncValue);
+      case TCast(inner, target):
+        collectInto(inner, out, resolveDirectModuleFunction,
+          resolveDirectModuleValue, resolveNativeAsyncValue);
+        out.push(RuntimeType(target));
+        out.push(RuntimeType(TypeUtil.bootType));
+      default:
+        genes.incremental.RequestMeasure.plannerNode();
+        expression.iter(child -> collectInto(child, out,
+          resolveDirectModuleFunction, resolveDirectModuleValue,
+          resolveNativeAsyncValue));
     }
   }
 }

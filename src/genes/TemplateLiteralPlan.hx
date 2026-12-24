@@ -37,13 +37,28 @@ class TemplateLiteralPlan {
 
   public static function build(module: Module): TemplateLiteralPlan {
     final plan = new TemplateLiteralPlan();
-    plan.visitModuleExpressions(module, expression -> {
-      switch unwrap(expression).expr {
+    function walk(expression: TypedExpr): Void {
+      if (expression == null)
+        return;
+      switch expression.expr {
         case TCall(callee, arguments):
           plan.intentForCall(callee, arguments);
         default:
       }
-    });
+      genes.incremental.RequestMeasure.plannerNode();
+      expression.iter(walk);
+    }
+    for (member in module.members) {
+      switch member {
+        case MClass(owner, _, fields):
+          for (field in fields)
+            walk(field.expr);
+          walk(owner.init);
+        case MMain(expression):
+          walk(expression);
+        default:
+      }
+    }
     return plan;
   }
 

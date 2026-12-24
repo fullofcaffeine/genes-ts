@@ -94,6 +94,28 @@ assert.ok(
   `Must never emit Register.unsafeCast<any>:\n${cleanProbeTs}`
 );
 assert.ok(
+  cleanProbeTs.includes("unsafeCast<ParentTarget[]>(children)"),
+  `Expected invariant mutable Array<ChildTarget> -> Array<ParentTarget> to keep unsafeCast:\n${cleanProbeTs}`
+);
+assert.ok(
+  cleanProbeTs.includes("unsafeCast<(string | null)[]>(items)"),
+  `Expected invariant mutable Array<String> -> Array<Null<String>> to keep unsafeCast:\n${cleanProbeTs}`
+);
+assert.ok(
+  cleanProbeTs.includes("unsafeCast<ParentTarget[]>(items)"),
+  `Expected ReadOnlyArray<ChildTarget> -> mutable Array<ParentTarget> to keep unsafeCast:\n${cleanProbeTs}`
+);
+assert.ok(
+  cleanProbeTs.includes("unsafeCast<ChildTarget | string>(value)"),
+  `Expected OneOf2<ParentTarget, String> -> OneOf2<ChildTarget, String> downcast to keep unsafeCast:\n${cleanProbeTs}`
+);
+assert.ok(
+  cleanProbeTs.includes("const list: ParentTarget[] = children;") &&
+    cleanProbeTs.includes("const widened: ParentTarget | string = value;") &&
+    cleanProbeTs.includes("const reordered: string | number = value;"),
+  `Expected covariant DependencyList, OneOf2, and reordered EitherType casts to elide unsafeCast:\n${cleanProbeTs}`
+);
+assert.ok(
   !cleanProbeTs.includes("unsafeCast<ParentTarget>(child)"),
   `Must not emit redundant unsafeCast on assignable upcast:\n${cleanProbeTs}`
 );

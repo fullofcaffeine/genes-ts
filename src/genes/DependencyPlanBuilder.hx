@@ -163,6 +163,8 @@ class DependencyPlanBuilder {
      */
     function fieldImport(name: String, meta: MetaAccess,
         pos: Position): Null<DependencySpec> {
+      if (!meta.has(':jsRequire'))
+        return null;
       final attribute = Dependencies.extractImportAttributeType(meta);
       return switch meta.extract(':jsRequire') {
         case [{params: [{expr: EConst(CString(path))}]}] | [
@@ -225,21 +227,30 @@ class DependencyPlanBuilder {
     final definedFeatures: Array<String> = [];
     final mainDefinedFeatures: Array<String> = [];
 
+    final moduleFieldsOwnerCache = new Map<String, Bool>();
+
     function addJsRequireFromExpr(expression: TypedExpr): Void {
       if (expression == null)
         return;
       switch expression.expr {
-        case TField(_, FStatic(owner, _.get() => field)):
-          if (genes.react.ReactStateInitializationPlan.isStateBinding(owner.get(),
-            field)) {
+        case TConst(_) | TLocal(_) | TTypeExpr(_) | TIdent(_):
+          return;
+        case TField(_, FStatic(owner, fieldRef)):
+          final ownerPath = owner.toString();
+          final field = fieldRef.get();
+          if (ownerPath == 'genes.react.ReactHookBindings'
+            && genes.react.ReactStateInitializationPlan.isStateBinding(owner.get(),
+              field)) {
             hasReactStateBinding = true;
             module.planReactStateInitializations();
           }
-          final dependency = fieldImport(field.name, field.meta, field.pos);
-          if (dependency != null)
-            addImport(RuntimeValue, dependency,
-              fieldOrigin(owner.get(), field.name),
-              'runtime.expression-js-require', field.pos);
+          if (field.meta.has(':jsRequire')) {
+            final dependency = fieldImport(field.name, field.meta, field.pos);
+            if (dependency != null)
+              addImport(RuntimeValue, dependency,
+                fieldOrigin(owner.get(), field.name),
+                'runtime.expression-js-require', field.pos);
+          }
         case TCall({expr: TIdent('__define_feature__')},
           [{expr: TConst(TString(feature))}, _])
           if (collectingDefinedFeatures):
@@ -337,8 +348,14 @@ class DependencyPlanBuilder {
     function containsMarker(expression: TypedExpr): Bool {
       if (expression == null)
         return false;
-      if (CompilerInternal.isSideEffectImportMarkerCall(expression))
-        return true;
+      switch expression.expr {
+        case TConst(_) | TLocal(_) | TTypeExpr(_) | TIdent(_):
+          return false;
+        case TCall(_, _):
+          if (CompilerInternal.isSideEffectImportMarkerCall(expression))
+            return true;
+        default:
+      }
       var found = false;
       genes.incremental.RequestMeasure.plannerNode();
       expression.iter(child -> {
@@ -362,8 +379,13 @@ class DependencyPlanBuilder {
           return request != null
             && request.isSourceModuleBinding ? request : null;
         }, (owner, field) -> {
-          final ownerValue = owner.get();
-          if (!DirectModuleBinding.isModuleFieldsOwner(ownerValue))
+          final ownerPath = owner.toString();
+          var isModuleFields = moduleFieldsOwnerCache.get(ownerPath);
+          if (isModuleFields == null) {
+            isModuleFields = DirectModuleBinding.isModuleFieldsOwner(owner.get());
+            moduleFieldsOwnerCache.set(ownerPath, isModuleFields);
+          }
+          if (!isModuleFields)
             return null;
           return ModuleValuePlan.requestedName(field.get());
         }, expression -> {
@@ -605,9 +627,10 @@ class DependencyPlanBuilder {
         case MType(_, _):
       }
     }
-    if (visitedKeptClasses > 0 || definedFeatures.length > 0)
+    if (visitedKeptClasses > 0 || definedFeatures.length > 0) {
       WarmFeatureGuard.recordFromPlan(module.module, visitedKeptClasses,
         definedFeatures, !hasUnwalkedOverloads);
+    }
     if (mainDefinedFeatures.length > 0)
       WarmFeatureGuard.recordKnownFeatures(mainDefinedFeatures);
     if (module.module != 'genes.Register'
@@ -635,10 +658,11 @@ class DependencyPlanBuilder {
     // and explicit generic arguments that implementation emission may print.
     // Collect every referenced type before binding allocation; the emitter must
     // never discover another imported type after this point.
-    if (includeExpressionLocals)
+    if (includeExpressionLocals) {
       for (reference in module.tsBoundaryPlan.referencedTypes())
         collector.collect(reference.type,
           'type.ts-boundary.' + reference.rule, reference.pos);
+    }
 
     if (includeExpressionLocals && hasReactStateBinding)
       for (reference in module.reactStateInitializationPlan.referencedTypes())
@@ -664,6 +688,8 @@ class DependencyPlanBuilder {
       if (expression == null)
         return;
       switch expression.expr {
+        case TConst(_) | TLocal(_) | TTypeExpr(_) | TIdent(_):
+          return;
         case TVar(variable, initializer):
           // A projected React State declaration emits an inferred native
           // destructure, not the Haxe State annotation. Keep dependency planning

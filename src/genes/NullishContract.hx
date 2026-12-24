@@ -42,7 +42,7 @@ enum NullishMissingValue {
   MissingAsUndefined;
 }
 
-private typedef NullishTypeFacts = {
+typedef NullishTypeFacts = {
   final haxeAllowsNull: Bool;
   final explicitUndefined: Bool;
   final unknownBoundary: Bool;
@@ -96,7 +96,10 @@ final class NullishContract {
   public final site: NullishSite;
   public final declaredType: Type;
   public final emittedType: Type;
-  public final valueType: Type;
+  public var valueType(get, never): Type;
+
+  var valueTypeCache: Null<Type> = null;
+
   public final haxeAllowsNull: Bool;
   public final emittedAllowsNull: Bool;
   public final explicitUndefined: Bool;
@@ -167,6 +170,12 @@ final class NullishContract {
     return haxeAllowsNull && !preservesUndefined;
   }
 
+  inline function get_valueType(): Type {
+    if (valueTypeCache == null)
+      valueTypeCache = stripHaxeNull(declaredType);
+    return valueTypeCache;
+  }
+
   function new(site: NullishSite, declaredType: Type, emittedType: Type,
       haxeAllowsNull: Bool, emittedAllowsNull: Bool, explicitUndefined: Bool,
       unknownBoundary: Bool, dynamicBoundary: Bool, mayBeOmitted: Bool,
@@ -175,7 +184,6 @@ final class NullishContract {
     this.site = site;
     this.declaredType = declaredType;
     this.emittedType = emittedType;
-    this.valueType = stripHaxeNull(declaredType);
     this.haxeAllowsNull = haxeAllowsNull;
     this.emittedAllowsNull = emittedAllowsNull;
     this.explicitUndefined = explicitUndefined;
@@ -186,6 +194,16 @@ final class NullishContract {
     this.emitOptionalSyntax = emitOptionalSyntax;
     this.normalizeUndefinedReadToNull = normalizeUndefinedReadToNull;
     this.normalizeNullWriteToUndefined = normalizeNullWriteToUndefined;
+  }
+
+  /** Fast check whether `type` allows Haxe `null`, without allocating a contract. */
+  public static inline function allowsNull(type: Type): Bool {
+    return classify(type).haxeAllowsNull;
+  }
+
+  /** Fast nullish classification without allocating a `NullishContract` wrapper. */
+  public static inline function classifyType(type: Type): NullishTypeFacts {
+    return classify(type);
   }
 
   /** Plans an ordinary typed value without adding position-specific absence. */
@@ -215,14 +233,14 @@ final class NullishContract {
    */
   public static function forProperty(type: Type,
       meta: Null<MetaAccess>): NullishContract {
-    final source = classify(type);
     final optional = meta != null && meta.has(':optional');
     if (!optional)
       return forType(type);
 
+    final source = classify(type);
     final tsOptional = meta.has(':ts.optional');
     final emittedType = (tsOptional || source.explicitUndefined) ? stripHaxeNull(type) : type;
-    final emitted = classify(emittedType);
+    final emitted = emittedType == type ? source : classify(emittedType);
     final preservesUndefined = source.explicitUndefined
       || source.unknownBoundary;
     return new NullishContract(OptionalProperty, type, emittedType,
@@ -248,7 +266,7 @@ final class NullishContract {
     final preservesUndefined = facts.explicitUndefined || facts.unknownBoundary;
     final emittedType = effectiveOptional
       && preservesUndefined ? stripHaxeNull(type) : type;
-    final emitted = classify(emittedType);
+    final emitted = emittedType == type ? facts : classify(emittedType);
     final missing = if (!effectiveOptional) NoMissingValue else
       if (preservesUndefined) MissingAsUndefined else if (facts.haxeAllowsNull)
         MissingAsNull else MissingAsUndefined;
@@ -293,8 +311,9 @@ final class NullishContract {
    */
   public static function stripHaxeNull(type: Type): Type {
     return switch type {
-      case TAbstract(_.get() => {pack: [], name: 'Null'}, [inner]) |
-        TType(_.get() => {pack: [], name: 'Null'}, [inner]):
+      case TAbstract(ref, [inner]) if (ref.toString() == 'Null'):
+        inner;
+      case TType(ref, [inner]) if (ref.toString() == 'Null'):
         inner;
       case TMono(ref):
         final inner = ref.get();
@@ -410,12 +429,14 @@ final class NullishContract {
     return emptyFacts();
   }
 
+  static final EMPTY_FACTS: NullishTypeFacts = {
+    haxeAllowsNull: false,
+    explicitUndefined: false,
+    unknownBoundary: false,
+    dynamicBoundary: false
+  };
+
   static inline function emptyFacts(): NullishTypeFacts {
-    return {
-      haxeAllowsNull: false,
-      explicitUndefined: false,
-      unknownBoundary: false,
-      dynamicBoundary: false
-    };
+    return EMPTY_FACTS;
   }
 }
