@@ -1305,14 +1305,16 @@
       "ownerPaths": [
         "config/stdlib-overrides.json",
         "scripts/test-stdlib-overrides.ts",
+        "src/EReg.js.hx",
         "src/haxe/io/Bytes.js.hx",
         "tests/stdlib-overrides"
       ],
-      "proves": "Each Genes-owned Haxe JavaScript stdlib overlay has pinned provenance and declared edits; the Bytes fixture proves automatic source selection, strict TypeScript output, fail-closed raw syntax, unchanged classic JavaScript, standard-Haxe runtime parity, source maps, and cold/warm request isolation.",
+      "proves": "Each Genes-owned Haxe JavaScript stdlib overlay has pinned provenance and declared edits; the Bytes fixture proves automatic source selection, strict TypeScript output, fail-closed raw syntax, unchanged classic JavaScript, standard-Haxe runtime parity, source maps, and cold/warm request isolation. The EReg fixture proves strict TypeScript for substring matches, runtime parity, the exact classic difference, and two fail-closed controls.",
       "doesNotProve": "One reviewed JavaScript stdlib overlay does not authorize other Haxe versions, target platforms, copied modules, or generated-text type inference.",
       "owners": [
         "config/stdlib-overrides.json",
         "scripts/test-stdlib-overrides.ts",
+        "src/EReg.js.hx",
         "src/haxe/io/Bytes.js.hx",
         "tests/stdlib-overrides"
       ],

@@ -60,6 +60,45 @@
           "reason": "Keep the upstream byte-validation algorithm and index increments while preserving the initialized Bytes storage type through inlining."
         }
       ]
+    },
+    {
+      "module": "EReg",
+      "platform": "js",
+      "localPath": "src/EReg.js.hx",
+      "haxeVersion": "4.3.7",
+      "haxeRepository": "https://github.com/HaxeFoundation/haxe.git",
+      "haxeRevision": "e0b355c6be312c1b17382603f018cf52522ec651",
+      "upstreamPath": "std/js/_std/EReg.hx",
+      "upstreamSha256": "a10f3a4d8304944ae483d0419391ff89e305d16b256f4d2a745fcdc614e1f6c5",
+      "formatterVersion": "1.18.0",
+      "canonicalUpstreamSha256": "95a43feb49a6fc699bf1f55091ca7e5f9a93ab43a918710b7cecd3589196ec0b",
+      "overrideSha256": "bfea609f62cf3b1724c828e35c28ac3a107ff038992feb8ae73f0c6097a03fde",
+      "edits": [
+        {
+          "from": "@:coreApi class EReg {",
+          "to": "// Why: this complete stdlib module is distributed from Genes' library\n// classpath, so Haxe no longer recognizes its source path as part of `std/`.\n// What: keep the official module's field-level `-dce std` behavior.\n// How: Haxe's compiler-authored `@:dce` metadata makes this class eligible for\n// dead-code elimination outside Haxe's stdlib path. Used fields remain\n// available; unused fields are pruned as before.\n\n@:dce\n@:coreApi class EReg {",
+          "count": 1,
+          "reason": "A classpath overlay is outside Haxe's std directories, so class-level @:dce restores the field-level pruning that the original module receives under the default -dce std mode."
+        },
+        {
+          "from": "    if (r.m == null)\n      throw \"No string matched\";\n    return r.s.substr(0, r.m.index);",
+          "to": "    // The pattern object has no searched string until the first search.\n    // Test both stored values, so that the read below needs no assertion.\n    if (r.m == null || r.s == null)\n      throw \"No string matched\";\n    return r.s.substr(0, r.m.index);",
+          "count": 1,
+          "reason": "matchedLeft reads the stored searched string, which a pattern object does not have before its first search. Each search that stores a match also stores that string, so the added test has the same result for every completed search."
+        },
+        {
+          "from": "    if (r.m == null)\n      throw \"No string matched\";\n    var sz = r.m.index + r.m[0].length;",
+          "to": "    // See `matchedLeft`: the searched string is stored with the match.\n    if (r.m == null || r.s == null)\n      throw \"No string matched\";\n    var sz = r.m.index + r.m[0].length;",
+          "count": 1,
+          "reason": "matchedRight reads the stored searched string twice. The added test is the same local proof that matchedLeft uses and has the same result for every completed search."
+        },
+        {
+          "from": "      if (b) {\n        r.s = s;\n        r.m.index += pos;",
+          "to": "      // `match` returns true only after it stores a match. A caller of this\n      // method cannot see that fact in a Bool, so test the stored match too.\n      if (b && r.m != null) {\n        r.s = s;\n        r.m.index += pos;",
+          "count": 1,
+          "reason": "The search without the global flag moves the stored match position into the complete string. The Bool result of match is true exactly when match stored a match, so testing the stored value keeps the same behavior and gives the write a local proof."
+        }
+      ]
     }
   ]
 }

@@ -300,7 +300,8 @@ Use this sequence:
     ordinary Lix descriptor after the PR merges.
 12. Run the focused neighboring tests and the full repository gate.
 
-Run the current generic and `Bytes` contract with:
+Run the generic contract and the `Bytes`, `UnicodeString`, and `EReg`
+contracts with:
 
 ```sh
 yarn test:stdlib-overrides
@@ -335,3 +336,158 @@ The existing stdlib fixture checks valid scalar boundaries, overlong encodings,
 surrogates, invalid continuation bytes, truncation, and mixed Unicode text.
 It compares standard Haxe, classic Genes and strict TypeScript runtimes.
 The byte-cache negative fixture still rejects raw reads from fresh buffers.
+
+## Substring matches without a hidden null
+
+`EReg` is Haxe's regular-expression class. The syntax `~/b+/` creates one. Its
+JavaScript implementation stores the last match and the searched string as two
+extra properties, `m` and `s`, on the JavaScript `RegExp` object. Haxe declares
+both as always present:
+
+```haxe
+@:native("RegExp")
+private extern class HaxeRegExp extends js.lib.RegExp {
+  var m: js.lib.RegExp.RegExpMatch;
+  var s: String;
+}
+```
+
+That declaration is not true at runtime. A new `RegExp` has neither property,
+and `exec` stores `null` in `m` when it finds nothing. Genes prints the type
+that is true:
+
+```ts
+declare r: (RegExp & { m?: RegExpExecArray | null; s?: string });
+```
+
+Most `EReg` methods test `m` before they use it, and TypeScript accepts them.
+Three methods in Haxe 4.3.7 do not have a local test for the value that they
+use.
+
+`matchSub(s, pos, len)` searches one part of a string. Without the global `g`
+flag it searches a copy of that part, and then moves the stored position back
+into the complete string:
+
+```haxe
+var b = match(len < 0 ? s.substr(pos) : s.substr(pos, len));
+if (b) {
+  r.s = s;
+  r.m.index += pos;
+}
+```
+
+`match` returns `true` only after it stores a match, so the write is safe. But
+that fact is in the body of another method. A `Bool` has no link to `r.m` in
+the typed Haxe program or in TypeScript:
+
+```ts
+const b_1: boolean = this.match(/* ... */);
+if (b_1) {
+  this.r.s = s;
+  this.r.m.index += pos;
+  // TS2533: Object is possibly 'null' or 'undefined'.
+}
+```
+
+`matchedLeft()` and `matchedRight()` test `m` but then read `s`:
+
+```ts
+if (this.r.m == null) {
+  throw Exception.thrown("No string matched");
+};
+return HxOverrides.substr(this.r.s, 0, this.r.m.index);
+// TS2345: 'string | undefined' is not assignable to 'string'.
+```
+
+A small program does not always show these errors. Haxe removes unused
+`EReg` methods, so only a program that reaches `matchSub`, `matchedLeft`, or
+`matchedRight` fails. `EReg.map` calls `matchSub`.
+
+### Why this is a source edit and not a compiler rule
+
+Genes could only accept the old code with an assertion, for example
+`this.r.m!.index`. To add one, the compiler would have to know that a `true`
+result of the method named `match` means that `r.m` is set. The typed program
+does not contain that fact. A rule keyed on the class name, the method name,
+or the printed text would also accept user code that has the same shape and no
+such guarantee. The fixture has that user code as a negative control, and it
+must stay rejected.
+
+The overlay makes each method test the value that it uses:
+
+```diff
+ // matchedLeft and matchedRight
+-if (r.m == null)
++if (r.m == null || r.s == null)
+   throw "No string matched";
+
+ // matchSub, pattern without the g flag
+-if (b) {
++if (b && r.m != null) {
+   r.s = s;
+   r.m.index += pos;
+ }
+```
+
+These are ordinary runtime tests. TypeScript narrows `this.r.m` and
+`this.r.s` from them, and the generated class has no `!` and no new cast:
+
+```ts
+const b_1: boolean = this.match(/* ... */);
+if (b_1 && this.r.m != null) {
+  this.r.s = s;
+  this.r.m.index += pos;
+};
+return b_1;
+```
+
+### What changes in classic JavaScript
+
+Classic JavaScript gets the same three conditions. It is not byte-for-byte
+equal to the Haxe 4.3.7 output, unlike the `Bytes` overlay. The behavior is
+equal for every search that the `EReg` contract specifies:
+
+- `match` stores `m` and `s` together, and `matchSub` stores `s` when it stores
+  a match. After a completed search, `m != null` therefore means that `s` is a
+  string. The added `r.s == null` test is then always `false`.
+- `match` returns `r.m != null`. In `matchSub`, `b && r.m != null` is then the
+  same value as `b`.
+
+Two cases outside that contract change, and both failed before:
+
+- `match(null)` has an unspecified result in Haxe. JavaScript can match the
+  text `"null"` and store `s = null`. `matchedLeft` then threw a `TypeError`
+  from the string read; now it throws `"No string matched"`.
+- A subclass can override `match` and return `true` without a stored match.
+  `matchSub` then threw a `TypeError` at the position write; now it returns
+  `true` and leaves the position as it is.
+
+The gate proves the size of the difference. It changes the three conditions
+of the generated classic `EReg.js` back to the Haxe 4.3.7 text and requires
+the result to be byte-for-byte equal to a build from the unedited module.
+
+### Evidence
+
+`tests/stdlib-overrides/src/stdliboverrides/SubstringMatching.hx` calls
+`matchSub` with and without the `g` flag, with and without `len`, at index 0,
+and for a search that finds nothing. After each successful search it checks
+`matched`, `matchedPos`, `matchedLeft`, and `matchedRight` against values that
+are written by hand. After a failed search it requires `matchedPos` to throw.
+Official Haxe JavaScript, classic Genes, classic Genes with the unedited
+module, and Genes TypeScript must all pass.
+
+Two negative controls stay red:
+
+- The exact Haxe 4.3.7 `EReg`, selected in place of the overlay, must still
+  give four strict TypeScript errors: TS2533 at the position write, and TS2345
+  twice plus TS2532 once at the `s` reads.
+- `tests/stdlib-overrides/control-src/resultguard/Main.hx` has the old
+  `matchSub` construct in user code under other names. It must still give
+  TS2533.
+
+`@:dce` keeps default pruning, as for the other overlays. The fixture does not
+call `EReg.split` or `EReg.escape`, and the generated TypeScript must not
+contain them.
+
+Not proved: Haxe versions other than 4.3.7, and the `^`/`$` corner cases that
+the upstream `TODO` in `matchSub` names. The overlay does not change them.

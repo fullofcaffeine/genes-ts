@@ -438,6 +438,8 @@ and packaged Haxelib/Lix selection. See
 the `haxe.io.Bytes` example.
 
 `UnicodeString.js.hx` uses the same mechanism for Haxe's shared UTF-8 validator.
+`EReg.js.hx` uses it to make three regular-expression methods test the stored
+match state that they read, so that strict TypeScript needs no assertion.
 It replaces raw optional-cache reads with typed `Bytes.get` calls while keeping
 the validation algorithm. The manifest admits only the exact module path in
 `std/` or `std/js/_std/`; both sources are checked against the pinned Haxe tree.

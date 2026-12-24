@@ -179,6 +179,7 @@ try {
     "LICENSE",
     "src/haxe/io/Bytes.js.hx",
     "src/UnicodeString.js.hx",
+    "src/EReg.js.hx",
     "config/stdlib-overrides.json",
     "docs/STDLIB_OVERRIDES.md",
     "tests/stdlib-overrides/README.md",
@@ -254,6 +255,11 @@ try {
       "  public static function main():Void {",
       '    if (!UnicodeString.validate(Bytes.ofHex("f09f9880"), haxe.io.Encoding.UTF8)) throw "valid UTF-8 rejected";',
       '    if (UnicodeString.validate(Bytes.ofHex("eda080"), haxe.io.Encoding.UTF8)) throw "surrogate UTF-8 accepted";',
+      // A substring search without the global flag reaches the EReg
+      // statements that the packaged overlay corrects.
+      "    final run = ~/b+/;",
+      '    if (!run.matchSub("abbcbb", 3)) throw "substring match not found";',
+      '    if (run.matchedPos().pos != 4 || run.matchedLeft() != "abbc" || run.matchedRight() != "") throw "substring match has a wrong position";',
       '    NodeConsole.log(Bytes.ofHex("000f107f80ff").toHex());',
       "  }",
       "}",
@@ -322,6 +328,18 @@ try {
     packagedCompileOutput.split(path.sep).join("/"),
     /Parsed .*stdlib-consumer\/\.haxelib\/genes-ts\/9,8,7\/src\/UnicodeString\.js\.hx/,
     "the clean consumer must resolve UnicodeString from the installed package"
+  );
+  assert.match(
+    packagedCompileOutput.split(path.sep).join("/"),
+    /Parsed .*stdlib-consumer\/\.haxelib\/genes-ts\/9,8,7\/src\/EReg\.js\.hx/,
+    "the clean consumer must resolve EReg from the installed package"
+  );
+  const packagedEreg = readFileSync(path.join(generatedRoot, "EReg.ts"), "utf8");
+  assert(
+    packagedEreg.includes("if (b_1 && this.r.m != null) {")
+      && packagedEreg.includes("if (this.r.m == null || this.r.s == null) {")
+      && !packagedEreg.includes("split(s: string)"),
+    "the package preserves EReg's stored-match tests and default std DCE"
   );
   const packagedUnicode = readFileSync(path.join(generatedRoot, "UnicodeString.ts"), "utf8");
   assert(!packagedUnicode.includes("data.bytes") && !packagedUnicode.includes("static charAt"),

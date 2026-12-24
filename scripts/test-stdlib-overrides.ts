@@ -505,6 +505,103 @@ function assertBytesTypeScript(source: string): void {
   );
 }
 
+/**
+ * The three places where `src/EReg.js.hx` tests stored match state itself.
+ *
+ * Each pair holds the condition that the overlay prints and the condition
+ * that Haxe 4.3.7 prints. The same table checks the TypeScript shape and the
+ * exact classic difference. Only the name of the `Bool` local differs:
+ * TypeScript output names the second `b` of `matchSub` `b_1`, and classic
+ * output keeps `b` because each one is a block-scoped `const`.
+ */
+function eregGuards(resultLocal: "b" | "b_1"): ReadonlyArray<{
+  readonly overlay: string;
+  readonly upstream: string;
+  readonly count: number;
+}> {
+  return [
+    {
+      overlay: "if (this.r.m == null || this.r.s == null) {",
+      upstream: "if (this.r.m == null) {",
+      count: 2
+    },
+    {
+      overlay: `if (${resultLocal} && this.r.m != null) {`,
+      upstream: `if (${resultLocal}) {`,
+      count: 1
+    }
+  ];
+}
+
+function assertEregTypeScript(source: string): void {
+  for (const guard of eregGuards("b_1")) {
+    strictEqual(
+      occurrences(source, guard.overlay),
+      guard.count,
+      `EReg tests its stored match state with: ${guard.overlay}`
+    );
+  }
+  ok(
+    source.includes("this.r.m.index += pos;"),
+    "the non-global substring search still moves the stored position"
+  );
+  ok(
+    !source.includes("this.r.m!") && !source.includes("this.r.s!")
+      && !source.includes("(this.r.m)!") && !source.includes("(this.r.s)!"),
+    "EReg needs no TypeScript presence assertion on its stored state"
+  );
+  strictEqual(
+    occurrences(source, "Register.unsafeCast<"),
+    2,
+    "only the two existing RegExp.exec result boundaries use an identity bridge"
+  );
+  ok(
+    !source.includes("split(s: string)") && !source.includes("escapeRe"),
+    "default -dce std prunes the unused EReg.split and EReg.escape fields"
+  );
+}
+
+/** Replace each overlay condition with the condition of Haxe 4.3.7. */
+function withUpstreamEregGuards(source: string): string {
+  let result = source;
+  for (const guard of eregGuards("b")) {
+    result = replaceExactly(
+      result,
+      guard.overlay,
+      guard.upstream,
+      guard.count,
+      `generated EReg condition ${guard.overlay}`
+    );
+  }
+  return result;
+}
+
+const strictCheckArguments = [
+  "--target", "ES2022",
+  "--module", "NodeNext",
+  "--moduleResolution", "NodeNext",
+  "--strict",
+  "--exactOptionalPropertyTypes",
+  "--noUncheckedIndexedAccess",
+  "--types", "node",
+  "--verbatimModuleSyntax",
+  "--skipLibCheck", "false",
+  "--noEmit"
+];
+
+/** Count the TypeScript diagnostics of one check, grouped by error code. */
+function diagnosticCodes(
+  result: SpawnSyncReturns<string>
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const found of resultText(result).matchAll(/error (TS\d+):/g)) {
+    const code = found[1];
+    ok(code !== undefined, "a TypeScript diagnostic has a code");
+    counts[code] = (counts[code] ?? 0) + 1;
+  }
+  return counts;
+}
+
 const compiler = selectedHaxeCompiler(repoRoot);
 strictEqual(
   compiler.version,
@@ -673,6 +770,11 @@ try {
     /Parsed (?:.*\/)?src\/haxe\/io\/Bytes\.js\.hx/,
     "a source checkout automatically selects Bytes.js.hx"
   );
+  match(
+    slash(resultText(positive)),
+    /Parsed (?:.*\/)?src\/EReg\.js\.hx/,
+    "a source checkout automatically selects EReg.js.hx"
+  );
   runGeneratedTypeScriptMatrix(
     "tests/stdlib-overrides/tsconfig.generated.json"
   );
@@ -686,6 +788,30 @@ try {
   const mappedByteRead = unicodeMap.originalPositionFor(generatedPoint(unicodeTs, "b.b[pos++]!"));
   ok(mappedByteRead.source?.endsWith("src/UnicodeString.js.hx"), "the byte read maps to the reviewed UnicodeString overlay");
   strictEqual(mappedByteRead.line, sourceLine(readFileSync(path.join(repoRoot, unicodeEntry.localPath), "utf8"), "var c: Int = b.get(pos++);"));
+
+  const eregEntry = manifest.overrides.find(entry => entry.module === "EReg");
+  ok(eregEntry !== undefined, "The EReg overlay must be registered");
+  const eregTs = readOutput("out/ts/src-gen/EReg.ts");
+  assertEregTypeScript(eregTs);
+  const eregSource = readFileSync(
+    path.join(repoRoot, eregEntry.localPath),
+    "utf8"
+  );
+  const eregMap = new SourceMapConsumer(
+    JSON.parse(readOutput("out/ts/src-gen/EReg.ts.map")) as RawSourceMap
+  );
+  const mappedShift = eregMap.originalPositionFor(
+    generatedPoint(eregTs, "this.r.m.index += pos;")
+  );
+  ok(
+    mappedShift.source?.endsWith("src/EReg.js.hx"),
+    "the position write maps to the reviewed EReg overlay"
+  );
+  strictEqual(
+    mappedShift.line,
+    sourceLine(eregSource, "r.m.index += pos;"),
+    "the position write maps to its Haxe statement"
+  );
 
   const bytesTs = readOutput("out/ts/src-gen/haxe/io/Bytes.ts");
   assertBytesTypeScript(bytesTs);
@@ -763,16 +889,7 @@ try {
   const controlCheck = runResult(process.execPath, [
     path.join(repoRoot, "scripts/run-typescript.mjs"),
     "legacyFloor",
-    "--target", "ES2022",
-    "--module", "NodeNext",
-    "--moduleResolution", "NodeNext",
-    "--strict",
-    "--exactOptionalPropertyTypes",
-    "--noUncheckedIndexedAccess",
-    "--types", "node",
-    "--verbatimModuleSyntax",
-    "--skipLibCheck", "false",
-    "--noEmit",
+    ...strictCheckArguments,
     controlTsOutput
   ]);
   strictEqual(
@@ -803,20 +920,173 @@ try {
     "the Haxe type annotation does not alter classic JavaScript"
   );
 
+  // EReg control one: the exact Haxe 4.3.7 module, selected in place of the
+  // overlay. Genes must still print its honest nullable state, and strict
+  // TypeScript must still reject the same four reads and writes.
+  //
+  // The control classpath is given before `-lib genes-ts`, not after it as
+  // for `Bytes`. Haxe 4.3.7 records the files of a classpath directory when
+  // it first reads that directory, and a `.js.hx` file always replaces the
+  // recorded entry (`cache_directory` in Haxe's `src/context/common.ml`).
+  // The top-level directories are all read for earlier top-level modules, so
+  // for a top-level module the copy in the directory that Haxe reads last is
+  // selected. A classpath that is given earlier is read later. The `Parsed`
+  // assertions below fail if another Haxe version selects differently.
+  const eregControlRoot = path.join(outputRoot, "ereg-upstream-control");
+  mkdirSync(eregControlRoot, { recursive: true });
+  copyFileSync(
+    path.join(haxeDistributionRoot, eregEntry.upstreamPath),
+    path.join(eregControlRoot, "EReg.js.hx")
+  );
+  const eregControlTsOutput = path.join(
+    outputRoot,
+    "ereg-control-ts/src-gen/index.ts"
+  );
+  const eregControlBuild = runResult(
+    "haxe",
+    [
+      "-cp", eregControlRoot,
+      ...genesArguments(
+        eregControlTsOutput,
+        "typescript",
+        undefined,
+        true,
+        "std"
+      )
+    ]
+  );
+  assertSuccess(eregControlBuild, "Unedited upstream EReg control build");
+  match(
+    slash(resultText(eregControlBuild)),
+    /Parsed .*tests\/stdlib-overrides\/out\/ereg-upstream-control\/EReg\.js\.hx/,
+    "the fail-closed control selects the exact unedited EReg module"
+  );
+  const eregControlTs = readOutput("out/ereg-control-ts/src-gen/EReg.ts");
+  for (const guard of eregGuards("b_1")) {
+    ok(
+      !eregControlTs.includes(guard.overlay),
+      `Genes does not add the source test itself: ${guard.overlay}`
+    );
+  }
+  ok(
+    !eregControlTs.includes("this.r.m!") && !eregControlTs.includes("this.r.s!"),
+    "Genes does not assert the stored state of unedited EReg"
+  );
+  ok(
+    eregControlTs.includes("split(s: string)")
+      && eregControlTs.includes("escapeRe"),
+    "an unmarked copy outside std/ keeps the unused fields that @:dce removes"
+  );
+  const eregControlCheck = runResult(process.execPath, [
+    path.join(repoRoot, "scripts/run-typescript.mjs"),
+    "legacyFloor",
+    ...strictCheckArguments,
+    eregControlTsOutput
+  ]);
+  strictEqual(
+    eregControlCheck.status,
+    1,
+    "unedited EReg remains a strict-TypeScript failure"
+  );
+  deepStrictEqual(
+    diagnosticCodes(eregControlCheck),
+    { TS2345: 2, TS2532: 1, TS2533: 1 },
+    "unedited EReg keeps its four honest diagnostics: two possibly missing "
+      + "string arguments and one length read in matchedLeft/matchedRight, "
+      + "and the position write in matchSub"
+  );
+  strictEqual(
+    occurrences(resultText(eregControlCheck), "/EReg.ts("),
+    4,
+    "every control diagnostic is in the unedited EReg module"
+  );
+
+  const eregControlClassicOutput = path.join(
+    outputRoot,
+    "ereg-control-classic/index.js"
+  );
+  const eregControlClassicBuild = runResult(
+    "haxe",
+    [
+      "-cp", eregControlRoot,
+      ...genesArguments(
+        eregControlClassicOutput,
+        "classic",
+        undefined,
+        true
+      )
+    ]
+  );
+  assertSuccess(eregControlClassicBuild, "Classic unedited EReg control build");
+  match(
+    slash(resultText(eregControlClassicBuild)),
+    /Parsed .*tests\/stdlib-overrides\/out\/ereg-upstream-control\/EReg\.js\.hx/,
+    "the classic control selects the exact unedited EReg module"
+  );
+  strictEqual(
+    withUpstreamEregGuards(readOutput("out/classic/EReg.js")),
+    readOutput("out/ereg-control-classic/EReg.js"),
+    "classic EReg differs from Haxe 4.3.7 only in the three declared tests"
+  );
+
+  // EReg control two: the old construct under other names, in user code.
+  const resultGuardOutput = path.join(
+    outputRoot,
+    "result-guard-control/src-gen/index.ts"
+  );
+  assertSuccess(
+    runResult("haxe", [
+      "-lib", "genes-ts",
+      "-cp", path.join(fixtureRoot, "control-src"),
+      "--main", "resultguard.Main",
+      "-js", resultGuardOutput,
+      "-D", "no-deprecation-warnings",
+      "-D", "js-es=6",
+      "-dce", "std",
+      "-debug",
+      "-D", "genes.ts"
+    ]),
+    "Result-guard control build"
+  );
+  ok(
+    readOutput("out/result-guard-control/src-gen/resultguard/Main.ts")
+      .includes("if (found) {\n\t\t\tthis.tagged.s = subject;\n\t\t\tthis.tagged.m.index += pos;"),
+    "Genes prints the user's Bool test unchanged and adds no assertion"
+  );
+  const resultGuardCheck = runResult(process.execPath, [
+    path.join(repoRoot, "scripts/run-typescript.mjs"),
+    "legacyFloor",
+    ...strictCheckArguments,
+    resultGuardOutput
+  ]);
+  strictEqual(
+    resultGuardCheck.status,
+    1,
+    "a Bool result from another method is not accepted as a null test"
+  );
+  deepStrictEqual(
+    diagnosticCodes(resultGuardCheck),
+    { TS2533: 1 },
+    "the user-code control keeps exactly its one honest diagnostic"
+  );
+
   deepStrictEqual(
     [
       transcript("out/ts/dist/index.js"),
       transcript("out/classic/index.js"),
       transcript("out/control-classic/index.js"),
+      transcript("out/ereg-control-classic/index.js"),
       transcript("out/standard/index.cjs")
     ],
     [
       expectedTranscript,
       expectedTranscript,
       expectedTranscript,
+      expectedTranscript,
       expectedTranscript
     ],
-    "Genes TS, classic, unannotated classic, and standard Haxe agree at runtime"
+    "Genes TS, classic, both unedited classic controls, and standard Haxe "
+      + "agree at runtime"
   );
 
   const server = await OwnedHaxeCompilerServer.start(repoRoot, compiler);
@@ -845,6 +1115,8 @@ try {
     );
     strictEqual(readOutput("out/warm-ts-one/src-gen/UnicodeString.ts"), unicodeTs,
       "warm and cold TypeScript emit the same UnicodeString module");
+    strictEqual(readOutput("out/warm-ts-one/src-gen/EReg.ts"), eregTs,
+      "warm and cold TypeScript emit the same EReg module");
 
     const warmClassic = path.join(outputRoot, "warm-classic/index.js");
     const warmClassicResult = await server.compile(
@@ -865,6 +1137,8 @@ try {
     );
     strictEqual(readOutput("out/warm-classic/UnicodeString.js"), readOutput("out/classic/UnicodeString.js"),
       "warm and cold classic UnicodeString output remain identical");
+    strictEqual(readOutput("out/warm-classic/EReg.js"), readOutput("out/classic/EReg.js"),
+      "warm and cold classic EReg output remain identical");
 
     const warmTsTwo = path.join(outputRoot, "warm-ts-two/src-gen/index.ts");
     const warmTsAgain = await server.compile(
@@ -888,6 +1162,8 @@ try {
     );
     strictEqual(readOutput("out/warm-ts-two/src-gen/UnicodeString.ts"), unicodeTs,
       "a classic request does not contaminate UnicodeString TypeScript output");
+    strictEqual(readOutput("out/warm-ts-two/src-gen/EReg.ts"), eregTs,
+      "a classic request does not contaminate EReg TypeScript output");
   } finally {
     await server.stop();
   }
