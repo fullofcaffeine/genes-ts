@@ -820,7 +820,8 @@ private class TsBoundaryPlanBuilder {
    */
   function visit(expression: Null<TypedExpr>, expected: Null<Type>,
       currentReturn: Null<Type>, ?sourceReturn: Type, ?sourceExpected: Type,
-      alreadyBridged = false, forWriteTarget = false): Void {
+      alreadyBridged = false, forWriteTarget = false, ?anonOwner: DefType,
+      ?anonPath: String): Void {
     if (expression == null)
       return;
     switch expression.expr {
@@ -968,10 +969,18 @@ private class TsBoundaryPlanBuilder {
           visit(value, element, currentReturn, sourceReturn, elementSource);
       case TObjectDecl(fields):
         final objectType = expected != null ? expected : expression.t;
-        for (field in fields)
+        final ownerType = sourceExpected != null ? sourceExpected : objectType;
+        final directOwner = extractTypedefOwner(ownerType);
+        final effOwner = directOwner != null ? directOwner : anonOwner;
+        final effPath = directOwner != null ? '' : (anonPath ?? '');
+        for (field in fields) {
+          final nextPath = joinAnonPath(effPath, field.name);
           visit(field.expr, emittedAnonymousFieldType(objectType, field.name),
             currentReturn, sourceReturn,
-            anonymousFieldSourceType(objectType, sourceExpected, field.name));
+            anonymousFieldSourceType(objectType, sourceExpected, field.name,
+              effOwner, effPath),
+            false, false, effOwner, nextPath);
+        }
       case TField(receiver, field):
         planRuntimeByteCacheRead(expression, receiver, field, expected);
         final receiverAlreadySatisfiesField = !forWriteTarget
@@ -1836,11 +1845,92 @@ private class TsBoundaryPlanBuilder {
         normalizeCapturedFieldSourceType(applied, field);
       case TField(receiver, FAnon(fieldRef)):
         final field = fieldRef.get();
+        final anonOwner = resolveAnonFieldAccess(receiver, field.name);
         final captured = SignatureCache.getAnonFieldSourceType(field.pos,
-          extractTypedefOwner(receiver.t));
+          anonOwner != null ? anonOwner.owner : null,
+          anonOwner != null ? anonOwner.fieldPath : field.name);
         normalizeCapturedFieldSourceType(captured, field);
       default:
         null;
+    };
+  }
+
+  static inline function joinAnonPath(prefix: Null<String>,
+      fieldName: String): String {
+    return (prefix == null || prefix.length == 0) ? fieldName : prefix
+      + '.'
+      + fieldName;
+  }
+
+  static function resolveAnonFieldAccess(receiver: TypedExpr,
+      fieldName: String): Null<{
+      owner: DefType,
+      fieldPath: String
+    }> {
+    final path = [fieldName];
+    var current = receiver;
+    var depth = 0;
+    while (depth < MAX_TYPE_DEPTH) {
+      depth++;
+      while (true) {
+        switch current.expr {
+          case TParenthesis(inner) | TMeta(_, inner):
+            current = inner;
+          default:
+            break;
+        }
+      }
+      final owner = extractTypedefOwner(current.t);
+      if (owner != null) {
+        path.reverse();
+        return {owner: owner, fieldPath: path.join('.')};
+      }
+      switch current.expr {
+        case TCast(inner, null) if (isNullabilityOnlyCast(current.t, inner.t)):
+          current = inner;
+        case TField(next, FAnon(parentRef)):
+          path.push(parentRef.get().name);
+          current = next;
+        default:
+          return null;
+      }
+    }
+    return null;
+    }
+
+  static function isNullabilityOnlyCast(target: Type, source: Type,
+      depth = 0): Bool {
+    if (depth > MAX_TYPE_DEPTH)
+      return false;
+    if (TsBoundaryPlan.compareTypes(target, source) != Incompatible)
+      return true;
+    final unwrappedTarget = stripAllHaxeNull(resolveProjectionShell(target) ?? target);
+    final unwrappedSource = stripAllHaxeNull(resolveProjectionShell(source) ?? source);
+    return switch [unwrappedTarget, unwrappedSource] {
+      case [TAnonymous(targetRef), TAnonymous(sourceRef)]:
+        if (targetRef == sourceRef) true else {
+          final targetFields = targetRef.get().fields;
+          final sourceFields = sourceRef.get().fields;
+          if (targetFields.length != sourceFields.length)
+            false
+          else {
+            final sourceByName = new Map<String, ClassField>();
+            for (field in sourceFields)
+              sourceByName.set(field.name, field);
+            var ok = true;
+            for (field in targetFields) {
+              final other = sourceByName.get(field.name);
+              if (other == null
+                || !isNullabilityOnlyCast(field.type, other.type, depth + 1)) {
+                ok = false;
+                break;
+              }
+            }
+            ok;
+          }
+        }
+      default:
+        false;
     };
   }
 
@@ -2176,20 +2266,25 @@ private class TsBoundaryPlanBuilder {
   }
 
   static function anonymousFieldSourceType(objectType: Type,
-      sourceExpected: Null<Type>, fieldName: String): Null<Type> {
+      sourceExpected: Null<Type>, fieldName: String, ?inheritedOwner: DefType,
+      ?inheritedPath: String): Null<Type> {
     if (sourceExpected != null) {
       final direct = emittedAnonymousFieldType(sourceExpected, fieldName);
       if (direct != null)
         return direct;
     }
-    final owner = extractTypedefOwner(sourceExpected != null ? sourceExpected : objectType);
-    final resolved = resolve(sourceExpected != null ? sourceExpected : objectType);
+    final ownerSource = sourceExpected != null ? sourceExpected : objectType;
+    final directOwner = extractTypedefOwner(ownerSource);
+    final owner = directOwner != null ? directOwner : inheritedOwner;
+    final fieldPath = joinAnonPath(directOwner != null ? '' : inheritedPath,
+      fieldName);
+    final resolved = resolve(ownerSource);
     return switch resolved {
       case TAnonymous(anonRef):
         for (field in anonRef.get().fields)
           if (field.name == fieldName) {
             final captured = SignatureCache.getAnonFieldSourceType(field.pos,
-              owner);
+              owner, fieldPath);
             return normalizeCapturedFieldSourceType(captured, field);
           }
         null;
@@ -2417,7 +2512,7 @@ private class TsBoundaryPlanBuilder {
    * destination typed as `expected` without an unchecked identity cast.
    */
   public static function isTypeScriptAssignable(expected: Type,
-      source: TypedExpr): Bool {
+      source: TypedExpr, ?expectedOwner: DefType, ?expectedPath: String): Bool {
     if (isAnyTarget(expected) || isAnyTarget(source.t))
       return true;
     if (isUnknownType(expected))
@@ -2434,7 +2529,8 @@ private class TsBoundaryPlanBuilder {
       default:
     }
     return isTypeScriptTypeAssignable(expected, source.t,
-      source.expr.match(TObjectDecl(_)), 0, objectDeclFields(source));
+      source.expr.match(TObjectDecl(_)), 0, objectDeclFields(source),
+      expectedOwner, expectedPath);
   }
 
   /**
@@ -2534,7 +2630,8 @@ private class TsBoundaryPlanBuilder {
 
   static function isTypeScriptTypeAssignable(expected: Type, actual: Type,
       allowOmittedOptional: Bool, depth: Int,
-      ?literalFields: Map<String, TypedExpr>): Bool {
+      ?literalFields: Map<String, TypedExpr>, ?expectedOwner: DefType,
+      ?expectedPath: String, ?actualOwner: DefType, ?actualPath: String): Bool {
     if (depth > MAX_TYPE_DEPTH)
       return false;
     if (isAnyTarget(expected) || isAnyTarget(actual))
@@ -2569,7 +2666,8 @@ private class TsBoundaryPlanBuilder {
       final expectedNonNull = stripAllHaxeNull(expected);
       final actualNonNull = actualNullish.haxeAllowsNull ? stripAllHaxeNull(actual) : actual;
       return isTypeScriptTypeAssignable(expectedNonNull, actualNonNull,
-        allowOmittedOptional, depth + 1);
+        allowOmittedOptional, depth + 1, literalFields, expectedOwner,
+        expectedPath, actualOwner, actualPath);
     }
     if (actualNullish.haxeAllowsNull)
       return false;
@@ -2580,7 +2678,8 @@ private class TsBoundaryPlanBuilder {
       return expectedInner != null
         && actualInner != null
         && isTypeScriptTypeAssignable(expectedInner, actualInner,
-          allowOmittedOptional, depth + 1);
+          allowOmittedOptional, depth + 1, literalFields, expectedOwner,
+          expectedPath, actualOwner, actualPath);
     }
     if (actualNullish.explicitUndefined)
       return false;
@@ -2663,8 +2762,12 @@ private class TsBoundaryPlanBuilder {
       default:
     }
 
-    final expectedOwner = extractTypedefOwner(expected);
-    final actualOwner = extractTypedefOwner(actual);
+    final directExpectedOwner = extractTypedefOwner(expected);
+    final effExpectedOwner = directExpectedOwner != null ? directExpectedOwner : expectedOwner;
+    final effExpectedPath = directExpectedOwner != null ? '' : (expectedPath ?? '');
+    final directActualOwner = extractTypedefOwner(actual);
+    final effActualOwner = directActualOwner != null ? directActualOwner : actualOwner;
+    final effActualPath = directActualOwner != null ? '' : (actualPath ?? '');
     final expectedResolved = resolve(expectedShell);
     final actualResolved = resolve(actualShell);
     if (expectedResolved == null || actualResolved == null)
@@ -2759,12 +2862,12 @@ private class TsBoundaryPlanBuilder {
         if (expectedRef.get().fields.length == 0):
         true;
       case [TAnonymous(expectedRef), TAnonymous(actualRef)]:
-        matchesAnonymousAssignable(expectedRef.get(), expectedOwner,
-          actualRef.get(), actualOwner, allowOmittedOptional, depth + 1,
-          literalFields);
+        matchesAnonymousAssignable(expectedRef.get(), effExpectedOwner,
+          effExpectedPath, actualRef.get(), effActualOwner, effActualPath,
+          allowOmittedOptional, depth + 1, literalFields);
       case [TAnonymous(expectedRef), TInst(actualRef, actualParameters)]:
-        matchesClassToAnonymous(expectedRef.get(), expectedOwner, actualRef,
-          actualParameters, depth + 1);
+        matchesClassToAnonymous(expectedRef.get(), effExpectedOwner,
+          effExpectedPath, actualRef, actualParameters, depth + 1);
       case [TFun(expectedArgs, expectedRet), TFun(actualArgs, actualRet)]:
         if (actualArgs.length > expectedArgs.length) false else {
           var ok = isVoidType(expectedRet)
@@ -2803,8 +2906,9 @@ private class TsBoundaryPlanBuilder {
   }
 
   static function matchesAnonymousAssignable(expectedAnon: AnonType,
-      expectedOwner: Null<DefType>, actualAnon: AnonType,
-      actualOwner: Null<DefType>, allowOmittedOptional: Bool, depth: Int,
+      expectedOwner: Null<DefType>, expectedPath: String,
+      actualAnon: AnonType, actualOwner: Null<DefType>, actualPath: String,
+      allowOmittedOptional: Bool, depth: Int,
       ?literalFields: Map<String, TypedExpr>): Bool {
     if (!isStructuralAnonymous(expectedAnon.status)
       || !isStructuralAnonymous(actualAnon.status))
@@ -2847,11 +2951,13 @@ private class TsBoundaryPlanBuilder {
       final literalSource = literalValue == null ? null : erasedCastSource(literalValue);
       var expectedFieldType = expectedContract.emittedType;
       var actualFieldType = actualContract.emittedType;
+      final expectedFieldPath = joinAnonPath(expectedPath, expectedField.name);
+      final actualFieldPath = joinAnonPath(actualPath, actualField.name);
       if (Context.defined('genes.ts')) {
         final expectedCachedTs = SignatureCache.getAnonFieldTsType(expectedField.pos,
-          expectedOwner);
+          expectedOwner, expectedFieldPath);
         final actualCachedTs = SignatureCache.getAnonFieldTsType(actualField.pos,
-          actualOwner);
+          actualOwner, actualFieldPath);
         final literalMatchesCachedEnum = literalSource != null
           && switch literalSource.expr {
             case TConst(TString(_) | TInt(_) | TFloat(_) | TBool(_)): true;
@@ -2861,22 +2967,23 @@ private class TsBoundaryPlanBuilder {
           && !literalMatchesCachedEnum)
           return false;
         final expectedCachedSource = SignatureCache.getAnonFieldSourceType(expectedField.pos,
-          expectedOwner);
+          expectedOwner, expectedFieldPath);
         if (expectedCachedSource != null) {
           expectedFieldType = (expectedContract.normalizeNullWriteToUndefined
             || expectedContract.explicitUndefined) ? NullishContract.stripHaxeNull(expectedCachedSource) : expectedCachedSource;
         }
         final actualCachedSource = SignatureCache.getAnonFieldSourceType(actualField.pos,
-          actualOwner);
+          actualOwner, actualFieldPath);
         if (actualCachedSource != null) {
           actualFieldType = (actualContract.normalizeNullWriteToUndefined
             || actualContract.explicitUndefined) ? NullishContract.stripHaxeNull(actualCachedSource) : actualCachedSource;
         }
       }
       final fieldMatched = if (literalSource != null)
-        isTypeScriptAssignable(expectedFieldType,
-        literalSource) else isTypeScriptTypeAssignable(expectedFieldType,
-        actualFieldType, false, depth + 1);
+        isTypeScriptAssignable(expectedFieldType, literalSource, expectedOwner,
+        expectedFieldPath) else isTypeScriptTypeAssignable(expectedFieldType,
+        actualFieldType, false, depth + 1, null, expectedOwner,
+        expectedFieldPath, actualOwner, actualFieldPath);
       if (!fieldMatched)
         return false;
     }
@@ -2884,8 +2991,9 @@ private class TsBoundaryPlanBuilder {
   }
 
   static function matchesClassToAnonymous(expectedAnon: AnonType,
-      expectedOwner: Null<DefType>, actualRef: Ref<ClassType>,
-      actualParameters: Array<Type>, depth: Int): Bool {
+      expectedOwner: Null<DefType>, expectedPath: String,
+      actualRef: Ref<ClassType>, actualParameters: Array<Type>,
+      depth: Int): Bool {
     if (!isStructuralAnonymous(expectedAnon.status))
       return false;
     final classFields = new Map<String, {meta: MetaAccess, type: Type}>();
@@ -2910,12 +3018,13 @@ private class TsBoundaryPlanBuilder {
         || actualEntry.meta.has(":genes.type"))
         return false;
       var expectedFieldType = expectedContract.emittedType;
+      final expectedFieldPath = joinAnonPath(expectedPath, expectedField.name);
       if (Context.defined('genes.ts')) {
         if (SignatureCache.getAnonFieldTsType(expectedField.pos,
-          expectedOwner) != null)
+          expectedOwner, expectedFieldPath) != null)
           return false;
         final expectedCachedSource = SignatureCache.getAnonFieldSourceType(expectedField.pos,
-          expectedOwner);
+          expectedOwner, expectedFieldPath);
         if (expectedCachedSource != null) {
           expectedFieldType = (expectedContract.normalizeNullWriteToUndefined
             || expectedContract.explicitUndefined) ? NullishContract.stripHaxeNull(expectedCachedSource) : expectedCachedSource;
@@ -2932,7 +3041,7 @@ private class TsBoundaryPlanBuilder {
         };
       if (!isArrayZeroArgSlice
         && !isTypeScriptTypeAssignable(expectedFieldType, actualEntry.type,
-          false, depth + 1))
+          false, depth + 1, null, expectedOwner, expectedFieldPath))
         return false;
     }
     return true;
@@ -3208,18 +3317,25 @@ private class TsBoundaryPlanBuilder {
     final shell = resolveBoundaryShell(type);
     if (shell == null)
       return null;
+    final innerNull = nullableInner(shell);
+    if (innerNull != null)
+      return extractTypedefOwner(innerNull, depth + 1);
     return switch shell {
       case TType(defRef, params):
         final def = defRef.get();
         final body = resolveBoundaryShell(TypeTools.applyTypeParameters(def.type,
           def.params, params));
-        if (body == null) null else switch body {
-          case TType(_, _):
-            extractTypedefOwner(body, depth + 1);
-          case TAnonymous(_):
-            def;
-          default:
-            null;
+        if (body == null) null else {
+          final bodyNull = nullableInner(body);
+          final target = bodyNull != null ? bodyNull : body;
+          switch target {
+            case TType(_, _):
+              extractTypedefOwner(target, depth + 1);
+            case TAnonymous(_):
+              def;
+            default:
+              null;
+          }
         }
       default:
         null;
@@ -3928,7 +4044,8 @@ private class TsBoundaryPlanBuilder {
    * and transparent typedef alias chains.
    */
   public static function matchesSameShape(expected: Type, actual: Type,
-      allowOmittedOptional: Bool, depth: Int): Bool {
+      allowOmittedOptional: Bool, depth: Int, ?expectedOwner: DefType,
+      ?expectedPath: String, ?actualOwner: DefType, ?actualPath: String): Bool {
     if (depth > MAX_TYPE_DEPTH)
       return false;
 
@@ -3943,7 +4060,7 @@ private class TsBoundaryPlanBuilder {
       if (expectedShellNull == null || actualShellNull == null)
         return false;
       return matchesSameShape(expectedShellNull, actualShellNull, false,
-        depth + 1);
+        depth + 1, expectedOwner, expectedPath, actualOwner, actualPath);
     }
 
     switch [expectedShell, actualShell] {
@@ -3965,8 +4082,12 @@ private class TsBoundaryPlanBuilder {
       || hasSpecialShellProjection(actualShell))
       return false;
 
-    final expectedOwner = extractTypedefOwner(expected);
-    final actualOwner = extractTypedefOwner(actual);
+    final directExpectedOwner = extractTypedefOwner(expected);
+    final effExpectedOwner = directExpectedOwner != null ? directExpectedOwner : expectedOwner;
+    final effExpectedPath = directExpectedOwner != null ? '' : (expectedPath ?? '');
+    final directActualOwner = extractTypedefOwner(actual);
+    final effActualOwner = directActualOwner != null ? directActualOwner : actualOwner;
+    final effActualPath = directActualOwner != null ? '' : (actualPath ?? '');
     final expectedResolved = resolve(expectedShell);
     final actualResolved = resolve(actualShell);
     if (expectedResolved == null || actualResolved == null)
@@ -3977,7 +4098,8 @@ private class TsBoundaryPlanBuilder {
     if (expectedNull != null || actualNull != null) {
       if (expectedNull == null || actualNull == null)
         return false;
-      return matchesSameShape(expectedNull, actualNull, false, depth + 1);
+      return matchesSameShape(expectedNull, actualNull, false, depth + 1,
+        effExpectedOwner, effExpectedPath, effActualOwner, effActualPath);
     }
 
     return switch [expectedResolved, actualResolved] {
@@ -4027,34 +4149,39 @@ private class TsBoundaryPlanBuilder {
           }
           var expectedFieldType = expectedContract.emittedType;
           var actualFieldType = actualContract.emittedType;
+          final expectedFieldPath = joinAnonPath(effExpectedPath,
+            expectedField.name);
+          final actualFieldPath = joinAnonPath(effActualPath, actualField.name);
           if (Context.defined('genes.ts')) {
             final expectedCachedTs = SignatureCache.getAnonFieldTsType(expectedField.pos,
-              expectedOwner);
+              effExpectedOwner, expectedFieldPath);
             final actualCachedTs = SignatureCache.getAnonFieldTsType(actualField.pos,
-              actualOwner);
+              effActualOwner, actualFieldPath);
             if (expectedCachedTs != actualCachedTs)
               return false;
             final expectedCachedSource = SignatureCache.getAnonFieldSourceType(expectedField.pos,
-              expectedOwner);
+              effExpectedOwner, expectedFieldPath);
             if (expectedCachedSource != null) {
               expectedFieldType = (expectedContract.normalizeNullWriteToUndefined
                 || expectedContract.explicitUndefined) ? NullishContract.stripHaxeNull(expectedCachedSource) : expectedCachedSource;
             }
             final actualCachedSource = SignatureCache.getAnonFieldSourceType(actualField.pos,
-              actualOwner);
+              effActualOwner, actualFieldPath);
             if (actualCachedSource != null) {
               actualFieldType = (actualContract.normalizeNullWriteToUndefined
                 || actualContract.explicitUndefined) ? NullishContract.stripHaxeNull(actualCachedSource) : actualCachedSource;
             }
           }
           if (!matchesSameShape(expectedFieldType, actualFieldType, false,
-            depth + 1)) {
+            depth + 1, effExpectedOwner, expectedFieldPath, effActualOwner,
+            actualFieldPath)) {
             if (allowOmittedOptional && expectedContract.mayBeOmitted) {
               final expectedFieldShell = resolveBoundaryShell(expectedFieldType);
               final expectedFieldInner = expectedFieldShell == null ? null : nullableInner(expectedFieldShell);
               if (expectedFieldInner == null
                 || !matchesSameShape(expectedFieldInner, actualFieldType,
-                  false, depth + 1))
+                  false, depth + 1, effExpectedOwner, expectedFieldPath,
+                  effActualOwner, actualFieldPath))
                 return false;
             } else {
               return false;
@@ -4143,43 +4270,46 @@ private class TsBoundaryPlanBuilder {
   }
 
   public static function containsLiteralSensitiveTarget(type: Type,
-      depth: Int, ?typedefOwner: DefType): Bool {
+      depth: Int, ?typedefOwner: DefType, ?fieldPath: String): Bool {
     if (depth > MAX_TYPE_DEPTH)
       return true;
     return switch type {
       case TLazy(resolve):
-        containsLiteralSensitiveTarget(resolve(), depth + 1, typedefOwner);
+        containsLiteralSensitiveTarget(resolve(), depth + 1, typedefOwner,
+          fieldPath);
       case TMono(reference): final inner = reference.get(); inner != null && containsLiteralSensitiveTarget(inner,
           depth
-          + 1, typedefOwner);
+          + 1, typedefOwner, fieldPath);
       case TType(defRef, params):
         final def = defRef.get();
         if (hasBaseTypeOverride(def))
           return true;
         final sourceBody = SignatureCache.getTypedefSourceType(def, params);
         if (sourceBody != null
-          && containsLiteralSensitiveTarget(sourceBody, depth + 1, def))
+          && containsLiteralSensitiveTarget(sourceBody, depth + 1, def, ''))
           return true;
         for (param in params)
-          if (containsLiteralSensitiveTarget(param, depth + 1))
+          if (containsLiteralSensitiveTarget(param, depth + 1, typedefOwner,
+            fieldPath))
             return true;
         containsLiteralSensitiveTarget(TypeTools.applyTypeParameters(def.type,
           def.params, params),
           depth
-          + 1, def);
+          + 1, def, '');
       case TAbstract(abRef, params):
         final ab = abRef.get();
         if (hasBaseTypeOverride(ab) || isClosedEnumAbstract(ab))
           return true;
         for (param in params)
-          if (containsLiteralSensitiveTarget(param, depth + 1))
+          if (containsLiteralSensitiveTarget(param, depth + 1, typedefOwner,
+            fieldPath))
             return true;
         if (!ab.meta.has(":coreType")
           && !(ab.pack.length == 0 && ab.name == "Null"))
           containsLiteralSensitiveTarget(TypeTools.applyTypeParameters(ab.type,
             ab.params, params),
             depth
-            + 1); else false;
+            + 1, typedefOwner, fieldPath); else false;
       case TAnonymous(anonRef):
         var found = false;
         for (field in anonRef.get().fields) {
@@ -4187,21 +4317,24 @@ private class TsBoundaryPlanBuilder {
             found = true;
             break;
           }
+          final nextPath = joinAnonPath(fieldPath, field.name);
           if (Context.defined('genes.ts')) {
-            if (SignatureCache.getAnonFieldTsType(field.pos,
-              typedefOwner) != null) {
+            if (SignatureCache.getAnonFieldTsType(field.pos, typedefOwner,
+              nextPath) != null) {
               found = true;
               break;
             }
             final cachedSource = SignatureCache.getAnonFieldSourceType(field.pos,
-              typedefOwner);
+              typedefOwner, nextPath);
             if (cachedSource != null
-              && containsLiteralSensitiveTarget(cachedSource, depth + 1)) {
+              && containsLiteralSensitiveTarget(cachedSource, depth + 1,
+                typedefOwner, nextPath)) {
               found = true;
               break;
             }
           }
-          if (containsLiteralSensitiveTarget(field.type, depth + 1)) {
+          if (containsLiteralSensitiveTarget(field.type, depth + 1,
+            typedefOwner, nextPath)) {
             found = true;
             break;
           }
@@ -4210,16 +4343,19 @@ private class TsBoundaryPlanBuilder {
       case TInst(_, params) | TEnum(_, params):
         var found = false;
         for (param in params)
-          if (containsLiteralSensitiveTarget(param, depth + 1)) {
+          if (containsLiteralSensitiveTarget(param, depth + 1, typedefOwner,
+            fieldPath)) {
             found = true;
             break;
           }
         found;
       case TFun(args, ret):
-        var found = containsLiteralSensitiveTarget(ret, depth + 1);
+        var found = containsLiteralSensitiveTarget(ret, depth + 1,
+          typedefOwner, fieldPath);
         if (!found) {
           for (arg in args)
-            if (containsLiteralSensitiveTarget(arg.t, depth + 1)) {
+            if (containsLiteralSensitiveTarget(arg.t, depth + 1, typedefOwner,
+              fieldPath)) {
               found = true;
               break;
             }

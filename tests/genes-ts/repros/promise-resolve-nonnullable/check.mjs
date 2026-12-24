@@ -73,6 +73,18 @@ assert.ok(
   source.includes("unsafeCast<ModeSlot>(raw)"),
   `Expected planned non-null assertion for extended typedef ModeSlot:\n${source}`
 );
+assert.ok(
+  source.includes("unsafeCast<DualNestedSlot>(raw)"),
+  `Expected planned non-null assertion for nested extended typedef DualNestedSlot:\n${source}`
+);
+assert.ok(
+  source.includes("unsafeCast<NullableModeSlotAlias>(raw)"),
+  `Expected planned cast assertion for Null<ModeSlot> typedef alias:\n${source}`
+);
+assert.ok(
+  source.includes('unsafeCast<"cool" | "warm">(slot.a.mode)'),
+  `Expected planned cast assertion for chained FAnon copied enum-abstract field:\n${source}`
+);
 
 runTypeScriptMatrix(["-p", `${relative}/tsconfig.json`]);
 runTypeScriptMatrix(["-p", `${relative}/tsconfig.bundler.json`]);
