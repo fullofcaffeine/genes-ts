@@ -1736,12 +1736,31 @@ const edits: ReadonlyArray<Edit> = [
       "class Leaf2 {\n  public static var fableMixValueOnly = 1;\n")
   },
   {
-    // genes-f8vc.21: using two inline methods of one extern class (`inc.FableTwo`)
-    // as values in separate warm requests makes Haxe's `wrap_extern` prepend the
-    // second static ahead of the first on `FableTwo_Impl_` without updating
-    // `cl_restore`. Both requests, the first no-edit refresh of `cl_restore`,
-    // and the settled incremental no-edit request must match cold byte for byte.
-    id: "extern wrapper first inline method of a module (genes-f8vc.21)",
+    // genes-f8vc.21: using inline methods of an extern class (`inc.FableTwo`)
+    // as values across warm requests hits two Haxe 4.3.7 server-cache bugs:
+    // (1) synthesizing even a 1-static `*_Impl_` onto an already-cached extern
+    // module leaves `cl_restore` a no-op (`filters.ml:924`), leaking `@:keep`
+    // and wiping `cf_expr` on later `-dce full` requests; (2) adding a second
+    // wrapped static prepends it in reverse order without updating `cl_restore`.
+    // Every step, the one-shot `cl_restore` refresh, and the settled no-edit
+    // request must match cold byte for byte.
+    id: "extern wrapper caches extern-only module before value use (genes-f8vc.21)",
+    apply: () => edit("inc/Leaf2.hx", "class Leaf2 {",
+      "class Leaf2 {\n  public static function fableTwoInline(): Int {\n    return inc.FableTwo.one(3);\n  }\n")
+  },
+  {
+    id: "extern wrapper first inline method on cached extern module (genes-f8vc.21)",
+    apply: () => edit("inc/Leaf2.hx", "class Leaf2 {",
+      "class Leaf2 {\n  public static function fableTwoOne(): Int {\n    final f = inc.FableTwo.one;\n    return f(3);\n  }\n")
+  },
+  {
+    id: "extern wrapper removes first inline method after cached 1-static synthesis (genes-f8vc.21)",
+    apply: () => edit("inc/Leaf2.hx",
+      "  public static function fableTwoOne(): Int {\n    final f = inc.FableTwo.one;\n    return f(3);\n  }\n",
+      "")
+  },
+  {
+    id: "extern wrapper re-adds first inline method of a module (genes-f8vc.21)",
     apply: () => edit("inc/Leaf2.hx", "class Leaf2 {",
       "class Leaf2 {\n  public static function fableTwoOne(): Int {\n    final f = inc.FableTwo.one;\n    return f(3);\n  }\n")
   },

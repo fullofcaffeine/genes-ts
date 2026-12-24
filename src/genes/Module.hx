@@ -1461,10 +1461,13 @@ class Module {
       ?statics: Array<ClassField>,
       ?hasNoInstanceFields: Bool): Array<ClassField> {
     final list = statics != null ? statics : cl.statics.get();
-    if (list.length <= 1
+    if (list.length == 0
       || !isExternWrapperClass(cl, list, hasNoInstanceFields))
       return list;
-    final sorted = list.copy();
+    final filtered = WarmExternWrapperGuard.filterLiveStatics(cl, list);
+    if (filtered.length <= 1)
+      return filtered;
+    final sorted = filtered.copy();
     sorted.sort((left, right) -> {
       final lp = Context.getPosInfos(left.pos);
       final rp = Context.getPosInfos(right.pos);
@@ -1497,9 +1500,9 @@ class Module {
 
   /**
    * True when `cl` matches the exact shape of Haxe's synthetic `wrap_extern`
-   * wrapper class (`*_Impl_` inside `_<Module>` with `isPrivate == false`,
-   * `KNormal`, no super/interfaces/constructor/init/instance fields, and only
-   * `FMethod` statics).
+   * wrapper class (`<modulePack>._<ModuleShort>.<ModuleShort>_Impl_` with
+   * `isPrivate == false`, `KNormal`, no super/interfaces/constructor/init/
+   * instance fields, and only `FMethod` statics).
    */
   public static function isExternWrapperClass(cl: ClassType,
       ?statics: Array<ClassField>, ?hasNoInstanceFields: Null<Bool>): Bool {
@@ -1512,8 +1515,27 @@ class Module {
       return false;
     final dot = cl.module.lastIndexOf('.');
     final moduleShort = dot == -1 ? cl.module : cl.module.substr(dot + 1);
-    if (cl.pack.length == 0 || cl.pack[cl.pack.length - 1] != '_' + moduleShort)
+    if (cl.name != moduleShort + '_Impl_')
       return false;
+    final expectedPackLen = if (dot == -1) 1 else {
+      var count = 2;
+      var i = 0;
+      while (i < dot) {
+        if (cl.module.charCodeAt(i) == '.'.code)
+          count++;
+        i++;
+      }
+      count;
+    };
+    if (cl.pack.length != expectedPackLen
+      || cl.pack[expectedPackLen - 1] != '_' + moduleShort)
+      return false;
+    if (dot != -1) {
+      final modulePack = cl.module.substr(0, dot).split('.');
+      for (i in 0...modulePack.length)
+        if (cl.pack[i] != modulePack[i])
+          return false;
+    }
     final emptyInstance = hasNoInstanceFields != null ? hasNoInstanceFields : cl.fields.get()
       .length == 0;
     if (!emptyInstance)
