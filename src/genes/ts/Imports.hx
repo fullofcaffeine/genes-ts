@@ -509,8 +509,11 @@ class Imports {
     final fullName = pack.join('.') + '.' + name;
 
     try {
-      final existing = Context.getType(fullName);
-      genes.ts.TsBoundaryPlan.observeFallbackType(existing);
+      // Runs strictly during expression-macro typing (before `onAfterTyping`
+      // and `TsBoundaryPlan.startGeneration`), so keep `Imports.hx` decoupled
+      // from generator internals (`genes.ts.TsBoundaryPlan` -> `helder.Set`)
+      // for standard-Haxe / non-JS builds compiling `-cp src` standalone.
+      Context.getType(fullName);
       return {pack: pack, name: name, params: []};
     } catch (_:Dynamic) {
       // Define it below.
