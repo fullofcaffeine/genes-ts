@@ -1,7 +1,7 @@
 # JavaScript stdlib-overlay fixture
 
 This fixture proves the reusable Genes overlay mechanism, `haxe.io.Bytes`,
-and `UnicodeString`.
+`UnicodeString`, and `EReg`.
 
 ## Why it exists
 
@@ -133,6 +133,53 @@ The UnicodeString overlay uses typed `Bytes.get` reads in the unchanged Haxe
 validator. Its provenance comes from the shared `std/UnicodeString.hx` module,
 which the JavaScript target normally selects. Source maps, cold/warm output,
 default DCE, and the installed package each retain independent checks.
+
+## The `EReg` overlay
+
+`EReg` is Haxe's regular-expression class. On JavaScript it stores the last
+match (`m`) and the searched string (`s`) on the `RegExp` object. Both can be
+missing, and Genes prints that honestly as `m?: RegExpExecArray | null` and
+`s?: string`.
+
+Haxe 4.3.7 has three methods that use one of these values without a local
+test. `matchSub` writes `r.m.index += pos` after it tests only the `Bool`
+result of `match`. `matchedLeft` and `matchedRight` test `m` and then read
+`s`. Strict TypeScript rejects all three.
+
+`src/EReg.js.hx` makes each method test the value that it uses:
+
+```ts
+if (b_1 && this.r.m != null) {
+  this.r.s = s;
+  this.r.m.index += pos;
+};
+```
+
+`SubstringMatching.verify` runs before the transcript is printed. It calls
+`matchSub` with and without the global `g` flag, with and without a length, at
+index 0, and for a search that finds nothing. It compares `matched`,
+`matchedPos`, `matchedLeft`, and `matchedRight` with values written by hand,
+and it requires `matchedPos` to throw after a failed search. Any mismatch
+throws and fails the runtime check.
+
+For `EReg`, `yarn test:stdlib-overrides` also verifies:
+
+- automatic `EReg.js.hx` selection from a Genes source checkout;
+- the three conditions in generated TypeScript, with no `!` on the stored
+  state and no new identity bridge;
+- default `-dce std` pruning of the unused `EReg.split` and `EReg.escape`;
+- source-map ownership of the position write at its overlay statement;
+- runtime agreement of Genes TypeScript, classic Genes, classic Genes built
+  from the unedited Haxe 4.3.7 module, and official Haxe JavaScript;
+- that classic `EReg.js` differs from the unedited build only in those three
+  conditions: the script changes them back and requires equal bytes;
+- cold/warm compiler-server equality for `EReg` in both profiles;
+- a fail-closed control that selects the unedited module and still reports
+  exactly TS2533 once, TS2345 twice, and TS2532 once; and
+- a second fail-closed control,
+  [`control-src/resultguard/Main.hx`](control-src/resultguard/Main.hx), with
+  the old construct in user code under other names. It still reports TS2533
+  once, so the correction is not a compiler rule.
 
 The complete ownership model and future-overlay workflow are in
 [`docs/STDLIB_OVERRIDES.md`](../../docs/STDLIB_OVERRIDES.md).
