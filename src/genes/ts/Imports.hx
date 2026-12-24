@@ -509,7 +509,8 @@ class Imports {
     final fullName = pack.join('.') + '.' + name;
 
     try {
-      Context.getType(fullName);
+      final existing = Context.getType(fullName);
+      genes.ts.TsBoundaryPlan.observeFallbackType(existing);
       return {pack: pack, name: name, params: []};
     } catch (_:Dynamic) {
       // Define it below.
