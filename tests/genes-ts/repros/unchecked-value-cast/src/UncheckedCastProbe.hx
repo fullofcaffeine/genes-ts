@@ -32,6 +32,9 @@ enum abstract CastMode(String) {
 @:ts.type("any")
 extern class AnyTypedHost {}
 
+@:ts.type("unknown")
+abstract OpaqueString(String) from String {}
+
 @:keep
 class ParentTarget {
   public final kind: String;
@@ -373,6 +376,14 @@ class UncheckedCastProbe {
     String>): EitherType<String, Int> {
     final reordered: EitherType<String, Int> = cast value;
     return reordered;
+  }
+
+  public static function castNarrowedNullOpaqueString(raw: Null<OpaqueString>): String {
+    if (raw != null) {
+      final narrowed: String = cast raw;
+      return narrowed;
+    }
+    return "fallback";
   }
 
   public static function keepAssignableUpcast(child: ChildTarget): ParentTarget {

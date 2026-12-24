@@ -116,6 +116,10 @@ assert.ok(
   `Expected covariant DependencyList, OneOf2, and reordered EitherType casts to elide unsafeCast:\n${cleanProbeTs}`
 );
 assert.ok(
+  cleanProbeTs.includes("unsafeCast<string>(raw)"),
+  `Expected narrowed Null<@:ts.type("unknown") abstract> cast to keep Register.unsafeCast<string>(raw):\n${cleanProbeTs}`
+);
+assert.ok(
   !cleanProbeTs.includes("unsafeCast<ParentTarget>(child)"),
   `Must not emit redundant unsafeCast on assignable upcast:\n${cleanProbeTs}`
 );

@@ -226,7 +226,6 @@ class DependencyPlanBuilder {
     var activeDefinedFeatures: Array<String> = [];
     final definedFeatures: Array<String> = [];
     final mainDefinedFeatures: Array<String> = [];
-
     final moduleFieldsOwnerCache = new Map<String, Bool>();
 
     function addJsRequireFromExpr(expression: TypedExpr): Void {
@@ -380,11 +379,16 @@ class DependencyPlanBuilder {
             && request.isSourceModuleBinding ? request : null;
         }, (owner, field) -> {
           final ownerPath = owner.toString();
-          var isModuleFields = moduleFieldsOwnerCache.get(ownerPath);
-          if (isModuleFields == null) {
-            isModuleFields = DirectModuleBinding.isModuleFieldsOwner(owner.get());
-            moduleFieldsOwnerCache.set(ownerPath, isModuleFields);
-          }
+          final isModuleFields = if (genes.ts.TsBoundaryPlan.isUniqueNamedClassPath(ownerPath)) {
+            var cached = moduleFieldsOwnerCache.get(ownerPath);
+            if (cached == null) {
+              cached = DirectModuleBinding.isModuleFieldsOwner(owner.get());
+              moduleFieldsOwnerCache.set(ownerPath, cached);
+            }
+            cached;
+          } else {
+            DirectModuleBinding.isModuleFieldsOwner(owner.get());
+          };
           if (!isModuleFields)
             return null;
           return ModuleValuePlan.requestedName(field.get());

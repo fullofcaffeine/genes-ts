@@ -91,6 +91,18 @@ class TypedModuleInventory {
     Ref<DefType>>> = new Map();
 
   /**
+   * Per-kind uniqueness maps (`pack.name -> module#pack.name`, or `""` for
+   * private, `@:native`, or colliding paths) populated while `flushPending`
+   * already unwraps declarations, so `TsBoundaryPlan` can build its collision-
+   * free positive whitelist without a second `ref.get()` sweep.
+   */
+  @:persistent static var uniqueClasses: Map<String, String> = new Map();
+
+  @:persistent static var uniqueEnums: Map<String, String> = new Map();
+  @:persistent static var uniqueTypedefs: Map<String, String> = new Map();
+  @:persistent static var uniqueAbstracts: Map<String, String> = new Map();
+
+  /**
    * Starts an empty inventory for the current request and fills it after
    * typing. The callback only collects: the stamps of the incremental path
    * are added by `GenerationChangeSet.observe`, which `AfterTypingPasses.run`
@@ -105,6 +117,10 @@ class TypedModuleInventory {
     witnessed = new Map();
     fallbacks = new Map();
     aliases = new Map();
+    uniqueClasses = new Map();
+    uniqueEnums = new Map();
+    uniqueTypedefs = new Map();
+    uniqueAbstracts = new Map();
     Context.onAfterTyping(types -> pending.push(types));
   }
 
@@ -176,7 +192,10 @@ class TypedModuleInventory {
       return indexed;
     }
     fallback(module);
-    return Context.getModule(module);
+    final loaded = Context.getModule(module);
+    for (loadedType in loaded)
+      recordFallbackType(loadedType);
+    return loaded;
   }
 
   /**
@@ -229,7 +248,9 @@ class TypedModuleInventory {
       }
     }
     fallback(moduleName);
-    return Context.getType(path);
+    final loaded = Context.getType(path);
+    recordFallbackType(loaded);
+    return loaded;
   }
 
   /**
@@ -547,6 +568,98 @@ class TypedModuleInventory {
     return modules;
   }
 
+  /**
+   * Returns per-kind uniqueness maps (`pack.name -> module#pack.name`, with
+   * `""` marking private, `@:native`, or colliding paths) for every
+   * declaration observed by the inventory in this request, or `null` when
+   * this request did not install Genes.
+   */
+  public static function uniquePathTables(): Null<{
+    final classes: Map<String, String>;
+    final enums: Map<String, String>;
+    final typedefs: Map<String, String>;
+    final abstracts: Map<String, String>;
+  }> {
+    if (index() == null)
+      return null;
+    return {
+      classes: uniqueClasses,
+      enums: uniqueEnums,
+      typedefs: uniqueTypedefs,
+      abstracts: uniqueAbstracts
+    };
+  }
+
+  /**
+   * Records one declaration into a per-kind `pack.name -> module#pack.name`
+   * table. Any private, `@:native`, `:realPath`, `KTypeParameter`, or
+   * colliding path is poisoned with `""` so callers never whitelist it.
+   */
+  public static function recordUniquePath(table: Map<String, String>,
+      base: BaseType, isTypeParam = false): Void {
+    final path = base.pack.length == 0 ? base.name : base.pack.join('.')
+      + '.'
+      + base.name;
+    final nativeTarget = nativeMetaTarget(base.meta);
+    if (nativeTarget != null) {
+      table.set(nativeTarget, '');
+      table.set(path, '');
+      return;
+    }
+    if (isTypeParam
+      || base.isPrivate
+      || base.meta.has(':native')
+      || base.meta.has(':realPath')) {
+      table.set(path, '');
+      return;
+    }
+    final key = base.module + '#' + path;
+    final existing = table.get(path);
+    if (existing == null)
+      table.set(path, key);
+    else if (existing != key)
+      table.set(path, '');
+  }
+
+  static function nativeMetaTarget(meta: MetaAccess): Null<String> {
+    if (!meta.has(':native'))
+      return null;
+    for (entry in meta.extract(':native'))
+      if (entry.params != null && entry.params.length > 0)
+        switch entry.params[0].expr {
+          case EConst(CString(value, _)):
+            return value;
+          default:
+        }
+    return null;
+  }
+
+  static function poisonUniquePath(table: Map<String, String>,
+      base: BaseType): Void {
+    final path = base.pack.length == 0 ? base.name : base.pack.join('.')
+      + '.'
+      + base.name;
+    table.set(path, '');
+    final nativeTarget = nativeMetaTarget(base.meta);
+    if (nativeTarget != null)
+      table.set(nativeTarget, '');
+  }
+
+  static function recordFallbackType(type: Type): Void {
+    switch type {
+      case TInst(ref, _):
+        poisonUniquePath(uniqueClasses, ref.get());
+      case TEnum(ref, _):
+        poisonUniquePath(uniqueEnums, ref.get());
+      case TType(ref, _):
+        poisonUniquePath(uniqueTypedefs, ref.get());
+      case TAbstract(ref, _):
+        poisonUniquePath(uniqueAbstracts, ref.get());
+      default:
+    }
+    genes.ts.TsBoundaryPlan.observeFallbackType(type);
+  }
+
   static function flushPending(unwrappedByModule: Null<Map<String,
     Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>>>): Void {
     for (types in pending) {
@@ -557,21 +670,26 @@ class TypedModuleInventory {
         switch type {
           case TClassDecl(ref):
             final cls = ref.get();
+            recordUniquePath(uniqueClasses, cls,
+              cls.kind.match(KTypeParameter(_)));
             module = cls.module;
             declared = TInst(ref, [for (param in cls.params) param.t]);
             decl = UDClass(cls);
           case TEnumDecl(ref):
             final enm = ref.get();
+            recordUniquePath(uniqueEnums, enm, false);
             module = enm.module;
             declared = TEnum(ref, [for (param in enm.params) param.t]);
             decl = UDEnum(enm);
           case TTypeDecl(ref):
             final def = ref.get();
+            recordUniquePath(uniqueTypedefs, def, false);
             module = def.module;
             declared = TType(ref, [for (param in def.params) param.t]);
             decl = UDTypedef(def);
           case TAbstract(ref):
             final abs = ref.get();
+            recordUniquePath(uniqueAbstracts, abs, false);
             module = abs.module;
             declared = TAbstract(ref, [for (param in abs.params) param.t]);
             decl = UDAbstract(abs);

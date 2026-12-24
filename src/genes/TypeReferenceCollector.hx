@@ -1,6 +1,7 @@
 package genes;
 
 #if macro
+import haxe.ds.ObjectMap;
 import haxe.macro.Context;
 import haxe.macro.Expr;
 import haxe.macro.Expr.Position;
@@ -43,6 +44,7 @@ class TypeReferenceCollector {
   final includeType: IncludeType;
   final observeTypeOverride: Null<ObserveTypeOverride>;
   final stack = new Map<String, Bool>();
+  final anonStack = new ObjectMap<AnonType, Bool>();
 
   public function new(includeType: IncludeType,
       ?observeTypeOverride: ObserveTypeOverride) {
@@ -52,14 +54,14 @@ class TypeReferenceCollector {
 
   /** Collects applied parameters and, when requested, generic constraints. */
   public function collectParams(params: Array<Type>, withConstraints: Bool,
-      rule: String, pos: Position): Void {
+      rule: String, pos: Position, depth = 0): Void {
     for (param in params) {
-      collect(param, '$rule.parameter', pos);
+      collect(param, '$rule.parameter', pos, depth);
       if (withConstraints)
         switch param {
           case TInst(_.get() => {kind: KTypeParameter(constraints)}, _):
             for (constraint in constraints)
-              collect(constraint, '$rule.constraint', pos);
+              collect(constraint, '$rule.constraint', pos, depth);
           default:
         }
     }
@@ -70,6 +72,48 @@ class TypeReferenceCollector {
       depth = 0): Void {
     if (type == null || depth > 64)
       return;
+    // Unwrap non-cyclic `Null<T>` and `EitherType<L, R>` chains iteratively so
+    // deep union chains (e.g. 70-arg `React.deps(...)`) preserve exact DFS
+    // order without consuming recursion stack or cycle-safety `depth`.
+    var pending: Null<Array<{type: Type, rule: String, pos: Position}>> = null;
+    var currentType = type;
+    var currentRule = rule;
+    var currentPos = pos;
+    while (true) {
+      var unwrapped = false;
+      switch currentType {
+        case TAbstract(ref, [underlying]) if (ref.toString() == 'Null'):
+          currentType = underlying;
+          currentRule = '$currentRule.abstract-value';
+          unwrapped = true;
+        case TAbstract(ref, [left, right])
+          if (ref.toString() == 'haxe.extern.EitherType'):
+          if (pending == null)
+            pending = [];
+          pending.push({
+            type: right,
+            rule: '$currentRule.union-right',
+            pos: currentPos
+          });
+          currentType = left;
+          currentRule = '$currentRule.union-left';
+          unwrapped = true;
+        default:
+      }
+      if (unwrapped)
+        continue;
+      collectSingle(currentType, currentRule, currentPos, depth);
+      if (pending == null || pending.length == 0)
+        return;
+      final next = pending.pop();
+      currentType = next.type;
+      currentRule = next.rule;
+      currentPos = next.pos;
+    }
+  }
+
+  function collectSingle(type: Type, rule: String, pos: Position,
+      depth: Int): Void {
     final stackKey: Null<String> = switch type {
       case TAbstract(ref, []):
         final path = ref.toString();
@@ -80,14 +124,6 @@ class TypeReferenceCollector {
           || path == 'js.lib.Symbol')
           return;
         'A:' + path;
-      case TAbstract(ref, [underlying]) if (ref.toString() == 'Null'):
-        collect(underlying, '$rule.abstract-value', pos, depth + 1);
-        return;
-      case TAbstract(ref, [left, right])
-        if (ref.toString() == 'haxe.extern.EitherType'):
-        collect(left, '$rule.union-left', pos, depth + 1);
-        collect(right, '$rule.union-right', pos, depth + 1);
-        return;
       case TInst(ref, []):
         'C:' + ref.toString();
       case TEnum(ref, []):
@@ -122,13 +158,13 @@ class TypeReferenceCollector {
         // One copy of the class for every check: `ref.get()` copies the
         // complete declaration, and the separate patterns that read it
         // before made three copies for each class type.
-        collectClass(ref, ref.get(), params, rule, pos);
+        collectClass(ref, ref.get(), params, rule, pos, depth);
 
       case TAbstract(ref, params):
         final abstractType = ref.get();
         if (hasTypeOverride(abstractType.meta)) {
           collectOverride(abstractType.meta, params, '$rule.type-override',
-            pos);
+            pos, depth);
           return;
         }
         if (Context.defined('genes.ts')
@@ -144,8 +180,8 @@ class TypeReferenceCollector {
             collect(underlying, '$rule.abstract-value', abstractType.pos,
               depth + 1);
           case [{pack: ["haxe", "extern"], name: "EitherType"}, [left, right]]:
-            collect(left, '$rule.union-left', abstractType.pos, depth + 1);
-            collect(right, '$rule.union-right', abstractType.pos, depth + 1);
+            collect(left, '$rule.union-left', abstractType.pos, depth);
+            collect(right, '$rule.union-right', abstractType.pos, depth);
           default:
             if (!abstractType.meta.has(':coreType'))
               collect(abstractType.type.applyTypeParameters(abstractType.params,
@@ -154,7 +190,10 @@ class TypeReferenceCollector {
               + 1);
         }
 
-      case TAnonymous(_.get() => anonymous):
+      case TAnonymous(anonRef):
+        final anonymous = anonRef.get();
+        if (anonStack.exists(anonymous))
+          return;
         var hasRuntimeFields = false;
         for (field in anonymous.fields)
           if (field.name.startsWith('__') || field.name.startsWith('_hx_')) {
@@ -163,15 +202,16 @@ class TypeReferenceCollector {
           }
         if (hasRuntimeFields)
           return;
+        anonStack.set(anonymous, true);
         for (field in anonymous.fields) {
           final fieldRule = '$rule.anonymous-field';
           genes.ts.SignatureCache.readingAnonField(field.name,
             () -> collectParams([for (parameter in field.params) parameter.t],
-              true, '$fieldRule.parameters', field.pos));
+              true, '$fieldRule.parameters', field.pos, depth + 1));
           if (hasTypeOverride(field.meta)) {
             collectOverride(field.meta,
               [for (parameter in field.params) parameter.t],
-              '$fieldRule.type-override', field.pos);
+              '$fieldRule.type-override', field.pos, depth + 1);
             continue;
           }
           final cachedFieldType = Context.defined('genes.ts') ? genes.ts.SignatureCache.getAnonFieldTsType(field.pos,
@@ -184,6 +224,7 @@ class TypeReferenceCollector {
                 depth + 1));
           }
         }
+        anonStack.remove(anonymous);
 
       case TType(ref = _.get() => definition, params):
         if (CompilerInternal.isType(definition.meta)
@@ -229,12 +270,12 @@ class TypeReferenceCollector {
                   name: "EitherType"
                 }, arguments) if (arguments.length == params.length):
                   collect(TAbstract(abstractRef, params),
-                    '$rule.either-typedef', definition.pos, depth + 1);
+                    '$rule.either-typedef', definition.pos, depth);
                 default:
                   includeType(TTypeDecl(ref), '$rule.named-typedef',
                     definition.pos);
                   collectParams(params, false, '$rule.typedef-arguments',
-                    definition.pos);
+                    definition.pos, depth + 1);
               }
           }
 
@@ -255,7 +296,8 @@ class TypeReferenceCollector {
         if (enumType.module == null
           || !enumType.module.startsWith('haxe.macro')) {
           includeType(TEnumDecl(ref), '$rule.named-enum', enumType.pos);
-          collectParams(params, false, '$rule.enum-arguments', enumType.pos);
+          collectParams(params, false, '$rule.enum-arguments', enumType.pos,
+            depth + 1);
         }
 
       default:
@@ -269,7 +311,7 @@ class TypeReferenceCollector {
    * of the class that `collectInner` read; the checks keep their old order.
    */
   function collectClass(ref: Ref<ClassType>, cl: ClassType,
-      params: Array<Type>, rule: String, pos: Position): Void {
+      params: Array<Type>, rule: String, pos: Position, depth: Int): Void {
     ExternTypeContract.validateBuiltInNativeType(cl);
     if (ExternTypeContract.usesImportedInstanceType(cl)) {
       // Haxe can rewrite an extern whose native JavaScript name is
@@ -280,7 +322,7 @@ class TypeReferenceCollector {
       ExternTypeContract.validateImportedInstanceType(cl, params);
       includeType(TClassDecl(ref), '$rule.imported-instance', cl.pos);
     } else if (hasTypeOverride(cl.meta))
-      collectOverride(cl.meta, params, '$rule.type-override', pos);
+      collectOverride(cl.meta, params, '$rule.type-override', pos, depth + 1);
     else
       switch [cl, params] {
         case [{module: "js.node.Fs", name: "FsPath"}, _] |
@@ -291,7 +333,7 @@ class TypeReferenceCollector {
           // Host constructors are already available through `globalThis`;
           // only their generic arguments can contribute dependencies.
           collectParams(arguments, false, '$rule.host-global-arguments',
-            host.pos);
+            host.pos, depth + 1);
         case [{name: name}, _] if (name.indexOf('<') > -1):
         case [{kind: KTypeParameter(_)}, _]:
         case [{module: moduleName}, _]
@@ -302,13 +344,14 @@ class TypeReferenceCollector {
           [{module: "js.lib.Iterator", name: "Iterator"}, [element]] |
           [{module: "js.lib.Iterator", name: "AsyncIterator"}, [element]] |
           [{pack: [], name: "Array"}, [element]]:
-          collect(element, '$rule.element', cl.pos);
+          collect(element, '$rule.element', cl.pos, depth + 1);
         case [{module: "js.lib.Map", name: "Map"}, [key, value]]:
-          collect(key, '$rule.key', cl.pos);
-          collect(value, '$rule.value', cl.pos);
+          collect(key, '$rule.key', cl.pos, depth + 1);
+          collect(value, '$rule.value', cl.pos, depth + 1);
         default:
           includeType(TClassDecl(ref), '$rule.named-class', cl.pos);
-          collectParams(params, false, '$rule.class-arguments', cl.pos);
+          collectParams(params, false, '$rule.class-arguments', cl.pos,
+            depth + 1);
       }
   }
 
@@ -382,7 +425,7 @@ class TypeReferenceCollector {
 
   /** Traverses only `$0`, `$1`, ... arguments interpolated by a raw override. */
   function collectOverride(meta: MetaAccess, params: Array<Type>,
-      rule: String, pos: Position): Void {
+      rule: String, pos: Position, depth = 0): Void {
     final template = typeOverride(meta);
     if (template == null) {
       CompilerDiagnostic.fail('@:ts.type/@:genes.type needs a string expression',
@@ -414,7 +457,8 @@ class TypeReferenceCollector {
         end - marker - 1));
       if (parameterIndex != null && parameterIndex >= 0
         && parameterIndex < params.length)
-        collect(params[parameterIndex], '$rule.parameter-$parameterIndex', pos);
+        collect(params[parameterIndex], '$rule.parameter-$parameterIndex',
+          pos, depth + 1);
       index = end;
     }
   }

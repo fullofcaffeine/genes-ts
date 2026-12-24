@@ -503,19 +503,70 @@ class TsBoundaryPlan {
   }
 
   /**
-   * Starts generation-local plain-primitive type-property caches.
+   * Starts generation-local plain-primitive type-property caches and optional
+   * collision-free positive path whitelists.
    *
    * Holds only `String -> Bool` answers for the active generation (never Haxe
    * typed AST or `Type` objects) and is cleared on every `Generator.use()`
    * via `resetGeneration()`.
    */
-  public static function startGeneration(): Void {
-    TsBoundaryPlanBuilder.startGeneration();
+  public static function startGeneration(?unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>,
+      preserveUniquePaths = false): Void {
+    TsBoundaryPlanBuilder.startGeneration(unwrapped, preserveUniquePaths);
   }
 
   /** Clears generation-local caches before a new compiler-server request. */
   public static function resetGeneration(): Void {
     TsBoundaryPlanBuilder.resetGeneration();
+  }
+
+  /**
+   * Updates the active positive whitelists if a fallback `Context.getModule` /
+   * `Context.getType` lookup loads a declaration during generation.
+   */
+  public static function observeFallbackType(type: Type): Void {
+    TsBoundaryPlanBuilder.observeFallbackType(type);
+  }
+
+  /**
+   * Whether `path` is proven unique among `ClassType` declarations in the
+   * active generation and cannot collide with a `KTypeParameter` (requires
+   * `hasParams` for single-dot `pkg.Type` paths that could syntactically match
+   * method type parameters `method.T`).
+   */
+  public static inline function isUniqueClassPath(path: String,
+      hasParams: Bool): Bool {
+    return TsBoundaryPlanBuilder.isUniqueClassPath(path, hasParams);
+  }
+
+  /**
+   * Whether `path` is proven unique among named `ClassType` declarations in
+   * the active generation (safe for positions like `FStatic(owner, _)` that
+   * can never hold a `KTypeParameter`).
+   */
+  public static inline function isUniqueNamedClassPath(path: String): Bool {
+    return TsBoundaryPlanBuilder.isUniqueNamedClassPath(path);
+  }
+
+  /** Whether `path` is proven unique among `DefType` declarations. */
+  public static inline function isUniqueTypedefPath(path: String): Bool {
+    return TsBoundaryPlanBuilder.isUniqueTypedefPath(path);
+  }
+
+  /**
+   * Generation-cached check for whether a whitelisted `TInst` implements
+   * `haxe.Constraints.IMap`, used by `TsNarrowingPlan.callEffects` to skip
+   * `field.get()` on non-map receivers.
+   */
+  public static function cachedIsMapClass(path: String, ref: Ref<ClassType>,
+      hasParams: Bool): Bool {
+    return TsBoundaryPlanBuilder.cachedIsMapClass(path, ref, hasParams);
+  }
+
+  /** Generation-cached check for whether a whitelisted 0-arg `TType` resolves to an `IMap`. */
+  public static function cachedIsMapTypedef(path: String,
+      ref: Ref<DefType>): Bool {
+    return TsBoundaryPlanBuilder.cachedIsMapTypedef(path, ref);
   }
 
   /**
@@ -780,14 +831,57 @@ private class TsBoundaryPlanBuilder {
   static var genExactUnionOverride: Null<Map<String, Bool>> = null;
   static var genNoDynamicIndex: Null<Map<String, Bool>> = null;
   static var genNoThenable: Null<Map<String, Bool>> = null;
+  static var genIsMapType: Null<Map<String, Bool>> = null;
 
-  public static function startGeneration(): Void {
-    genAnyTarget = new Map();
-    genUnknownType = new Map();
-    genClosedEnumAbstract = new Map();
-    genExactUnionOverride = new Map();
-    genNoDynamicIndex = new Map();
-    genNoThenable = new Map();
+  // Positive whitelists of collision-free public non-`@:native` paths in this
+  // generation. Only `String -> Bool` primitives (zero AST/Type refs).
+  // `genUniqueClassPath` maps path -> true when zero-param safe (0 dots or
+  // >=2 lowercase package segments, impossible for any `KTypeParameter`), or
+  // false when 1 dot (safe only when `params.length > 0` or `FStatic`).
+  static var genUniqueClassPath: Null<Map<String, Bool>> = null;
+  static var genUniqueEnumPath: Null<Map<String, Bool>> = null;
+  static var genUniqueTypedefPath: Null<Map<String, Bool>> = null;
+  static var genUniqueAbstractPath: Null<Map<String, Bool>> = null;
+
+  public static function startGeneration(?unwrapped: Array<genes.incremental.ModuleFingerprint.UnwrappedDeclaration>,
+      preserveUniquePaths = false): Void {
+    clearAnswerCaches();
+    if (preserveUniquePaths && genUniqueClassPath != null)
+      return;
+    if (unwrapped == null) {
+      genUniqueClassPath = null;
+      genUniqueEnumPath = null;
+      genUniqueTypedefPath = null;
+      genUniqueAbstractPath = null;
+      return;
+    }
+    final inv = genes.TypedModuleInventory.uniquePathTables();
+    final classes = copyStringMap(inv == null ? null : inv.classes);
+    final enums = copyStringMap(inv == null ? null : inv.enums);
+    final typedefs = copyStringMap(inv == null ? null : inv.typedefs);
+    final abstracts = copyStringMap(inv == null ? null : inv.abstracts);
+    for (decl in unwrapped) {
+      switch decl {
+        case UDClass(cls):
+          genes.TypedModuleInventory.recordUniquePath(classes, cls,
+            cls.kind.match(KTypeParameter(_)));
+        case UDEnum(enm):
+          genes.TypedModuleInventory.recordUniquePath(enums, enm, false);
+        case UDTypedef(def):
+          genes.TypedModuleInventory.recordUniquePath(typedefs, def, false);
+        case UDAbstract(abs):
+          genes.TypedModuleInventory.recordUniquePath(abstracts, abs, false);
+        case UDOther:
+      }
+    }
+    final uniqueClasses = new Map<String, Bool>();
+    for (path => key in classes)
+      if (key != '')
+        uniqueClasses.set(path, isZeroParamSafeClassPath(path));
+    genUniqueClassPath = uniqueClasses;
+    genUniqueEnumPath = toBoolWhitelist(enums);
+    genUniqueTypedefPath = toBoolWhitelist(typedefs);
+    genUniqueAbstractPath = toBoolWhitelist(abstracts);
   }
 
   public static function resetGeneration(): Void {
@@ -797,6 +891,159 @@ private class TsBoundaryPlanBuilder {
     genExactUnionOverride = null;
     genNoDynamicIndex = null;
     genNoThenable = null;
+    genIsMapType = null;
+    genUniqueClassPath = null;
+    genUniqueEnumPath = null;
+    genUniqueTypedefPath = null;
+    genUniqueAbstractPath = null;
+  }
+
+  static function clearAnswerCaches(): Void {
+    genAnyTarget = new Map();
+    genUnknownType = new Map();
+    genClosedEnumAbstract = new Map();
+    genExactUnionOverride = new Map();
+    genNoDynamicIndex = new Map();
+    genNoThenable = new Map();
+    genIsMapType = new Map();
+  }
+
+  public static function observeFallbackType(type: Type): Void {
+    if (genUniqueClassPath == null)
+      return;
+    var invalidated = false;
+    inline function removeBase(whitelist: Null<Map<String, Bool>>,
+        base: BaseType): Void {
+      if (whitelist == null)
+        return;
+      final path = base.pack.length == 0 ? base.name : base.pack.join('.')
+        + '.'
+        + base.name;
+      if (whitelist.remove(path))
+        invalidated = true;
+      final nativeTarget = TypeUtil.stringMetadata(base.meta, ':native');
+      if (nativeTarget != null && whitelist.remove(nativeTarget))
+        invalidated = true;
+    }
+    switch type {
+      case TInst(ref, _):
+        removeBase(genUniqueClassPath, ref.get());
+      case TEnum(ref, _):
+        removeBase(genUniqueEnumPath, ref.get());
+      case TType(ref, _):
+        removeBase(genUniqueTypedefPath, ref.get());
+      case TAbstract(ref, _):
+        removeBase(genUniqueAbstractPath, ref.get());
+      default:
+    }
+    if (invalidated && genAnyTarget != null)
+      clearAnswerCaches();
+  }
+
+  static function copyStringMap(source: Null<Map<String, String>>): Map<String,
+    String> {
+    final copy = new Map<String, String>();
+    if (source != null)
+      for (k => v in source)
+        copy.set(k, v);
+    return copy;
+  }
+
+  static function toBoolWhitelist(source: Map<String, String>): Map<String,
+    Bool> {
+    final result = new Map<String, Bool>();
+    for (path => key in source)
+      if (key != '')
+        result.set(path, true);
+    return result;
+  }
+
+  static function isZeroParamSafeClassPath(path: String): Bool {
+    final firstDot = path.indexOf('.');
+    if (firstDot == -1)
+      return true;
+    final lastDot = path.lastIndexOf('.');
+    if (firstDot == lastDot)
+      return false;
+    var start = 0;
+    while (start < lastDot) {
+      final code = path.charCodeAt(start);
+      if (code == null || code < 'a'.code || code > 'z'.code)
+        return false;
+      final nextDot = path.indexOf('.', start);
+      if (nextDot == -1 || nextDot >= lastDot)
+        break;
+      start = nextDot + 1;
+    }
+    return true;
+  }
+
+  public static inline function isUniqueClassPath(path: String,
+      hasParams: Bool): Bool {
+    final safeZero = genUniqueClassPath == null ? null : genUniqueClassPath.get(path);
+    return safeZero != null && (hasParams || safeZero);
+  }
+
+  public static inline function isUniqueNamedClassPath(path: String): Bool {
+    return genUniqueClassPath != null && genUniqueClassPath.exists(path);
+  }
+
+  public static inline function isUniqueEnumPath(path: String): Bool {
+    return genUniqueEnumPath != null && genUniqueEnumPath.exists(path);
+  }
+
+  public static inline function isUniqueTypedefPath(path: String): Bool {
+    return genUniqueTypedefPath != null && genUniqueTypedefPath.exists(path);
+  }
+
+  public static inline function isUniqueAbstractPath(path: String): Bool {
+    return genUniqueAbstractPath != null && genUniqueAbstractPath.exists(path);
+  }
+
+  public static function cachedIsMapClass(path: String, ref: Ref<ClassType>,
+      hasParams: Bool): Bool {
+    final cache = genIsMapType;
+    if (cache != null && isUniqueClassPath(path, hasParams)) {
+      final key = 'I:' + path;
+      final cached = cache.get(key);
+      if (cached != null)
+        return cached;
+      final cls = ref.get();
+      final result = classImplementsIMap(cls, new Map());
+      cache.set(key, result);
+      return result;
+    }
+    return classImplementsIMap(ref.get(), new Map());
+  }
+
+  public static function cachedIsMapTypedef(path: String,
+      ref: Ref<DefType>): Bool {
+    final cache = genIsMapType;
+    if (cache != null && isUniqueTypedefPath(path)) {
+      final key = 'T:' + path;
+      final cached = cache.get(key);
+      if (cached != null)
+        return cached;
+      final result = TsNarrowingPlan.mapValueType(TType(ref, [])) != null;
+      cache.set(key, result);
+      return result;
+    }
+    return TsNarrowingPlan.mapValueType(TType(ref, [])) != null;
+  }
+
+  static function classImplementsIMap(classType: ClassType,
+      seen: Map<String, Bool>): Bool {
+    final id = declarationCacheKey(classType);
+    if (seen.exists(id))
+      return false;
+    if (classType.module == "haxe.Constraints" && classType.name == "IMap")
+      return true;
+    seen.set(id, true);
+    for (iface in classType.interfaces)
+      if (classImplementsIMap(iface.t.get(), seen))
+        return true;
+    return classType.superClass != null
+      && classImplementsIMap(classType.superClass.t.get(), seen);
   }
 
   public function new() {}
@@ -1690,7 +1937,10 @@ private class TsBoundaryPlanBuilder {
    */
   function planCallWithFormal(call: TypedExpr, callee: TypedExpr,
       arguments: Array<TypedExpr>, expected: Null<Type>, supportsArgs: Bool,
-      formal: Null<Array<{name: String, opt: Bool, t: Type
+      formal: Null<Array<{
+      name: String,
+      opt: Bool,
+      t: Type
     }>>): Void {
     if (!supportsArgs || formal == null)
       return;
@@ -2857,6 +3107,8 @@ private class TsBoundaryPlanBuilder {
    */
   static function isCompilerAbstractRepresentationCast(expected: Type,
       source: TypedExpr, actualType: Type): Bool {
+    if (isUnknownType(actualType))
+      return false;
     final canBeAbstract = switch actualType {
       case TInst(_, _) | TEnum(_, _) | TFun(_, _) | TAnonymous(_) | TDynamic(_):
         false;
@@ -3587,29 +3839,40 @@ private class TsBoundaryPlanBuilder {
         isExactSameType(f(), actual, depth + 1);
       case [_, TLazy(f)]:
         isExactSameType(expected, f(), depth + 1);
-      case [TMono(r1), TMono(r2)]:
-        final v1 = r1.get();
-        final v2 = r2.get();
-        if (v1 == null && v2 == null) r1 == r2 else if (v1 != null
-          && v2 != null) isExactSameType(v1, v2, depth + 1) else false;
+      case [TMono(r1), TMono(r2)]: final v1 = r1.get(); final v2 = r2.get(); v1 != null && v2 != null && isExactSameType(v1,
+          v2, depth
+          + 1);
       case [TMono(r1), _]: final v1 = r1.get(); v1 != null && isExactSameType(v1,
           actual, depth
           + 1);
       case [_, TMono(r2)]: final v2 = r2.get(); v2 != null && isExactSameType(expected,
           v2, depth
           + 1);
-      case [TAbstract(r1, p1), TAbstract(r2, p2)]: (r1 == r2
-          || r1.toString() == r2.toString()) && isExactSameTypeArray(p1, p2,
-          depth + 1);
-      case [TInst(r1, p1), TInst(r2, p2)]: (r1 == r2
-          || (r1.toString() == r2.toString() && sameClassIdentity(r1,
-            r2))) && isExactSameTypeArray(p1, p2, depth + 1);
-      case [TEnum(r1, p1), TEnum(r2, p2)]: (r1 == r2
-          || r1.toString() == r2.toString()) && isExactSameTypeArray(p1, p2,
-          depth + 1);
-      case [TType(r1, p1), TType(r2, p2)]: (r1 == r2
-          || r1.toString() == r2.toString()) && isExactSameTypeArray(p1, p2,
-          depth + 1);
+      case [TAbstract(r1, p1), TAbstract(r2, p2)]:
+        if (p1.length != p2.length) false else (r1 == r2 || {
+          final path1 = r1.toString();
+          path1 == r2.toString() && (isExactStdAbstractPath(path1)
+            || isUniqueAbstractPath(path1)
+            || sameDeclarationIdentity(r1.get(), r2.get()));
+        }) && isExactSameTypeArray(p1, p2, depth + 1);
+      case [TInst(r1, p1), TInst(r2, p2)]:
+        if (p1.length != p2.length) false else (r1 == r2 || {
+          final path1 = r1.toString();
+          path1 == r2.toString() && (isUniqueClassPath(path1, p1.length > 0)
+            || sameClassIdentity(r1, r2));
+        }) && isExactSameTypeArray(p1, p2, depth + 1);
+      case [TEnum(r1, p1), TEnum(r2, p2)]:
+        if (p1.length != p2.length) false else (r1 == r2 || {
+          final path1 = r1.toString();
+          path1 == r2.toString() && (isUniqueEnumPath(path1)
+            || sameDeclarationIdentity(r1.get(), r2.get()));
+        }) && isExactSameTypeArray(p1, p2, depth + 1);
+      case [TType(r1, p1), TType(r2, p2)]:
+        if (p1.length != p2.length) false else (r1 == r2 || {
+          final path1 = r1.toString();
+          path1 == r2.toString() && (isUniqueTypedefPath(path1)
+            || sameDeclarationIdentity(r1.get(), r2.get()));
+        }) && isExactSameTypeArray(p1, p2, depth + 1);
       case [TFun(a1, ret1), TFun(a2, ret2)] if (a1.length == a2.length):
         if (!isExactSameType(ret1, ret2, depth + 1)) false else {
           var ok = true;
@@ -3656,9 +3919,19 @@ private class TsBoundaryPlanBuilder {
   static function sameUnionShellIdentity(left: Type, right: Type): Bool {
     return switch [left, right] {
       case [TAbstract(r1, p1), TAbstract(r2, p2)]: p1.length == p2.length && (r1 == r2
-          || r1.toString() == r2.toString());
+          || {
+            final path1 = r1.toString();
+            path1 == r2.toString()
+          && (path1 == "haxe.extern.EitherType"
+            || isUniqueAbstractPath(path1)
+            || sameDeclarationIdentity(r1.get(), r2.get()));
+          });
       case [TInst(r1, p1), TInst(r2, p2)]: p1.length == p2.length && (r1 == r2
-          || r1.toString() == r2.toString());
+          || {
+            final path1 = r1.toString();
+            (path1 == r2.toString() && isUniqueClassPath(path1, p1.length > 0))
+          || sameClassIdentity(r1, r2);
+          });
       default:
         false;
     };
@@ -3677,7 +3950,10 @@ private class TsBoundaryPlanBuilder {
       return out.length <= MAX_UNION_ARMS;
     }
     final aliasKey = switch type {
-      case TType(ref, []): 'T:' + ref.toString();
+      case TType(ref, []):
+        final path = ref.toString();
+        'T:' +
+        (isUniqueTypedefPath(path) ? path : declarationCacheKey(ref.get()));
       default: null;
     };
     if (aliasKey != null) {
@@ -4010,9 +4286,11 @@ private class TsBoundaryPlanBuilder {
         if (params.length != 1 || ref.toString() != "js.lib.Thenable")
           return null;
       case TType(ref, []):
-        if (depth == 0 && genNoThenable != null
-          && genNoThenable.exists(ref.toString()))
-          return null;
+        if (depth == 0 && genNoThenable != null) {
+          final path = ref.toString();
+          if (isUniqueTypedefPath(path) && genNoThenable.exists(path))
+            return null;
+        }
       default:
     }
     final shell = resolveBoundaryShell(type);
@@ -4030,16 +4308,28 @@ private class TsBoundaryPlanBuilder {
           && ref.get().name == "ThenableStruct"):
         inner;
       case TType(ref, params):
+        final cache = depth == 0 && params.length == 0 ? genNoThenable : null;
+        var cacheKey: Null<String> = null;
+        if (cache != null) {
+          final path = ref.toString();
+          if (isUniqueTypedefPath(path)) {
+            cacheKey = path;
+            if (cache.exists(cacheKey))
+              return null;
+          }
+        }
         final def = ref.get();
+        if (cache != null && cacheKey == null) {
+          cacheKey = declarationCacheKey(def);
+          if (cache.exists(cacheKey))
+            return null;
+        }
         final result = jsThenableValueType(TypeTools.applyTypeParameters(def.type,
           def.params, params),
           depth
           + 1);
-        if (result == null
-          && depth == 0
-          && params.length == 0
-          && genNoThenable != null)
-          genNoThenable.set(ref.toString(), true);
+        if (result == null && cacheKey != null)
+          cache.set(cacheKey, true);
         result;
       default:
         null;
@@ -4205,7 +4495,7 @@ private class TsBoundaryPlanBuilder {
       || path == "haxe.extern.EitherType" || path == "js.lib.Symbol")
       return false;
     final cache = genClosedEnumAbstract;
-    if (cache != null) {
+    if (cache != null && isUniqueAbstractPath(path)) {
       final cached = cache.get(path);
       if (cached != null)
         return cached;
@@ -4213,7 +4503,17 @@ private class TsBoundaryPlanBuilder {
       cache.set(path, value);
       return value;
     }
-    return isClosedEnumAbstract(abRef.get());
+    final ab = abRef.get();
+    if (cache != null) {
+      final key = declarationCacheKey(ab);
+      final cached = cache.get(key);
+      if (cached != null)
+        return cached;
+      final value = isClosedEnumAbstract(ab);
+      cache.set(key, value);
+      return value;
+    }
+    return isClosedEnumAbstract(ab);
   }
 
   static function isClosedEnumAbstract(ab: AbstractType): Bool {
@@ -4251,23 +4551,65 @@ private class TsBoundaryPlanBuilder {
           return false;
         if (path == "genes.ts.Unknown")
           return true;
-        if (depth == 0 && genUnknownType != null) {
+        if (depth == 0 && genUnknownType != null && isUniqueAbstractPath(path)) {
           final cached = genUnknownType.get('A:' + path);
           if (cached != null)
             return cached;
         }
-      case TType(defRef, []):
-        if (depth == 0 && genUnknownType != null) {
-          final cached = genUnknownType.get('T:' + defRef.toString());
+      case TEnum(_, _) | TFun(_, _) | TAnonymous(_):
+        return false;
+      case TInst(clRef, params):
+        final path = clRef.toString();
+        if (isUniqueClassPath(path, params.length > 0)) {
+          if (path == "String" || path == "Array")
+            return false;
+          final cache = genUnknownType;
+          if (cache != null) {
+            final key = 'I:' + path;
+            final cached = cache.get(key);
+            if (cached != null)
+              return cached;
+            final cl = clRef.get();
+            final overrideType = TypeUtil.stringMetadata(cl.meta,
+              ":ts.type") ?? TypeUtil.stringMetadata(cl.meta, ":genes.type");
+            final result = overrideType == "unknown";
+            cache.set(key, result);
+            return result;
+          }
+        }
+        final cl = clRef.get();
+        final overrideType = TypeUtil.stringMetadata(cl.meta,
+          ":ts.type") ?? TypeUtil.stringMetadata(cl.meta, ":genes.type");
+        return overrideType == "unknown";
+      case TType(defRef, params):
+        final cache = depth == 0 && params.length == 0 ? genUnknownType : null;
+        var cacheKey: Null<String> = null;
+        if (cache != null) {
+          final path = defRef.toString();
+          if (isUniqueTypedefPath(path)) {
+            cacheKey = 'T:' + path;
+            final cached = cache.get(cacheKey);
+            if (cached != null)
+              return cached;
+          }
+        }
+        final def = defRef.get();
+        if (cache != null && cacheKey == null) {
+          cacheKey = 'T:' + declarationCacheKey(def);
+          final cached = cache.get(cacheKey);
           if (cached != null)
             return cached;
         }
-      case TInst(clRef, _):
-        final path = clRef.toString();
-        if (path == "String" || path == "Array")
-          return false;
-      case TEnum(_, _) | TFun(_, _) | TAnonymous(_):
-        return false;
+        final overrideType = TypeUtil.stringMetadata(def.meta,
+          ":ts.type") ?? TypeUtil.stringMetadata(def.meta, ":genes.type");
+        final result = if (overrideType != null) overrideType == "unknown" else
+          isUnknownType(TypeTools.applyTypeParameters(def.type, def.params,
+            params),
+          depth
+          + 1);
+        if (cacheKey != null)
+          cache.set(cacheKey, result);
+        return result;
       default:
     }
     if (NullishContract.classifyType(type).unknownBoundary)
@@ -4279,18 +4621,6 @@ private class TsBoundaryPlanBuilder {
         isUnknownType(reference.get(), depth + 1);
       case TLazy(resolveFn):
         isUnknownType(resolveFn(), depth + 1);
-      case TType(defRef, params):
-        final def = defRef.get();
-        final overrideType = TypeUtil.stringMetadata(def.meta,
-          ":ts.type") ?? TypeUtil.stringMetadata(def.meta, ":genes.type");
-        final result = if (overrideType != null) overrideType == "unknown" else
-          isUnknownType(TypeTools.applyTypeParameters(def.type, def.params,
-            params),
-          depth
-          + 1);
-        if (depth == 0 && params.length == 0 && genUnknownType != null)
-          genUnknownType.set('T:' + defRef.toString(), result);
-        result;
       case TAbstract(abRef, params):
         final path = abRef.toString();
         if (path == "Null" && params.length == 1)
@@ -4301,7 +4631,21 @@ private class TsBoundaryPlanBuilder {
         if (path == "haxe.extern.EitherType" && params.length == 2)
           return isUnknownType(params[0], depth + 1)
             || isUnknownType(params[1], depth + 1);
+        final cache = depth == 0 && params.length == 0 ? genUnknownType : null;
+        var cacheKey: Null<String> = null;
+        if (cache != null && isUniqueAbstractPath(path)) {
+          cacheKey = 'A:' + path;
+          final cached = cache.get(cacheKey);
+          if (cached != null)
+            return cached;
+        }
         final ab = abRef.get();
+        if (cache != null && cacheKey == null) {
+          cacheKey = 'A:' + declarationCacheKey(ab);
+          final cached = cache.get(cacheKey);
+          if (cached != null)
+            return cached;
+        }
         final overrideType = TypeUtil.stringMetadata(ab.meta,
           ":ts.type") ?? TypeUtil.stringMetadata(ab.meta, ":genes.type");
         final result = if (overrideType != null) overrideType == "unknown" else
@@ -4311,14 +4655,9 @@ private class TsBoundaryPlanBuilder {
               params),
           depth
           + 1);
-        if (depth == 0 && params.length == 0 && genUnknownType != null)
-          genUnknownType.set('A:' + path, result);
+        if (cacheKey != null)
+          cache.set(cacheKey, result);
         result;
-      case TInst(clRef, _):
-        final cl = clRef.get();
-        final overrideType = TypeUtil.stringMetadata(cl.meta,
-          ":ts.type") ?? TypeUtil.stringMetadata(cl.meta, ":genes.type");
-        overrideType == "unknown";
       default:
         false;
     };
@@ -4337,28 +4676,38 @@ private class TsBoundaryPlanBuilder {
       case TLazy(resolveFn):
         unwrapDynamicIndexType(resolveFn(), depth + 1, followOverriddenTypedef);
       case TType(defRef, params):
-        final canCache = depth == 0
-          && params.length == 0
-          && !followOverriddenTypedef
-          && genNoDynamicIndex != null;
-        final path = canCache ? defRef.toString() : null;
-        if (path != null && genNoDynamicIndex.exists(path))
-          return null;
+        final cache = (depth == 0 && params.length == 0
+          && !followOverriddenTypedef) ? genNoDynamicIndex : null;
+        var cacheKey: Null<String> = null;
+        if (cache != null) {
+          final path = defRef.toString();
+          if (isUniqueTypedefPath(path)) {
+            cacheKey = path;
+            if (cache.exists(cacheKey))
+              return null;
+          }
+        }
         final def = defRef.get();
+        if (cache != null && cacheKey == null) {
+          cacheKey = declarationCacheKey(def);
+          if (cache.exists(cacheKey))
+            return null;
+        }
         final result = if (followOverriddenTypedef || !hasBaseTypeOverride(def))
           unwrapDynamicIndexType(TypeTools.applyTypeParameters(def.type,
             def.params, params),
           depth
           + 1, followOverriddenTypedef) else null;
-        if (result == null && path != null)
-          genNoDynamicIndex.set(path, true);
+        if (result == null && cacheKey != null)
+          cache.set(cacheKey, true);
         result;
       case TAbstract(abRef, params):
         final path = abRef.toString();
         if (path == "Int" || path == "Float" || path == "Bool"
           || path == "Void" || path == "Null"
           || path == "haxe.extern.EitherType"
-          || path == "genes.react.OneOf3" || path == "js.lib.Symbol"
+          || path == "genes.react.OneOf2" || path == "genes.react.OneOf3"
+          || path == "genes.react.OneOf4" || path == "js.lib.Symbol"
           || path == "haxe.Rest" || path == "haxe.extern.Rest")
           return null;
         final ab = abRef.get();
@@ -4385,10 +4734,28 @@ private class TsBoundaryPlanBuilder {
         inner == null ? true : isAnyTarget(inner, depth + 1);
       case TLazy(resolveFn):
         isAnyTarget(resolveFn(), depth + 1);
-      case TInst(clRef, _):
+      case TInst(clRef, params):
         final path = clRef.toString();
-        if (path == "String" || path == "Array")
-          return false;
+        if (isUniqueClassPath(path, params.length > 0)) {
+          if (path == "String" || path == "Array")
+            return false;
+          final cache = genAnyTarget;
+          if (cache != null) {
+            final key = 'I:' + path;
+            final cached = cache.get(key);
+            if (cached != null)
+              return cached;
+            final cl = clRef.get();
+            final overrideType = TypeUtil.stringMetadata(cl.meta,
+              ":ts.type") ?? TypeUtil.stringMetadata(cl.meta, ":genes.type");
+            final result = if (overrideType != null) overrideType == "any" else
+              cl.name.indexOf('<') > -1
+              || (cl.module != null
+                && StringTools.startsWith(cl.module, 'haxe.macro'));
+            cache.set(key, result);
+            return result;
+          }
+        }
         final cl = clRef.get();
         final overrideType = TypeUtil.stringMetadata(cl.meta,
           ":ts.type") ?? TypeUtil.stringMetadata(cl.meta, ":genes.type");
@@ -4396,22 +4763,33 @@ private class TsBoundaryPlanBuilder {
           cl.name.indexOf('<') > -1
           || (cl.module != null
             && StringTools.startsWith(cl.module, 'haxe.macro'));
-      case TEnum(etRef, _): final path = etRef.toString(); StringTools.startsWith(path,
-          'haxe.macro.') || {
+      case TEnum(etRef, _):
+        final path = etRef.toString();
+        if (isUniqueEnumPath(path)) StringTools.startsWith(path,
+          'haxe.macro.') else {
           final et = etRef.get();
           et.module != null && StringTools.startsWith(et.module, 'haxe.macro')
           ;
         };
       case TType(defRef, params):
-        final canCache = depth == 0 && params.length == 0
-          && genAnyTarget != null;
-        final cacheKey = canCache ? 'T:' + defRef.toString() : null;
-        if (cacheKey != null) {
-          final cached = genAnyTarget.get(cacheKey);
+        final cache = depth == 0 && params.length == 0 ? genAnyTarget : null;
+        var cacheKey: Null<String> = null;
+        if (cache != null) {
+          final path = defRef.toString();
+          if (isUniqueTypedefPath(path)) {
+            cacheKey = 'T:' + path;
+            final cached = cache.get(cacheKey);
+            if (cached != null)
+              return cached;
+          }
+        }
+        final def = defRef.get();
+        if (cache != null && cacheKey == null) {
+          cacheKey = 'T:' + declarationCacheKey(def);
+          final cached = cache.get(cacheKey);
           if (cached != null)
             return cached;
         }
-        final def = defRef.get();
         final overrideType = TypeUtil.stringMetadata(def.meta,
           ":ts.type") ?? TypeUtil.stringMetadata(def.meta, ":genes.type");
         final result = if (overrideType != null) overrideType == "any" else
@@ -4420,7 +4798,7 @@ private class TsBoundaryPlanBuilder {
           depth
           + 1);
         if (cacheKey != null)
-          genAnyTarget.set(cacheKey, result);
+          cache.set(cacheKey, result);
         result;
       case TAbstract(abRef, params):
         final path = abRef.toString();
@@ -4433,15 +4811,21 @@ private class TsBoundaryPlanBuilder {
         if (path == "haxe.extern.EitherType" && params.length == 2)
           return isAnyTarget(params[0], depth + 1)
             || isAnyTarget(params[1], depth + 1);
-        final canCache = depth == 0 && params.length == 0
-          && genAnyTarget != null;
-        final cacheKey = canCache ? 'A:' + path : null;
-        if (cacheKey != null) {
-          final cached = genAnyTarget.get(cacheKey);
+        final cache = depth == 0 && params.length == 0 ? genAnyTarget : null;
+        var cacheKey: Null<String> = null;
+        if (cache != null && isUniqueAbstractPath(path)) {
+          cacheKey = 'A:' + path;
+          final cached = cache.get(cacheKey);
           if (cached != null)
             return cached;
         }
         final ab = abRef.get();
+        if (cache != null && cacheKey == null) {
+          cacheKey = 'A:' + declarationCacheKey(ab);
+          final cached = cache.get(cacheKey);
+          if (cached != null)
+            return cached;
+        }
         final overrideType = TypeUtil.stringMetadata(ab.meta,
           ":ts.type") ?? TypeUtil.stringMetadata(ab.meta, ":genes.type");
         final result = if (overrideType != null) overrideType == "any" else
@@ -4450,7 +4834,7 @@ private class TsBoundaryPlanBuilder {
             ab.params, params), depth
           + 1);
         if (cacheKey != null)
-          genAnyTarget.set(cacheKey, result);
+          cache.set(cacheKey, result);
         result;
       case TAnonymous(anonRef):
         for (field in anonRef.get().fields)
@@ -4613,10 +4997,7 @@ private class TsBoundaryPlanBuilder {
   static function isExceptionUnwrapCallee(callee: TypedExpr): Bool {
     return switch erasedCastSource(callee).expr {
       case TField(receiver,
-        FInstance(_, _, field) | FStatic(_, field) | FAnon(field))
-        if (field.toString() == "unwrap"
-          && TypeUtil.classFieldName(field.get()) == "unwrap"):
-        isExceptionCaughtCall(receiver);
+        FInstance(_, _, field) | FStatic(_, field) | FAnon(field)): isExceptionCaughtCall(receiver) && TypeUtil.classFieldName(field.get()) == "unwrap";
       default:
         false;
     }
@@ -4975,7 +5356,7 @@ private class TsBoundaryPlanBuilder {
           || path == "genes.ts.Undefinable")
           return null;
         final cache = genExactUnionOverride;
-        if (cache != null) {
+        if (cache != null && isUniqueAbstractPath(path)) {
           final key = 'A:' + path + ':' + parameters.length;
           final cached = cache.get(key);
           if (cached != null)
@@ -4987,6 +5368,19 @@ private class TsBoundaryPlanBuilder {
           return matched ? parameters : null;
         }
         final declaration = reference.get();
+        if (cache != null) {
+          final key = 'A:'
+            + declarationCacheKey(declaration)
+            + ':'
+            + parameters.length;
+          final cached = cache.get(key);
+          if (cached != null)
+            return cached ? parameters : null;
+          final matched = declaration.meta.has(":genes.jsxUnion")
+            && isExactUnionTypeOverride(declaration.meta, parameters.length);
+          cache.set(key, matched);
+          return matched ? parameters : null;
+        }
         (declaration.meta.has(":genes.jsxUnion")
           && isExactUnionTypeOverride(declaration.meta,
             parameters.length)) ? parameters : null;
@@ -4994,9 +5388,37 @@ private class TsBoundaryPlanBuilder {
         if (parameters.length == 0)
           return null;
         final path = reference.toString();
-        if (path == "Array")
-          return null;
+        if (isUniqueClassPath(path, true)) {
+          if (path == "Array")
+            return null;
+          final cache = genExactUnionOverride;
+          if (cache != null) {
+            final key = 'I:' + path + ':' + parameters.length;
+            final cached = cache.get(key);
+            if (cached != null)
+              return cached ? parameters : null;
+            final declaration = reference.get();
+            final matched = declaration.meta.has(":genes.jsxUnion")
+              && isExactUnionTypeOverride(declaration.meta, parameters.length);
+            cache.set(key, matched);
+            return matched ? parameters : null;
+          }
+        }
         final declaration = reference.get();
+        final cache = genExactUnionOverride;
+        if (cache != null) {
+          final key = 'I:'
+            + declarationCacheKey(declaration)
+            + ':'
+            + parameters.length;
+          final cached = cache.get(key);
+          if (cached != null)
+            return cached ? parameters : null;
+          final matched = declaration.meta.has(":genes.jsxUnion")
+            && isExactUnionTypeOverride(declaration.meta, parameters.length);
+          cache.set(key, matched);
+          return matched ? parameters : null;
+        }
         (declaration.meta.has(":genes.jsxUnion")
           && isExactUnionTypeOverride(declaration.meta,
             parameters.length)) ? parameters : null;
@@ -5739,8 +6161,7 @@ private class TsBoundaryPlanBuilder {
     if (left == right)
       return true;
     final leftPath = left.toString();
-    final rightPath = right.toString();
-    if (leftPath == rightPath && (leftPath == "String" || leftPath == "Array"))
+    if (leftPath == right.toString() && isUniqueClassPath(leftPath, false))
       return true;
     final leftType = left.get();
     final rightType = right.get();
@@ -5751,11 +6172,56 @@ private class TsBoundaryPlanBuilder {
       return leftHost != null
         && leftHost == genes.TypeAccessor.hostGlobalName(rightType);
     }
+    if ((leftType.meta.has(":native") || rightType.meta.has(":native"))
+      && !sameDeclarationPos(leftType.pos, rightType.pos))
+      return false;
     if (!leftType.kind.match(KTypeParameter(_))
       && !rightType.kind.match(KTypeParameter(_)))
       return true;
     return typeParameterIdentity(TInst(left,
       [])) == typeParameterIdentity(TInst(right, []));
+  }
+
+  static inline function isExactStdAbstractPath(path: String): Bool {
+    return path == "Int"
+      || path == "Float"
+      || path == "Bool"
+      || path == "Void"
+      || path == "Null"
+      || path == "haxe.extern.EitherType";
+  }
+
+  static function sameDeclarationPos(left: Position, right: Position): Bool {
+    final lp = Context.getPosInfos(left);
+    final rp = Context.getPosInfos(right);
+    return lp.file == rp.file && lp.min == rp.min && lp.max == rp.max;
+  }
+
+  static function sameDeclarationIdentity(left: BaseType,
+      right: BaseType): Bool {
+    if (!sameBaseIdentity(left, right))
+      return false;
+    if (left.isPrivate != right.isPrivate)
+      return false;
+    if (left.meta.has(":native") || right.meta.has(":native"))
+      return sameDeclarationPos(left.pos, right.pos);
+    return true;
+  }
+
+  /**
+   * Builds a collision-free generation-local key for a declaration.
+   *
+   * Includes `module`, `pack`, and `name`, and appends source position for
+   * private or `@:native`-renamed declarations so sibling-module private types
+   * and same-module `@:native` twins never alias in caches.
+   */
+  public static function declarationCacheKey(base: BaseType): String {
+    final key = base.module + '#' + base.pack.join('.') + '.' + base.name;
+    if (base.isPrivate || base.meta.has(":native")) {
+      final p = Context.getPosInfos(base.pos);
+      return key + '@' + p.file + ':' + p.min + ':' + p.max;
+    }
+    return key;
   }
 
   static function sameBaseIdentity(left: BaseType, right: BaseType): Bool {
@@ -5807,6 +6273,8 @@ private class TsAssignabilityState {
 
   var anonIds: Null<ObjectMap<AnonType, Int>> = null;
   var nextAnonId = 0;
+  var monoIds: Null<ObjectMap<Ref<Null<Type>>, Int>> = null;
+  var nextMonoId = 0;
 
   public function new() {}
 
@@ -5831,7 +6299,15 @@ private class TsAssignabilityState {
       case TMono(r):
         final v = r.get();
         if (v == null) {
-          buf.add('M?');
+          if (monoIds == null)
+            monoIds = new ObjectMap();
+          var id = monoIds.get(r);
+          if (id == null) {
+            id = ++nextMonoId;
+            monoIds.set(r, id);
+          }
+          buf.add('M:');
+          buf.add(id);
           true;
         } else {
           writeTypeKey(v, buf, depth + 1, budget);
@@ -5845,20 +6321,44 @@ private class TsAssignabilityState {
         buf.add('>');
         ok;
       case TAbstract(ref, params):
+        final path = ref.toString();
         buf.add('A:');
-        buf.add(ref.toString());
+        if (path == "Int"
+          || path == "Float"
+          || path == "Bool"
+          || path == "Void"
+          || path == "Null"
+          || path == "haxe.extern.EitherType"
+          || TsBoundaryPlanBuilder.isUniqueAbstractPath(path))
+          buf.add(path);
+        else
+          buf.add(TsBoundaryPlanBuilder.declarationCacheKey(ref.get()));
         writeParamKeys(params, buf, depth + 1, budget);
       case TType(ref, params):
+        final path = ref.toString();
         buf.add('T:');
-        buf.add(ref.toString());
+        if (TsBoundaryPlanBuilder.isUniqueTypedefPath(path))
+          buf.add(path);
+        else
+          buf.add(TsBoundaryPlanBuilder.declarationCacheKey(ref.get()));
         writeParamKeys(params, buf, depth + 1, budget);
       case TEnum(ref, params):
+        final path = ref.toString();
         buf.add('E:');
-        buf.add(ref.toString());
+        if (TsBoundaryPlanBuilder.isUniqueEnumPath(path))
+          buf.add(path);
+        else
+          buf.add(TsBoundaryPlanBuilder.declarationCacheKey(ref.get()));
         writeParamKeys(params, buf, depth + 1, budget);
       case TInst(ref, params):
         final path = ref.toString();
-        if (params.length == 0 && path != "String" && path != "Array") {
+        if (TsBoundaryPlanBuilder.isUniqueClassPath(path, params.length > 0)) {
+          buf.add('C:');
+          buf.add(path);
+          return writeParamKeys(params, buf, depth + 1, budget);
+        }
+        final cl = ref.get();
+        if (params.length == 0 && cl.kind.match(KTypeParameter(_))) {
           final paramId = TsBoundaryPlanBuilder.typeParameterIdentity(type);
           if (paramId != null) {
             buf.add('P:');
@@ -5867,7 +6367,7 @@ private class TsAssignabilityState {
           }
         }
         buf.add('C:');
-        buf.add(path);
+        buf.add(TsBoundaryPlanBuilder.declarationCacheKey(cl));
         writeParamKeys(params, buf, depth + 1, budget);
       case TAnonymous(ref):
         final anon = ref.get();
@@ -5897,7 +6397,8 @@ private class TsAssignabilityState {
   }
 
   function writeParamKeys(params: Array<Type>, buf: StringBuf, depth: Int,
-      budget: {remaining: Int
+      budget: {
+      remaining: Int
     }): Bool {
     if (params.length == 0)
       return true;
