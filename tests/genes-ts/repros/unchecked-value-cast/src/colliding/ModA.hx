@@ -1,0 +1,21 @@
+package colliding;
+
+private typedef Hidden = Dynamic;
+
+@:native("SameNativeTwin")
+@:ts.type("unknown")
+extern class NativeUnknown {}
+
+@:native("SameNativeTwin")
+extern class NativePlain {}
+
+@:native("String")
+@:ts.type("unknown")
+extern class NativeStringUnknown {}
+
+class ModA {
+  public static var dynamicHidden: Hidden = null;
+  public static var nativeUnknown: NativeUnknown;
+  public static var nativePlain: NativePlain;
+  public static var nativeStringUnknown: NativeStringUnknown;
+}

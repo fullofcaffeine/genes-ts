@@ -42,6 +42,8 @@ assert.equal(probe.castOneOf2Downcast(child), child);
 assert.deepEqual(probe.keepAssignableDependencyList([child]), [child]);
 assert.equal(probe.keepAssignableOneOf2(child), child);
 assert.equal(probe.keepAssignableReorderedEither("ok"), "ok");
+assert.equal(probe.castNarrowedNullOpaqueString("opaque"), "opaque");
+assert.equal(probe.castNarrowedNullOpaqueString(null), "fallback");
 assert.equal(probe.keepAssignableNumeric(7), 7);
 assert.equal(probe.keepDynamicSource("dyn"), "dyn");
 assert.equal(probe.castUnrelatedPrimitive("42"), "42");

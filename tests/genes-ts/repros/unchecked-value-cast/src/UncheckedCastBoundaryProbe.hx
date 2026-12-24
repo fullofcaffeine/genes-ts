@@ -1,7 +1,10 @@
 #if macro
+import genes.TypeReferenceCollector;
 import genes.ts.TsBoundaryPlan;
+import genes.ts.TsBoundaryPlan.TsBoundaryRelation;
 import haxe.macro.Context;
 import haxe.macro.Expr;
+import haxe.macro.Type;
 #end
 
 /** Checks the unchecked-cast compatibility relation directly in macro context. */
@@ -238,6 +241,191 @@ class UncheckedCastBoundaryProbe {
       arrayParentExpr))
       Context.error("Exact mutable Array<ParentTarget> must remain assignable to Array<ParentTarget>",
         Context.currentPos());
+
+    // Rest -> Array invariance and ReadOnlyArray covariance
+    final restChildExpr = Context.typeExpr(macro(null : haxe.Rest<UncheckedCastProbe.ChildTarget>));
+    final restParentExpr = Context.typeExpr(macro(null : haxe.Rest<UncheckedCastProbe.ParentTarget>));
+    final readOnlyParentType = Context.typeof(macro(null : haxe.ds.ReadOnlyArray<UncheckedCastProbe.ParentTarget>));
+    final readOnlyChildType = Context.typeof(macro(null : haxe.ds.ReadOnlyArray<UncheckedCastProbe.ChildTarget>));
+    final readOnlyParentExpr = Context.typeExpr(macro(null : haxe.ds.ReadOnlyArray<UncheckedCastProbe.ParentTarget>));
+    if (TsBoundaryPlan.isUncheckedCastCompatible(arrayParentType,
+      restChildExpr))
+      Context.error("Rest<ChildTarget> must not be covariantly assignable to mutable Array<ParentTarget>",
+        Context.currentPos());
+    if (!TsBoundaryPlan.isUncheckedCastCompatible(arrayParentType,
+      restParentExpr))
+      Context.error("Exact Rest<ParentTarget> must remain assignable to Array<ParentTarget>",
+        Context.currentPos());
+    if (!TsBoundaryPlan.isUncheckedCastCompatible(readOnlyParentType,
+      readOnlyChildExpr))
+      Context.error("ReadOnlyArray<ChildTarget> must be covariantly assignable to ReadOnlyArray<ParentTarget>",
+        Context.currentPos());
+    if (TsBoundaryPlan.isUncheckedCastCompatible(readOnlyChildType,
+      readOnlyParentExpr))
+      Context.error("ReadOnlyArray<ParentTarget> must not downcast to ReadOnlyArray<ChildTarget>",
+        Context.currentPos());
+
+    // P1: @:ts.type("unknown") abstract OpaqueString(String) must never peel
+    // to String via isCompilerAbstractRepresentationCast (even when non-null).
+    final stringType = Context.typeof(macro("" : String));
+    final opaqueExpr = Context.typeExpr(macro(null : UncheckedCastProbe.OpaqueString));
+    if (TsBoundaryPlan.isUncheckedCastCompatible(stringType, opaqueExpr))
+      Context.error("@:ts.type(\"unknown\") abstract OpaqueString(String) must not be assignable to String",
+        Context.currentPos());
+
+    // P2: Colliding sibling-module private typedefs and same-module @:native
+    // twins (including `@:native("String")`) must not pollute generation-local
+    // caches or alias in identity checks, even with positive path whitelists.
+    final modADynamicExpr = Context.typeExpr(macro colliding.ModA.dynamicHidden);
+    final modBIntExpr = Context.typeExpr(macro colliding.ModB.intHidden);
+    final modADynamicType = modADynamicExpr.t;
+    final modBIntType = modBIntExpr.t;
+    final nativeUnknownExpr = Context.typeExpr(macro colliding.ModA.nativeUnknown);
+    final nativePlainExpr = Context.typeExpr(macro colliding.ModA.nativePlain);
+    final nativeStringUnknownExpr = Context.typeExpr(macro colliding.ModA.nativeStringUnknown);
+    final probeClassType = Context.typeof(macro(null : UncheckedCastProbe));
+    final unwrapped = genes.incremental.ModuleFingerprint.unwrapTypes([
+      stringType,
+      probeClassType,
+      modADynamicType,
+      modBIntType,
+      nativeUnknownExpr.t,
+      nativePlainExpr.t,
+      nativeStringUnknownExpr.t
+    ]);
+    TsBoundaryPlan.startGeneration(unwrapped);
+    if (!TsBoundaryPlan.isUniqueClassPath("UncheckedCastProbe", false))
+      Context.error("Expected unique public root class UncheckedCastProbe to enter positive whitelist",
+        Context.currentPos());
+    if (TsBoundaryPlan.isUniqueClassPath("String", false))
+      Context.error("Expected String to be excluded from positive whitelist when @:native(\"String\") exists",
+        Context.currentPos());
+    if (TsBoundaryPlan.isUniqueClassPath("SameNativeTwin", false))
+      Context.error("Expected @:native(\"SameNativeTwin\") to be excluded from positive whitelist",
+        Context.currentPos());
+    if (TsBoundaryPlan.isUncheckedCastCompatible(targetClass,
+      modADynamicExpr) != expectDynamicCompatible)
+      Context.error("colliding.ModA private Dynamic typedef must match Dynamic assignability",
+        Context.currentPos());
+    if (TsBoundaryPlan.isUncheckedCastCompatible(targetClass, modBIntExpr))
+      Context.error("colliding.ModB private Int typedef must not inherit ModA Dynamic cache entry",
+        Context.currentPos());
+    if (TsBoundaryPlan.isUncheckedCastCompatible(modBIntType,
+      modADynamicExpr) != expectDynamicCompatible)
+      Context.error("ModA Dynamic typedef vs ModB Int typedef must match Dynamic assignability",
+        Context.currentPos());
+    if (TsBoundaryPlan.isUncheckedCastCompatible(nativePlainExpr.t,
+      nativeUnknownExpr))
+      Context.error("@:native(\"SameNativeTwin\") @:ts.type(\"unknown\") must not alias plain twin",
+        Context.currentPos());
+    if (TsBoundaryPlan.isUncheckedCastCompatible(stringType,
+      nativeStringUnknownExpr))
+      Context.error("@:native(\"String\") @:ts.type(\"unknown\") must not alias built-in String",
+        Context.currentPos());
+    if (TsBoundaryPlan.compareTypes(stringType,
+      nativeStringUnknownExpr.t) != Incompatible)
+      Context.error("@:native(\"String\") @:ts.type(\"unknown\") must remain Incompatible with String in compareTypes",
+        Context.currentPos());
+    TsBoundaryPlan.resetGeneration();
+
+    // P3: Unbound TMono must fail closed in compareTypes (never Identical).
+    final unboundMono = Type.TMono({
+      get: () -> null,
+      toString: () -> "Unknown<0>"
+    });
+    if (TsBoundaryPlan.compareTypes(unboundMono, unboundMono) != Incompatible)
+      Context.error("Unbound TMono compared to itself must remain Incompatible in compareBoundaryTypes",
+        Context.currentPos());
+
+    // P2: TypeReferenceCollector must terminate on cyclic inline TAnonymous
+    // through Array<Self> and collect leaf imports past depth 64 in deep
+    // EitherType chains without truncation.
+    final pos = Context.currentPos();
+    final crossTargetType = Context.typeof(macro(null : UncheckedCastCrossModule.CrossTarget));
+    final arrayClassRef = switch Context.typeof(macro([] : Array<Int>)) {
+      case TInst(r, _): r;
+      default:
+        Context.error("Expected Array<Int> to be TInst", pos);
+        null;
+    };
+    final templateFields = switch Context.typeof(macro({
+      self: ([] : Array<Int>),
+      marker: (null : UncheckedCastCrossModule.CrossTarget)
+    })) {
+      case TAnonymous(r): r.get().fields;
+      default:
+        Context.error("Expected template anonymous structure", pos);
+        [];
+    };
+    final cyclicFields: Array<ClassField> = [];
+    final cyclicAnon: AnonType = {fields: cyclicFields, status: AClosed};
+    final cyclicRef: Ref<AnonType> = {
+      get: () -> cyclicAnon,
+      toString: () -> "{self: Array<Self>, marker: CrossTarget}"
+    };
+    final cyclicType = Type.TAnonymous(cyclicRef);
+    for (field in templateFields) {
+      if (field.name == "self") {
+        cyclicFields.push({
+          name: field.name,
+          type: Type.TInst(arrayClassRef, [cyclicType]),
+          isPublic: field.isPublic,
+          isExtern: field.isExtern,
+          isFinal: field.isFinal,
+          isAbstract: field.isAbstract,
+          params: field.params,
+          meta: field.meta,
+          kind: field.kind,
+          expr: field.expr,
+          pos: field.pos,
+          doc: field.doc,
+          overloads: field.overloads
+        });
+      } else {
+        cyclicFields.push(field);
+      }
+    }
+    var sawCyclicCrossTarget = false;
+    final cyclicCollector = new TypeReferenceCollector((mt, _, _) -> {
+      switch mt {
+        case TClassDecl(r) if (r.get().name == "CrossTarget"):
+          sawCyclicCrossTarget = true;
+        default:
+      }
+    });
+    cyclicCollector.collect(cyclicType, "probe.cyclic-anon", pos);
+    if (!sawCyclicCrossTarget)
+      Context.error("TypeReferenceCollector failed to collect sibling import from cyclic inline TAnonymous",
+        pos);
+
+    final eitherRef = switch Context.typeof(macro(null : haxe.extern.EitherType<Int,
+      String>)) {
+      case TAbstract(r, _): r;
+      default:
+        Context.error("Expected EitherType to be TAbstract", pos);
+        null;
+    };
+    final nullRef = switch Context.typeof(macro(null : Null<Int>)) {
+      case TAbstract(r, _): r;
+      default:
+        Context.error("Expected Null<Int> to be TAbstract", pos);
+        null;
+    };
+    var deepChain: Type = Type.TAbstract(nullRef, [crossTargetType]);
+    for (_ in 0...70)
+      deepChain = Type.TAbstract(eitherRef, [intType, deepChain]);
+    var sawDeepCrossTarget = false;
+    final deepCollector = new TypeReferenceCollector((mt, _, _) -> {
+      switch mt {
+        case TClassDecl(r) if (r.get().name == "CrossTarget"):
+          sawDeepCrossTarget = true;
+        default:
+      }
+    });
+    deepCollector.collect(deepChain, "probe.deep-either", pos);
+    if (!sawDeepCrossTarget)
+      Context.error("TypeReferenceCollector truncated CrossTarget import inside 70-deep EitherType chain",
+        pos);
 
     return macro null;
   }

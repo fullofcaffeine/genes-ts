@@ -1570,9 +1570,8 @@ private final class TsNarrowingPlanBuilder {
   static function mapIteratorNextOrigin(expression: TypedExpr,
       state: TsNarrowingState): Null<TsNarrowValueIdentity> {
     return switch unwrap(expression).expr {
-      case TCall({expr: TField({expr: TLocal(iterator)}, field)}, [])
-        if (fieldAccessHasName(field, "next")):
-        state.iteratorOrigin(iterator.id);
+      case TCall({expr: TField({expr: TLocal(iterator)}, field)}, []): final origin = state.iteratorOrigin(iterator.id); origin != null && fieldAccessHasName(field,
+          "next") ? origin : null;
       default: null;
     }
   }
@@ -1584,23 +1583,64 @@ private final class TsNarrowingPlanBuilder {
       sourceExpression.pos);
   }
 
+  static function mightBeMapReceiverType(type: Type, depth = 0): Bool {
+    if (depth > 8)
+      return true;
+    return switch type {
+      case TInst(ref, params):
+        final path = ref.toString();
+        if (genes.ts.TsBoundaryPlan.isUniqueClassPath(path,
+          params.length > 0)) {
+          if (path == "String" || path == "Array")
+            return false;
+          return genes.ts.TsBoundaryPlan.cachedIsMapClass(path, ref,
+            params.length > 0);
+        }
+        TsNarrowingPlan.mapValueType(type) != null;
+      case TAbstract(ref, [inner]) if (ref.toString() == "Null"):
+        mightBeMapReceiverType(inner, depth + 1);
+      case TType(ref, []):
+        final path = ref.toString();
+        if (genes.ts.TsBoundaryPlan.isUniqueTypedefPath(path))
+          genes.ts.TsBoundaryPlan.cachedIsMapTypedef(path, ref) else
+          mightBeMapReceiverType(ref.get()
+          .type, depth
+          + 1);
+      case TType(ref, params):
+        final def = ref.get();
+        mightBeMapReceiverType(def.type.applyTypeParameters(def.params,
+          params), depth
+          + 1);
+      case TMono(ref): final inner = ref.get(); inner != null && mightBeMapReceiverType(inner,
+          depth
+          + 1);
+      case TLazy(resolve):
+        mightBeMapReceiverType(resolve(), depth + 1);
+      default:
+        false;
+    };
+  }
+
   static function callEffects(expression: TypedExpr): Array<TsNarrowInvalidation> {
     return switch unwrap(expression).expr {
       case TCall({expr: TField(mapExpression, field)}, arguments)
-        if ((arguments.length == 1 && fieldAccessHasName(field, "remove"))
-          || (arguments.length == 0 && fieldAccessHasName(field, "clear"))):
+        if (arguments.length <= 1 && mightBeMapReceiverType(mapExpression.t)):
         final map = stableValue(mapExpression);
         if (map == null) {
           TsNarrowFlow.EMPTY_EFFECTS;
-        } else if (arguments.length == 1) {
+        } else if (arguments.length == 1 && fieldAccessHasName(field,
+          "remove")) {
           final key = stableValue(arguments[0]);
           [
             new TsNarrowInvalidation(key == null ? MapEntryPossiblyRemoved(map) : MapEntryRemoved(map,
               key),
               expression.pos)
           ];
-        } else {
+        } else if (arguments.length == 0 && fieldAccessHasName(field,
+          "clear")) {
           [new TsNarrowInvalidation(MapCleared(map), expression.pos)];
+        } else {
+          TsNarrowFlow.EMPTY_EFFECTS;
         }
       default: TsNarrowFlow.EMPTY_EFFECTS;
     }
@@ -1668,8 +1708,7 @@ private final class TsNarrowingPlanBuilder {
     return switch field {
       case FInstance(_, _, reference) | FStatic(_, reference) |
         FAnon(reference):
-        if (reference.toString() == expected)
-          TypeUtil.classFieldName(reference.get()) == expected else false;
+        TypeUtil.classFieldName(reference.get()) == expected;
       case FDynamic(name): name == expected;
       default: false;
     }

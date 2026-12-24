@@ -312,7 +312,6 @@ class Generator {
     // pass records no witness of the module that holds it (see
     // `IncrementalShadow.startRerun`).
     TypeUtil.startGenerationNames();
-    genes.ts.TsBoundaryPlan.startGeneration();
     if (!rerun)
       ModuleDirectivePlan.validate();
     // With `-D genes.compile_stage_profile`, `haxe --times` splits the
@@ -489,6 +488,7 @@ class Generator {
     #end
     IncrementalShadow.inventory(api.types, exposedByModule, output,
       unwrappedApi);
+    genes.ts.TsBoundaryPlan.startGeneration(unwrappedApi, rerun);
     #if genes.compile_stage_profile
     endInventoryShadowTimer();
     final endInventoryModulesTimer = planTimer('genes.plan.inventory.modules');
