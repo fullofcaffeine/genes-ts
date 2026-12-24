@@ -3154,6 +3154,8 @@ class ModuleRequest {
         switch type {
           case TInst(reference, _):
             final cls = reference.get();
+            if (genes.WarmExternWrapperGuard.isClassPruned(cls))
+              continue;
             final module = cls.module;
             registerModule(module, type, cls.pos, cls.isExtern);
             ModuleFingerprint.recordClassRefName(classNamesByRef,
@@ -3455,7 +3457,8 @@ class ModuleRequest {
           final profileStart = haxe.Timer.stamp();
           for (module => list in grouped) {
             final epochs = GenerationChangeSet.epochs(module);
-            final cached = sameKey ? dependencyCache.get(module) : null;
+            final hasWrapper = hasExternWrapper(list);
+            final cached = (sameKey && !hasWrapper) ? dependencyCache.get(module) : null;
             if (cached != null && epochs.length > 0 && cached.epochs == epochs) {
               requestDependencies.set(module, cached.dependencies);
               continue;
@@ -3463,7 +3466,7 @@ class ModuleRequest {
             final deps = DceStdUses.dependenciesOf(module, list,
               DceStdUses.sourceText(moduleFiles.get(module)));
             requestDependencies.set(module, deps);
-            if (epochs.length > 0)
+            if (epochs.length > 0 && !hasWrapper)
               dependencyCache.set(module, {epochs: epochs, dependencies: deps});
           }
           profileSeconds += haxe.Timer.stamp() - profileStart;
@@ -8268,7 +8271,8 @@ class ModuleRequest {
       switch type {
         case TInst(reference, _):
           final cls = reference.get();
-          if (cls.kind.match(KTypeParameter(_)))
+          if (cls.kind.match(KTypeParameter(_))
+            || genes.WarmExternWrapperGuard.isClassPruned(cls))
             continue;
           buffer.add('class '
             + TypeUtil.baseTypeFullName(cls)
