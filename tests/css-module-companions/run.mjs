@@ -541,78 +541,177 @@ function preparedRevisionDigest(prepared) {
   });
 }
 
+function writeWarmBuildHxml(root) {
+  writeFileSync(
+    path.join(root, "build.hxml"),
+    [
+      path.join(root, "genes-extraParams.hxml"),
+      `-cp ${path.join(root, "genes-src")}`,
+      `-cp ${path.join(root, "helder-src")}`,
+      `-cp ${path.join(root, "src")}`,
+      "-main app.Entry",
+      "-D genes.ts",
+      "-D js-source-map",
+      "-D no-deprecation-warnings",
+      "-D js-es=6",
+      "-dce full",
+      "-debug",
+      "",
+    ].join("\n"),
+  );
+}
+
+function assertPublishedSourceMapsResolveInsideProject(projectRoot, outputRoot) {
+  let mapCount = 0;
+  const walk = (directory) => {
+    for (const name of readdirSync(directory).sort()) {
+      const absolute = path.join(directory, name);
+      const stats = lstatSync(absolute);
+      assert.equal(stats.isSymbolicLink(), false, absolute);
+      if (stats.isDirectory()) {
+        walk(absolute);
+        continue;
+      }
+      if (!name.endsWith(".map")) continue;
+      mapCount += 1;
+      const parsed = JSON.parse(readFileSync(absolute, "utf8"));
+      assert.equal(parsed.version, 3, `${absolute} must be a v3 source map`);
+      assert.equal(Array.isArray(parsed.sources), true, `${absolute} has sources`);
+      for (const source of parsed.sources) {
+        if (source === null || source.startsWith("haxe://classpath/")) continue;
+        assert.equal(path.isAbsolute(source), false, `${absolute} leaked absolute source ${source}`);
+        assert.equal(
+          source.includes(".genes") || source.includes("candidates"),
+          false,
+          `${absolute} leaked private candidate path ${source}`,
+        );
+        const resolved = path.resolve(path.dirname(absolute), source);
+        const fromProject = path.relative(projectRoot, resolved);
+        assert.equal(
+          fromProject.length > 0 &&
+            fromProject !== ".." &&
+            !fromProject.startsWith(`..${path.sep}`) &&
+            !path.isAbsolute(fromProject),
+          true,
+          `${absolute} source ${source} resolved outside projectRoot to ${resolved}`,
+        );
+        assert.equal(
+          existsSync(resolved) && lstatSync(resolved).isFile(),
+          true,
+          `${absolute} source ${source} must resolve to an existing file at ${resolved}`,
+        );
+      }
+    }
+  };
+  walk(outputRoot);
+  assert.ok(mapCount > 0, "expected at least one published source map");
+}
+
 async function isolatedColdSnapshot({
   projectRoot,
   expectedKeys,
   executable,
   validationRoot,
 }) {
-  const prepared = await prepareWarmRevision(projectRoot, expectedKeys);
-  // Match the session candidate's directory depth. Source maps are relative to
-  // the generated module, so an equally deep isolated build should have the
-  // exact same portable source names without copying the live nonce.
-  const coldRoot = path.join(
-    projectRoot,
-    ".cold/dev/candidates/revision-cold",
+  // Published development-session source maps anchor relative source paths to
+  // the public output directory (`src-gen/`) and map published prepared
+  // companions to their public paths (`generated-haxe/`, genes-f8vc.16).
+  // Compile a completely isolated copy of the project directly into `src-gen/`
+  // with plain `-D genes.output` so every published byte, source maps included,
+  // must match a direct cold Haxe build.
+  const coldProjectRoot = realpathSync.native(
+    mkdtempSync(path.join(os.tmpdir(), "genes-css-cold-")),
   );
-  const preparedRoot = coldRoot;
-  const outputRoot = path.join(coldRoot, "output");
-  const haxeTarget = path.join(coldRoot, "haxe-target/compiler.js");
-  const publicRoot = path.join(coldRoot, "public");
-  rmSync(path.join(projectRoot, ".cold"), { recursive: true, force: true });
-  for (const file of prepared.files) {
-    const target = path.join(preparedRoot, ...file.relativePath.split("/"));
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, file.content, { mode: file.mode ?? 0o644 });
+  try {
+    for (const dir of ["src", "styles", "genes-src", "helder-src"]) {
+      cpSync(path.join(projectRoot, dir), path.join(coldProjectRoot, dir), {
+        recursive: true,
+      });
+    }
+    copyFileSync(
+      path.join(projectRoot, "genes-extraParams.hxml"),
+      path.join(coldProjectRoot, "genes-extraParams.hxml"),
+    );
+    writeWarmBuildHxml(coldProjectRoot);
+    const prepared = await prepareWarmRevision(coldProjectRoot, expectedKeys);
+    const preparedStageRoot = path.join(coldProjectRoot, ".prepared");
+    const outputRoot = path.join(coldProjectRoot, "src-gen");
+    const haxeTarget = path.join(coldProjectRoot, ".haxe-target/compiler.js");
+    for (const file of prepared.files) {
+      const staged = path.join(preparedStageRoot, ...file.relativePath.split("/"));
+      mkdirSync(path.dirname(staged), { recursive: true });
+      writeFileSync(staged, file.content, { mode: file.mode ?? 0o644 });
+      if (
+        file.publishPath !== undefined &&
+        prepared.classPaths.some(
+          (classPath) =>
+            file.publishPath === classPath ||
+            file.publishPath.startsWith(`${classPath}/`),
+        )
+      ) {
+        const companionTarget = path.join(
+          coldProjectRoot,
+          ...file.publishPath.split("/"),
+        );
+        mkdirSync(path.dirname(companionTarget), { recursive: true });
+        writeFileSync(companionTarget, file.content, {
+          mode: file.mode ?? 0o644,
+        });
+      }
+    }
+    mkdirSync(outputRoot, { recursive: true });
+    mkdirSync(path.dirname(haxeTarget), { recursive: true });
+    execFileSync(
+      executable,
+      [
+        "build.hxml",
+        "--js",
+        haxeTarget,
+        ...prepared.classPaths.flatMap((classPath) => [
+          "-cp",
+          path.join(coldProjectRoot, ...classPath.split("/")),
+        ]),
+        "-D",
+        `genes.tooling.prepared=${preparedRevisionDigest(prepared)}`,
+        "-D",
+        `genes.output=${path.join(outputRoot, "index.ts")}`,
+      ],
+      { cwd: coldProjectRoot, stdio: "pipe" },
+    );
+    const generatedFiles = fileViews(outputRoot, "src-gen");
+    const extraFiles = [];
+    for (const file of prepared.files) {
+      if (file.publishPath === undefined) continue;
+      const source = path.join(preparedStageRoot, ...file.relativePath.split("/"));
+      const target = path.join(coldProjectRoot, ...file.publishPath.split("/"));
+      mkdirSync(path.dirname(target), { recursive: true });
+      copyFileSync(source, target);
+      extraFiles.push({
+        logicalPath: file.publishPath,
+        physicalPath: target,
+        digest: sha256(readFileSync(target)),
+      });
+    }
+    const receipt = await validateWarmTree(
+      {
+        entryLogicalPath: "src-gen/index.ts",
+        files: generatedFiles,
+        extraFiles,
+      },
+      validationRoot,
+    );
+    const receiptFile = path.join(
+      coldProjectRoot,
+      "generated-haxe/host-agreement.json",
+    );
+    mkdirSync(path.dirname(receiptFile), { recursive: true });
+    writeFileSync(receiptFile, receipt, "utf8");
+    return {
+      snapshot: snapshotFiles(coldProjectRoot, ["src-gen", "generated-haxe"]),
+    };
+  } finally {
+    rmSync(coldProjectRoot, { recursive: true, force: true });
   }
-  mkdirSync(outputRoot, { recursive: true });
-  mkdirSync(path.dirname(haxeTarget), { recursive: true });
-  execFileSync(
-    executable,
-    [
-      "build.hxml",
-      "--js",
-      haxeTarget,
-      ...prepared.classPaths.flatMap((classPath) => [
-        "-cp",
-        path.join(preparedRoot, ...classPath.split("/")),
-      ]),
-      "-D",
-      `genes.tooling.prepared=${preparedRevisionDigest(prepared)}`,
-      "-D",
-      `genes.output=${path.join(outputRoot, "index.ts")}`,
-    ],
-    { cwd: projectRoot, stdio: "pipe" },
-  );
-  cpSync(outputRoot, path.join(publicRoot, "src-gen"), { recursive: true });
-  const extraFiles = [];
-  for (const file of prepared.files) {
-    if (file.publishPath === undefined) continue;
-    const source = path.join(preparedRoot, ...file.relativePath.split("/"));
-    const target = path.join(publicRoot, ...file.publishPath.split("/"));
-    mkdirSync(path.dirname(target), { recursive: true });
-    copyFileSync(source, target);
-    extraFiles.push({
-      logicalPath: file.publishPath,
-      physicalPath: target,
-      digest: sha256(readFileSync(target)),
-    });
-  }
-  const receipt = await validateWarmTree(
-    {
-      entryLogicalPath: "src-gen/index.ts",
-      files: fileViews(outputRoot, "src-gen"),
-      extraFiles,
-    },
-    validationRoot,
-  );
-  const receiptFile = path.join(publicRoot, "generated-haxe/host-agreement.json");
-  mkdirSync(path.dirname(receiptFile), { recursive: true });
-  writeFileSync(receiptFile, receipt, "utf8");
-  return {
-    root: publicRoot,
-    snapshot: snapshotFiles(publicRoot, ["src-gen", "generated-haxe"]),
-  };
 }
 
 async function validateWarmTree(tree, validationRoot) {
@@ -704,23 +803,7 @@ async function exerciseWarmCssModuleSession() {
       css,
       ".card { border: 1px solid; }\n.title { font-weight: 700; }\n",
     );
-    writeFileSync(
-      path.join(projectRoot, "build.hxml"),
-      [
-        path.join(projectRoot, "genes-extraParams.hxml"),
-        `-cp ${genesSourceRoot}`,
-        `-cp ${helderCopyRoot}`,
-        `-cp ${sourceRoot}`,
-        "-main app.Entry",
-        "-D genes.ts",
-        "-D js-source-map",
-        "-D no-deprecation-warnings",
-        "-D js-es=6",
-        "-dce full",
-        "-debug",
-        "",
-      ].join("\n"),
-    );
+    writeWarmBuildHxml(projectRoot);
 
     let recoveryChecks = 0;
     const sessionOptions = {
@@ -828,6 +911,10 @@ async function exerciseWarmCssModuleSession() {
       );
     };
     const expectColdMatch = async () => {
+      assertPublishedSourceMapsResolveInsideProject(
+        projectRoot,
+        path.join(projectRoot, "src-gen"),
+      );
       const publicMap = JSON.parse(
         readFileSync(path.join(projectRoot, "src-gen/app/Card.ts.map"), "utf8"),
       );
@@ -835,6 +922,11 @@ async function exerciseWarmCssModuleSession() {
         publicMap.sources.includes("../../generated-haxe/app/CardStyles.hx"),
         true,
         "the source map names the stable public companion path",
+      );
+      assert.equal(
+        publicMap.sources.includes("../../src/app/Card.hx"),
+        true,
+        "the source map anchors authored sources to the published output directory",
       );
       assert.equal(
         JSON.stringify(publicMap).includes("/.genes/dev/candidates/"),

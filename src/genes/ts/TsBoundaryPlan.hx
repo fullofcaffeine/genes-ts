@@ -987,6 +987,12 @@ private class TsBoundaryPlanBuilder {
           && isRedundantFieldReceiverCast(expression, receiver, field);
         visit(receiver, null, currentReturn, sourceReturn, null,
           receiverAlreadySatisfiesField);
+      case TArray(receiver, index):
+        final receiverAlreadySatisfiesIndex = !forWriteTarget
+          && isRedundantDynamicIndexReceiverCast(receiver, index);
+        visit(receiver, null, currentReturn, sourceReturn, null,
+          receiverAlreadySatisfiesIndex);
+        visit(index, null, currentReturn, sourceReturn);
       default:
         genes.incremental.RequestMeasure.plannerNode();
         expression.iter(child -> visit(child, null, currentReturn,
@@ -2371,6 +2377,11 @@ private class TsBoundaryPlanBuilder {
         fieldRef.get();
       case FClosure(owner, fieldRef) if (owner != null):
         fieldRef.get();
+      case FAnon(fieldRef):
+        if (isRedundantEs6StringMethodReceiverCast(fieldExpr, receiver,
+          fieldRef.get()))
+          return true;
+        null;
       default:
         null;
     };
@@ -2416,6 +2427,51 @@ private class TsBoundaryPlanBuilder {
           sourceRet);
       default:
         isTypeScriptTypeAssignable(fieldExpr.t, sourceEntry.type, false, 0);
+    };
+  }
+
+  /**
+   * Returns true for Haxe's `-D js-es=6` inlined `StringTools.startsWith` /
+   * `StringTools.endsWith` pattern `(cast s).startsWith(prefix)` where `s` is
+   * already a non-null `String` (`string` in TypeScript ES2015+ lib exposes
+   * `startsWith(searchString: string, position?: number): boolean` and
+   * `endsWith(searchString: string, endPosition?: number): boolean`).
+   */
+  function isRedundantEs6StringMethodReceiverCast(fieldExpr: TypedExpr,
+      receiver: TypedExpr, targetField: ClassField): Bool {
+    if (targetField.meta.has(":ts.type") || targetField.meta.has(":genes.type"))
+      return false;
+    final methodName = TypeUtil.classFieldName(targetField);
+    if (methodName != "startsWith" && methodName != "endsWith")
+      return false;
+    final source = erasedCastSource(receiver);
+    final sourceNullish = NullishContract.forType(source.t);
+    if (sourceNullish.explicitUndefined || sourceNullish.unknownBoundary)
+      return false;
+    if (sourceNullish.haxeAllowsNull && !isKnownNonNull(receiver))
+      return false;
+    final nonNullSourceType = sourceNullish.haxeAllowsNull ? stripAllHaxeNull(source.t) : source.t;
+    final sourceShell = resolveProjectionShell(nonNullSourceType);
+    final isStringReceiver = sourceShell != null && switch sourceShell {
+      case TInst(_.get() => {pack: [], name: "String"}, _): true;
+      default: false;
+    };
+    if (!isStringReceiver)
+      return false;
+    return switch resolve(fieldExpr.t) {
+      case TFun(args, ret) if (args.length == 1): final argShell = resolveProjectionShell(args[0].t); final argIsString = !NullishContract.forType(args[0].t)
+          .haxeAllowsNull && argShell != null
+          && switch argShell {
+            case TInst(_.get() => {pack: [], name: "String"}, _): true;
+            default: false;
+          }; final retShell = resolveProjectionShell(ret); final retIsBool = !NullishContract.forType(ret)
+          .haxeAllowsNull && retShell != null
+          && switch retShell {
+            case TAbstract(_.get() => {pack: [], name: "Bool"}, _): true;
+            default: false;
+          }; argIsString && retIsBool;
+      default:
+        false;
     };
   }
 
@@ -2596,6 +2652,10 @@ private class TsBoundaryPlanBuilder {
 
   static function closedEnumAbstractContainsConstant(ab: AbstractType,
       c: TConstant): Bool {
+    final overrideType = TypeUtil.stringMetadata(ab.meta,
+      ":ts.type") ?? TypeUtil.stringMetadata(ab.meta, ":genes.type");
+    if (overrideType != null)
+      return literalUnionTextContainsConstant(overrideType, c);
     final rendered = switch c {
       case TString(s): haxe.Json.stringify(s);
       case TInt(i): Std.string(i);
@@ -2609,9 +2669,252 @@ private class TsBoundaryPlanBuilder {
     final cached = SignatureCache.getEnumAbstractTsType(ab);
     if (cached == null)
       return false;
-    for (part in cached.split(" | "))
-      if (StringTools.trim(part) == rendered)
-        return true;
+    return literalUnionTextContainsConstant(cached, c);
+  }
+
+  /**
+   * Reports whether a rendered TypeScript literal union (either emitted by
+   * `TypeEmitter` with double quotes or authored in `@:ts.type` with single
+   * quotes) contains the exact constant `c`.
+   */
+  static function literalUnionTextContainsConstant(unionText: String,
+      c: TConstant): Bool {
+    var start = 0;
+    var quote = 0;
+    var index = 0;
+    while (index <= unionText.length) {
+      final atEnd = index == unionText.length;
+      final code = atEnd ? 0 : StringTools.fastCodeAt(unionText, index);
+      if (!atEnd && quote != 0) {
+        if (code == '\\'.code && index + 1 < unionText.length) {
+          index += 2;
+          continue;
+        }
+        if (code == quote)
+          quote = 0;
+        index++;
+        continue;
+      }
+      if (!atEnd && (code == '\''.code || code == '"'.code)) {
+        quote = code;
+        index++;
+        continue;
+      }
+      if (atEnd || code == '|'.code) {
+        final arm = StringTools.trim(unionText.substr(start, index - start));
+        if (tsLiteralArmMatchesConstant(arm, c))
+          return true;
+        start = index + 1;
+      }
+      index++;
+    }
+    return false;
+  }
+
+  static function tsLiteralArmMatchesConstant(arm: String, c: TConstant): Bool {
+    return switch c {
+      case TString(s): tsStringLiteralEquals(arm, s);
+      case TInt(i): arm == Std.string(i);
+      case TFloat(f): arm == f;
+      case TBool(b): arm == (b ? "true" : "false");
+      default: false;
+    };
+  }
+
+  static function tsStringLiteralEquals(arm: String, expected: String): Bool {
+    if (arm.length < 2)
+      return false;
+    final quote = StringTools.fastCodeAt(arm, 0);
+    if ((quote != '\''.code && quote != '"'.code)
+      || StringTools.fastCodeAt(arm, arm.length - 1) != quote)
+      return false;
+    if (quote == '"'.code && arm == haxe.Json.stringify(expected))
+      return true;
+    final buf = new StringBuf();
+    var index = 1;
+    final end = arm.length - 1;
+    while (index < end) {
+      final code = StringTools.fastCodeAt(arm, index);
+      if (code == quote)
+        return false;
+      if (code == '\\'.code) {
+        if (index + 1 >= end)
+          return false;
+        final escaped = StringTools.fastCodeAt(arm, index + 1);
+        switch escaped {
+          case '\\'.code:
+            buf.addChar('\\'.code);
+          case '\''.code:
+            buf.addChar('\''.code);
+          case '"'.code:
+            buf.addChar('"'.code);
+          case 'n'.code:
+            buf.addChar('\n'.code);
+          case 'r'.code:
+            buf.addChar('\r'.code);
+          case 't'.code:
+            buf.addChar('\t'.code);
+          case 'b'.code:
+            buf.addChar(8);
+          case 'f'.code:
+            buf.addChar(12);
+          case '0'.code:
+            buf.addChar(0);
+          default:
+            return false;
+        }
+        index += 2;
+      } else {
+        buf.addChar(code);
+        index++;
+      }
+    }
+    return buf.toString() == expected;
+  }
+
+  /**
+   * Returns true when `receiver` is an unchecked abstract-lowering cast
+   * (`TCast(inner, null)`) to `Dynamic<T>` inside a read-only string-keyed
+   * index lookup (such as Haxe's inlined `DynamicAccess<T>.get(key)` ->
+   * `this[key]`) on a non-null `@:ts.type` alias of `DynamicAccess<T>` whose
+   * TypeScript override is itself a string-indexed record (`Record<string, ...>`,
+   * `Readonly<Record<string, ...>>`, or `Partial<Record<string, ...>>`).
+   */
+  static function isRedundantDynamicIndexReceiverCast(receiver: TypedExpr,
+      index: TypedExpr): Bool {
+    final inner = switch unwrapSyntax(receiver).expr {
+      case TCast(innerExpr, null): innerExpr;
+      default: return false;
+    };
+    final expectedElem = unwrapDynamicIndexType(receiver.t);
+    if (expectedElem == null)
+      return false;
+    final indexShell = resolveProjectionShell(index.t);
+    final isStringIndex = indexShell != null && switch indexShell {
+      case TInst(_.get() => {pack: [], name: "String"}, _): true;
+      default: false;
+    };
+    if (!isStringIndex)
+      return false;
+    final source = erasedCastSource(inner);
+    if (NullishContract.forType(source.t).haxeAllowsNull)
+      return false;
+    final actualElem = unwrapDynamicIndexType(source.t, 0, true);
+    if (actualElem == null
+      || !isTypeScriptTypeAssignable(expectedElem, actualElem, false, 0)
+      || !isTypeScriptTypeAssignable(actualElem, expectedElem, false, 0))
+      return false;
+    final overrideType = baseTypeOverrideOf(source.t);
+    return overrideType != null && isStringIndexedRecordOverride(overrideType);
+  }
+
+  static function baseTypeOverrideOf(type: Type, depth = 0): Null<String> {
+    if (depth > MAX_TYPE_DEPTH)
+      return null;
+    return switch type {
+      case TMono(reference) if (reference.get() != null):
+        baseTypeOverrideOf(reference.get(), depth + 1);
+      case TLazy(resolveFn):
+        baseTypeOverrideOf(resolveFn(), depth + 1);
+      case TType(defRef, params):
+        final def = defRef.get();
+        final direct = TypeUtil.stringMetadata(def.meta,
+          ":ts.type") ?? TypeUtil.stringMetadata(def.meta, ":genes.type");
+        if (direct != null) direct else
+          baseTypeOverrideOf(TypeTools.applyTypeParameters(def.type,
+            def.params, params),
+          depth
+          + 1);
+      case TAbstract(abRef, _):
+        final ab = abRef.get();
+        TypeUtil.stringMetadata(ab.meta,
+          ":ts.type") ?? TypeUtil.stringMetadata(ab.meta, ":genes.type");
+      default:
+        null;
+    };
+  }
+
+  static function unwrapGenericOverride(text: String,
+      name: String): Null<String> {
+    final prefix = name + "<";
+    if (!StringTools.startsWith(text, prefix)
+      || !StringTools.endsWith(text, ">"))
+      return null;
+    var depth = 0;
+    for (i in (prefix.length - 1)...text.length) {
+      final code = StringTools.fastCodeAt(text, i);
+      if (code == '<'.code) {
+        depth++;
+      } else if (code == '>'.code) {
+        depth--;
+        if (depth < 0)
+          return null;
+        if (depth == 0)
+          return i == text.length
+            - 1 ? StringTools.trim(text.substr(prefix.length,
+              text.length - prefix.length - 1)) : null;
+      }
+    }
+    return null;
+  }
+
+  static function isStringIndexedRecordOverride(overrideType: String): Bool {
+    var current = StringTools.trim(overrideType);
+    var depth = 0;
+    while (depth < 4) {
+      final unwrappedReadonly = unwrapGenericOverride(current, "Readonly");
+      if (unwrappedReadonly != null) {
+        current = unwrappedReadonly;
+        depth++;
+        continue;
+      }
+      final unwrappedPartial = unwrapGenericOverride(current, "Partial");
+      if (unwrappedPartial != null) {
+        current = unwrappedPartial;
+        depth++;
+        continue;
+      }
+      break;
+    }
+    final args = unwrapGenericOverride(current, "Record");
+    if (args == null)
+      return false;
+    var angle = 0;
+    var paren = 0;
+    var brace = 0;
+    var bracket = 0;
+    for (i in 0...args.length) {
+      switch StringTools.fastCodeAt(args, i) {
+        case '<'.code:
+          angle++;
+        case '>'.code:
+          if (angle == 0)
+            return false;
+          angle--;
+        case '('.code:
+          paren++;
+        case ')'.code:
+          if (paren == 0)
+            return false;
+          paren--;
+        case '{'.code:
+          brace++;
+        case '}'.code:
+          if (brace == 0)
+            return false;
+          brace--;
+        case '['.code:
+          bracket++;
+        case ']'.code:
+          if (bracket == 0)
+            return false;
+          bracket--;
+        case ','.code
+          if (angle == 0 && paren == 0 && brace == 0 && bracket == 0):
+          return StringTools.trim(args.substr(0, i)) == "string";
+        default:
+      }
+    }
     return false;
   }
 
@@ -3791,10 +4094,13 @@ private class TsBoundaryPlanBuilder {
     if (narrowingPlan == null)
       return false;
     if (narrowingPlan.isKnownNonNull(source)
-      || narrowingPlan.isKnownNonNullConditional(source))
+      || narrowingPlan.isKnownNonNullConditional(source)
+      || narrowingPlan.isKnownNonNullConditionalRead(source))
       return true;
     final unwrapped = erasedCastSource(source);
-    if (unwrapped != source && narrowingPlan.isKnownNonNull(unwrapped))
+    if (unwrapped != source
+      && (narrowingPlan.isKnownNonNull(unwrapped)
+        || narrowingPlan.isKnownNonNullConditionalRead(unwrapped)))
       return true;
     return switch unwrapped.expr {
       case TIf(_, thenExpr, elseExpr) if (elseExpr != null): isBranchKnownNonNull(thenExpr) && isBranchKnownNonNull(elseExpr);
@@ -4763,8 +5069,13 @@ private class TsBoundaryPlanBuilder {
       right: Ref<ClassType>): Bool {
     final leftType = left.get();
     final rightType = right.get();
-    if (!sameBaseIdentity(leftType, rightType))
-      return false;
+    if (!sameBaseIdentity(leftType, rightType)) {
+      if (hasBaseTypeOverride(leftType) || hasBaseTypeOverride(rightType))
+        return false;
+      final leftHost = genes.TypeAccessor.hostGlobalName(leftType);
+      return leftHost != null
+        && leftHost == genes.TypeAccessor.hostGlobalName(rightType);
+    }
     if (!leftType.kind.match(KTypeParameter(_))
       && !rightType.kind.match(KTypeParameter(_)))
       return true;

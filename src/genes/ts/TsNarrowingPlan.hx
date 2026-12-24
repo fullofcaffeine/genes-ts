@@ -43,6 +43,7 @@ using haxe.macro.Tools;
 enum TsNarrowValueIdentity {
   LocalValue(id: Int);
   ThisValue;
+  StaticOwnerValue(owner: String);
   StringValue(value: String);
   IntValue(value: Int);
   FloatValue(value: String);
@@ -219,6 +220,7 @@ final class TsNarrowValueIdentityTools {
     return switch [left, right] {
       case [LocalValue(a), LocalValue(b)]: a == b;
       case [ThisValue, ThisValue]: true;
+      case [StaticOwnerValue(a), StaticOwnerValue(b)]: a == b;
       case [StringValue(a), StringValue(b)]: a == b;
       case [IntValue(a), IntValue(b)]: a == b;
       case [FloatValue(a), FloatValue(b)]: a == b;
@@ -249,6 +251,7 @@ final class TsNarrowValueIdentityTools {
     return switch value {
       case LocalValue(id): "local #" + id;
       case ThisValue: "this";
+      case StaticOwnerValue(owner): owner;
       case StringValue(value): 'string "$value"';
       case IntValue(value): "integer " + value;
       case FloatValue(value): "number " + value;
@@ -291,6 +294,7 @@ final class TsNarrowValueIdentityTools {
 final class TsNarrowingPlan {
   final decisions: TypedExprMap<TsNarrowDecision>;
   final guaranteedNonNullConditionals: TypedExprMap<Bool>;
+  final guaranteedNonNullConditionalReads: TypedExprMap<Bool>;
   #if genes.ts.narrowing_inventory
   final sourceExpressions: ObjectMap<TypedExpr, Bool>;
   #end
@@ -300,11 +304,13 @@ final class TsNarrowingPlan {
   }
 
   public function new(decisions: TypedExprMap<TsNarrowDecision>,
-      guaranteedNonNullConditionals: TypedExprMap<Bool>
+      guaranteedNonNullConditionals: TypedExprMap<Bool>,
+      guaranteedNonNullConditionalReads: TypedExprMap<Bool>
       #if genes.ts.narrowing_inventory, sourceExpressions: ObjectMap<TypedExpr,
       Bool> #end) {
     this.decisions = decisions;
     this.guaranteedNonNullConditionals = guaranteedNonNullConditionals;
+    this.guaranteedNonNullConditionalReads = guaranteedNonNullConditionalReads;
     #if genes.ts.narrowing_inventory
     this.sourceExpressions = sourceExpressions;
     #end
@@ -360,6 +366,15 @@ final class TsNarrowingPlan {
   public function isKnownNonNullConditional(expression: TypedExpr): Bool {
     return
       guaranteedNonNullConditionals.exists(TsNarrowingPlanBuilder.unwrapNonCast(expression));
+  }
+
+  /**
+   * Reports whether `expression` is a direct plain-field read proven non-null
+   * by its immediately enclosing pure conditional (`obj.field == null ? ... : obj.field`
+   * or `Class.field == null ? ... : Class.field`).
+   */
+  public function isKnownNonNullConditionalRead(expression: TypedExpr): Bool {
+    return guaranteedNonNullConditionalReads.exists(expression);
   }
 
   /**
@@ -737,6 +752,7 @@ private typedef TsNarrowCondition = {
 private final class TsNarrowingPlanBuilder {
   final decisions = new TypedExprMap<TsNarrowDecision>();
   final guaranteedNonNullConditionals = new TypedExprMap<Bool>();
+  final guaranteedNonNullConditionalReads = new TypedExprMap<Bool>();
   #if genes.ts.narrowing_inventory
   final sourceExpressions = new ObjectMap<TypedExpr, Bool>();
   #end
@@ -774,7 +790,8 @@ private final class TsNarrowingPlanBuilder {
         case MEnum(_, _) | MType(_, _):
       }
     }
-    return new TsNarrowingPlan(decisions, guaranteedNonNullConditionals
+    return new TsNarrowingPlan(decisions, guaranteedNonNullConditionals,
+      guaranteedNonNullConditionalReads
       #if genes.ts.narrowing_inventory, sourceExpressions #end);
   }
 
@@ -962,15 +979,16 @@ private final class TsNarrowingPlanBuilder {
     final thenFlow = analyze(thenExpression, thenState);
     final elseFlow = elseExpression == null ? new TsNarrowFlow(elseState) : analyze(elseExpression,
       elseState);
-    if (elseExpression != null
-      && conditionFlow.effects.length == 0
-      && canProveNonNullConditionalResultType(expression.t)
+    if (elseExpression != null && conditionFlow.effects.length == 0
       && isPureCondition(condition)) {
       final plainFieldFacts = conditionalPlainFieldFacts(condition);
       final thenPlainFields = new TsNarrowingState(plainFieldFacts.whenTrue);
       final elsePlainFields = new TsNarrowingState(plainFieldFacts.whenFalse);
-      if (isGuaranteedNonNullConditionalBranch(thenExpression, thenState,
-        thenPlainFields)
+      recordConditionalPlainFieldRead(thenExpression, thenPlainFields);
+      recordConditionalPlainFieldRead(elseExpression, elsePlainFields);
+      if (canProveNonNullConditionalResultType(expression.t)
+        && isGuaranteedNonNullConditionalBranch(thenExpression, thenState,
+          thenPlainFields)
         && isGuaranteedNonNullConditionalBranch(elseExpression, elseState,
           elsePlainFields)) {
         guaranteedNonNullConditionals.set(expression, true);
@@ -1726,6 +1744,22 @@ private final class TsNarrowingPlanBuilder {
     };
   }
 
+  function recordConditionalPlainFieldRead(branch: TypedExpr,
+      branchPlainFields: TsNarrowingState): Void {
+    var current = branch;
+    while (true) {
+      switch current.expr {
+        case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
+          current = inner;
+        default:
+          break;
+      }
+    }
+    final identity = plainNullableFieldIdentity(current);
+    if (identity != null && branchPlainFields.factFor(identity) != null)
+      guaranteedNonNullConditionalReads.set(current, true);
+  }
+
   static function plainNullableFieldIdentity(expression: TypedExpr): Null<TsNarrowValueIdentity> {
     final unwrapped = unwrapNonCast(expression);
     if (!TsNarrowingPlan.canNarrowNullishType(unwrapped.t))
@@ -1746,6 +1780,24 @@ private final class TsNarrowingPlanBuilder {
             } else {
               final parent = stableNonNullFieldReceiver(receiver);
               parent == null ? null : FieldValue(parent,
+                TypeUtil.fieldName(field));
+            }
+          case FStatic(ownerRef, reference):
+            final owner = ownerRef.get();
+            final classField = reference.get();
+            final fieldContract = NullishContract.forField(classField);
+            if (fieldContract.mayBeOmitted
+              || fieldContract.preservesUndefined
+              || fieldContract.dynamicBoundary
+              || classField.meta.has(':ts.optional')
+              || TsNarrowingPlan.hasTsTypeOverride(owner.meta)
+              || TsNarrowingPlan.hasTsTypeOverride(classField.meta)
+              || !classField.kind.match(FVar(AccNormal, _))
+              || !unwrapNonCast(receiver)
+                .expr.match(TTypeExpr(TClassDecl(_)))) {
+              null;
+            } else {
+              FieldValue(StaticOwnerValue(TypeUtil.baseTypeFullName(owner)),
                 TypeUtil.fieldName(field));
             }
           default:

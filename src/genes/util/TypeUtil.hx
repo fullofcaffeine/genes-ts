@@ -254,18 +254,17 @@ class TypeUtil {
   }
 
   /**
-   * Returns true for one non-keyword dotted call such as `Array.isArray({0})`
-   * or `parseFloat({0})` whose outer `(` closes at the very last character.
+   * Returns true when `(` at `openIndex` balances cleanly and closes only at
+   * the very last character of `text`.
    *
    * Templates containing `/` or backticks are declined conservatively to avoid
    * parsing JS regex literals, comments, or template strings.
    */
-  static function isSimpleDottedCall(text: String): Bool {
-    final openIndex = text.indexOf('(');
-    if (openIndex <= 0
+  static function closesOuterParenAtEnd(text: String, openIndex: Int): Bool {
+    if (openIndex < 0
+      || openIndex >= text.length
+      || StringTools.fastCodeAt(text, openIndex) != '('.code
       || StringTools.fastCodeAt(text, text.length - 1) != ')'.code)
-      return false;
-    if (!isSimpleDottedIdentifier(text.substr(0, openIndex)))
       return false;
     var depth = 0;
     var quote = 0;
@@ -274,6 +273,8 @@ class TypeUtil {
       final code = StringTools.fastCodeAt(text, index);
       if (quote != 0) {
         if (code == '\\'.code) {
+          if (index + 1 >= text.length)
+            return false;
           index += 2;
           continue;
         }
@@ -303,16 +304,88 @@ class TypeUtil {
   }
 
   /**
+   * Returns true for one self-contained parenthesized expression template such
+   * as `({0})`, `({ length: 17 })`, or `(({0}) === undefined)` whose outer `(`
+   * closes only at the very last character and wraps non-empty content.
+   *
+   * Why: an outer balanced `(...)` is already a JavaScript `PrimaryExpression`
+   * (highest precedence), so wrapping it again creates redundant double
+   * parentheses (for example turning classic `Undefinable.assumePresent()`'s
+   * `({0})` identity into `((present))`). Compound templates such as
+   * `({0}) + ({1})` or `(a) ? (b) : (c)` close before the end and return
+   * `false`.
+   */
+  static function isParenthesizedTemplate(text: String): Bool {
+    if (text.length < 3 || !closesOuterParenAtEnd(text, 0))
+      return false;
+    return StringTools.trim(text.substr(1, text.length - 2)).length > 0;
+  }
+
+  /**
+   * Returns true for one non-keyword dotted call such as `Array.isArray({0})`
+   * or `parseFloat({0})` whose outer `(` closes at the very last character.
+   *
+   * Templates containing `/` or backticks are declined conservatively to avoid
+   * parsing JS regex literals, comments, or template strings.
+   */
+  static function isSimpleDottedCall(text: String): Bool {
+    final openIndex = text.indexOf('(');
+    if (openIndex <= 0)
+      return false;
+    if (!isSimpleDottedIdentifier(text.substr(0, openIndex)))
+      return false;
+    return closesOuterParenAtEnd(text, openIndex);
+  }
+
+  /**
+   * Returns true for a single unary `typeof <atomic>` template such as
+   * `typeof document`, `typeof globalThis.document`, `typeof({0})`, or
+   * `typeof ({0})`.
+   *
+   * Why: JavaScript `typeof` binds tighter than every Haxe binary operator and
+   * right-associates cleanly under prefix unary operators (`!typeof x`),
+   * matching `js.Syntax.typeof(x)`. Compound templates such as `typeof a + b`
+   * or `typeof x === "string"` are declined so operand grouping still protects
+   * them, and receiver position never uses this exemption because member and
+   * call access bind tighter than `typeof`.
+   */
+  static function isSimpleTypeofExpr(text: String, hasArgs: Bool): Bool {
+    if (!StringTools.startsWith(text, 'typeof') || text.length <= 6)
+      return false;
+    final next = StringTools.fastCodeAt(text, 6);
+    if (next == '('.code)
+      return isParenthesizedTemplate(text.substr(6));
+    if (next != ' '.code
+      && next != '\t'.code
+      && next != '\n'.code
+      && next != '\r'.code)
+      return false;
+    final operand = StringTools.trim(text.substr(6));
+    if (operand.length == 0)
+      return false;
+    if (hasArgs && operand == "{0}")
+      return true;
+    return isSimpleDottedIdentifier(operand)
+      || isParenthesizedTemplate(operand)
+      || isSimpleDottedCall(operand)
+      || (!hasArgs && isSimpleStringLiteral(operand));
+  }
+
+  /**
    * Reports whether a literal raw-code template is already an atomic
    * expression that cannot be captured by the enclosing operator.
    *
-   * Receiver position (`forReceiver = true`) preserves `main`'s conservative
-   * contract: placeholder templates (`hasArgs = true`) keep wrapping unless
-   * they are the identity `{0}`, while zero-argument templates exempt only
-   * `$global`, non-keyword dotted identifiers, and plain string literals.
-   * Operand position (`forReceiver = false`) also exempts simple non-keyword
-   * dotted calls such as `Array.isArray({0})` so `!Array.isArray(a)` stays
-   * idiomatic without over-parenthesizing.
+   * Both receiver and operand positions exempt outer-parenthesized templates
+   * (`({0})`, `({ length: 17 })`) because a balanced `(...)` is already a JS
+   * primary expression. Receiver position (`forReceiver = true`) otherwise
+   * keeps `main`'s conservative contract: placeholder templates (`hasArgs =
+   * true`) keep wrapping unless they are the identity `{0}`, while
+   * zero-argument templates exempt only `$global`, non-keyword dotted
+   * identifiers, and plain string literals. Operand position
+   * (`forReceiver = false`) also exempts simple non-keyword dotted calls such
+   * as `Array.isArray({0})` and simple unary `typeof <atomic>` templates such
+   * as `typeof document` so `!Array.isArray(a)` and `typeof document ==
+   * "undefined"` stay idiomatic without over-parenthesizing.
    */
   static function isAtomicRawCodeTemplate(template: String, hasArgs: Bool,
       forReceiver: Bool): Bool {
@@ -323,6 +396,8 @@ class TypeUtil {
       return true;
     if (hasArgs && trimmed == "{0}")
       return true;
+    if (isParenthesizedTemplate(trimmed))
+      return true;
     if (forReceiver && hasArgs)
       return false;
     if (isSimpleDottedIdentifier(trimmed))
@@ -330,6 +405,8 @@ class TypeUtil {
     if (!hasArgs && isSimpleStringLiteral(trimmed))
       return true;
     if (!forReceiver && isSimpleDottedCall(trimmed))
+      return true;
+    if (!forReceiver && isSimpleTypeofExpr(trimmed, hasArgs))
       return true;
     return false;
   }

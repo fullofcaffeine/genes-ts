@@ -154,6 +154,13 @@ const syntaxPrecedenceTranscript = "syntax-precedence:" + [
   "6",
   "true",
   "true",
+  "true",
+  "v:x",
+  "1",
+  "14",
+  "true",
+  "6",
+  "6",
   "true"
 ].join("|");
 const legacyStatementsTranscript = "legacy-statements:" + [
@@ -429,13 +436,31 @@ for (const profile of ["classic", "ts"] as const) {
       "((built) instanceof (nullCtor || BoxB))",
       "(no || 'ok') != null",
       "!Array.isArray(x)",
-      "!= Object.toString"
+      "!= Object.toString",
+      '"v:" + (x)',
+      "(x).length",
+      "2 * ((a) + (b))",
+      'typeof globalThis == "object"',
+      "(typeof globalThis).length",
+      "(typeof globalThis + '!') == \"object!\""
     ]) {
       ok(
         syntaxPrecedence.includes(expectedSnippet),
         `${profile} ${variant.name}: SyntaxPrecedence missing ${expectedSnippet}\n${syntaxPrecedence}`
       );
     }
+    ok(
+      !syntaxPrecedence.includes('"v:" + ((x))'),
+      `${profile} ${variant.name}: parenthesized template was double-wrapped as operand\n${syntaxPrecedence}`
+    );
+    ok(
+      !syntaxPrecedence.includes("((x)).length"),
+      `${profile} ${variant.name}: parenthesized template was double-wrapped as receiver\n${syntaxPrecedence}`
+    );
+    ok(
+      !syntaxPrecedence.includes('(typeof globalThis) == "object"'),
+      `${profile} ${variant.name}: simple typeof template was over-parenthesized in ==\n${syntaxPrecedence}`
+    );
     ok(
       !syntaxPrecedence.includes("((Reflect.set(globalThis"),
       `${profile} ${variant.name}: direct statement syntax was unexpectedly parenthesized\n${syntaxPrecedence}`

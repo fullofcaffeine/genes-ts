@@ -11,7 +11,7 @@ export class HxOverrides {
 	static substr(s: string, pos: number, len: number | null = null): string {
 		if (len == null) {
 			len = s.length;
-		} else if (Register.unsafeCast<number>(len) < 0) {
+		} else if (len < 0) {
 			if (pos == 0) {
 				len = s.length + len;
 			} else {
