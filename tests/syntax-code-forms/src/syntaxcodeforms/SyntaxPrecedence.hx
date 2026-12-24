@@ -174,6 +174,32 @@ class SyntaxPrecedence {
     final notObjectToString: Bool = fnVal != js.Syntax.code("Object.toString");
     out.push(Std.string(notObjectToString));
 
+    // Already-parenthesized templates stay single-wrapped, while compound
+    // templates whose first `(` closes before the end still group cleanly.
+    final singleParenOperand: String = "v:"
+      + (js.Syntax.code("({0})", x) : String);
+    out.push(singleParenOperand);
+    final singleParenReceiver: Int = (js.Syntax.code("({0})",
+      x) : String).length;
+    out.push(Std.string(singleParenReceiver));
+    final splitParenMul: Int = 2 * (js.Syntax.code("({0}) + ({1})", a,
+      b) : Int);
+    out.push(Std.string(splitParenMul));
+
+    // Simple unary `typeof <atomic>` templates stay unwrapped in binary/unary
+    // operators, while receiver position and compound `typeof` templates still
+    // group cleanly.
+    final rawTypeofEq: Bool = (js.Syntax.code("typeof globalThis") : String) == "object";
+    out.push(Std.string(rawTypeofEq));
+    final rawTypeofReceiver: Int = (js.Syntax.code("typeof globalThis") : String)
+      .length;
+    out.push(Std.string(rawTypeofReceiver));
+    final rawTypeofNested: Int = js.Syntax.code("{0}.length",
+      js.Syntax.code("typeof globalThis"));
+    out.push(Std.string(rawTypeofNested));
+    final rawTypeofCompound: Bool = (js.Syntax.code("typeof globalThis + '!'") : String) == "object!";
+    out.push(Std.string(rawTypeofCompound));
+
     return out;
   }
 }
