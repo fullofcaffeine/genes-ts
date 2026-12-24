@@ -2149,7 +2149,7 @@ function failedRequestGroups(): ReadonlyArray<Group> {
   // The same length as `return 'one';`, so the save back keeps the size too.
   const broken = (): void => edit("Fresh.hx", "return 'one';", "return 1.000;");
   const savedBack = (): void => editSameSecond("Fresh.hx", "return 1.000;", "return 'one';");
-  const assertLostFactsRecordedUnknown = (label: string): void => {
+  const assertLostFactsRecordedUnknown = (label: string, suffix = "mr/Fresh.hx"): void => {
     const factsPath = `${descriptorFile}.typed-sources.json`;
     ok(existsSync(factsPath), `${label}: expected cache-facts file ${factsPath} after lost-facts failure`);
     const parsed = JSON.parse(readFileSync(factsPath, "utf8")) as {
@@ -2157,12 +2157,12 @@ function failedRequestGroups(): ReadonlyArray<Group> {
     };
     const typed = parsed.typed ?? [];
     ok(typed.length > 0, `${label}: lost-facts failure wrote 0 files to ${factsPath}`);
-    const freshEntry = typed.find(
-      (entry) => typeof entry[0] === "string" && entry[0].endsWith("mr/Fresh.hx")
+    const targetEntry = typed.find(
+      (entry) => typeof entry[0] === "string" && entry[0].endsWith(suffix)
     );
-    ok(freshEntry !== undefined, `${label}: expected mr/Fresh.hx in ${factsPath}`);
-    strictEqual(freshEntry[1], "unknown",
-      `${label}: expected mr/Fresh.hx to be marked unknown after lost-facts failure`);
+    ok(targetEntry !== undefined, `${label}: expected ${suffix} in ${factsPath}`);
+    strictEqual(targetEntry[1], "unknown-lost-facts",
+      `${label}: expected ${suffix} to be marked unknown-lost-facts after lost-facts failure`);
   };
   const assertPrunedUnknownFacts = (label: string): void => {
     const factsPath = `${descriptorFile}.typed-sources.json`;
@@ -2170,7 +2170,9 @@ function failedRequestGroups(): ReadonlyArray<Group> {
     const parsed = JSON.parse(readFileSync(factsPath, "utf8")) as {
       readonly typed?: ReadonlyArray<readonly unknown[]>;
     };
-    const unknownEntries = (parsed.typed ?? []).filter((entry) => entry[1] === "unknown");
+    const unknownEntries = (parsed.typed ?? []).filter(
+      (entry) => entry[1] === "unknown" || entry[1] === "unknown-lost-facts"
+    );
     deepStrictEqual(unknownEntries, [],
       `${label}: expected no stale unknown entries in ${factsPath} after recovery`);
   };
@@ -2341,12 +2343,94 @@ function failedRequestGroups(): ReadonlyArray<Group> {
           afterStep: assertLostFactsRecordedUnknown
         },
         {
-          id: "Fresh saved back with the modification time of the failed save",
+          id: "Fresh saved back with the modification time of the failed save, after CLI diagnostics",
+          display: { when: "before-save", form: "cli" },
           apply: savedBack,
           afterStep: assertPrunedUnknownFacts
         },
         {
           id: "no edit after lost-facts module recovery",
+          apply: () => {},
+          fullTypedAgain: 0,
+          fullTypedAgainModules: []
+        }
+      ]
+    },
+    {
+      // genes-6n6g (R1 P2): lost-facts Module request with an early init macro
+      // before genes.Generator.use() (that touches unrelated mr.Button so
+      // mr.Fresh/mr.Dep are typed after Generator.use()) still records
+      // non-target stale files (here mr/Dep.hx) as unknown-lost-facts before
+      // a dependency type error.
+      name: "failed-lost-facts-module-early-init",
+      files: {
+        "mr/Main.hx": mainWith(["trace(Fresh.run());"]),
+        "mr/Dep.hx": "package mr;\n\nclass Dep {\n  public static function count(): Int {\n    return 12;\n  }\n}\n",
+        "mr/Fresh.hx": "package mr;\n\nclass Fresh {\n  public static function run(): String {\n    return 'one' + Dep.count();\n  }\n}\n",
+        "mr/EarlyButton.hx": "package mr;\n\n#if macro\nclass EarlyButton {\n"
+          + "  public static function install(): Void {\n"
+          + "    haxe.macro.Context.getType('mr.Button');\n  }\n}\n#end\n"
+      },
+      argsBeforeGenes: ["--macro", "mr.EarlyButton.install()"],
+      noInvalidate: true,
+      steps: [
+        {
+          id: "facts deleted, CLI diagnostics, Dep gets a type error on lost-facts early-init module request",
+          deleteCacheFacts: true,
+          display: { when: "before-save", form: "cli" },
+          apply: () => editSameSecond("Dep.hx", "return 12;", "return '';"),
+          module: "mr.Fresh",
+          skipProgram: true,
+          typeError: true,
+          afterStep: (label) => assertLostFactsRecordedUnknown(label, "mr/Dep.hx")
+        },
+        {
+          id: "Dep saved back with the modification time of the failed save, after CLI diagnostics",
+          display: { when: "before-save", form: "cli" },
+          apply: () => editSameSecond("Dep.hx", "return '';", "return 12;"),
+          initRefusal: "full",
+          afterStep: assertPrunedUnknownFacts
+        },
+        {
+          id: "no edit after lost-facts early-init recovery",
+          apply: () => {},
+          fullTypedAgain: 0,
+          fullTypedAgainModules: []
+        }
+      ]
+    },
+    {
+      // genes-6n6g (R1 P3): lost-facts failure triggered by an import.hx edit
+      // keeping its modification time, then saved back with the same mtime.
+      name: "failed-lost-facts-import-hx",
+      files: {
+        "mr/Main.hx": mainWith(["trace(mr.sub.Tagged.show());"]),
+        "mr/sub/Tagged.hx": "package mr.sub;\n\nclass Tagged {\n"
+          + "  public static function show(): String {\n    return 'tagged'.trim();\n  }\n}\n",
+        "mr/sub/import.hx": "using StringTools;\n"
+      },
+      noInvalidate: true,
+      steps: [
+        {
+          id: "facts deleted, CLI diagnostics, sub/import.hx drops using StringTools keeping mtime",
+          deleteCacheFacts: true,
+          display: { when: "before-save", form: "cli" },
+          apply: () => editSameSecond("sub/import.hx", "using StringTools;", "// no StringTools;"),
+          typeError: true,
+          afterStep: (label) => assertLostFactsRecordedUnknown(label, "mr/sub/import.hx")
+        },
+        {
+          id: "sub/import.hx saved back with the modification time of the failed save, after CLI diagnostics",
+          display: { when: "before-save", form: "cli" },
+          apply: () => editSameSecond("sub/import.hx", "// no StringTools;", "using StringTools;")
+        },
+        {
+          id: "first no-edit full request proves absolute import.hx entry",
+          apply: () => {},
+          afterStep: assertPrunedUnknownFacts
+        },
+        {
+          id: "second no-edit full request after lost-facts import.hx recovery",
           apply: () => {},
           fullTypedAgain: 0,
           fullTypedAgainModules: []
@@ -6937,9 +7021,15 @@ async function failingProgramRequest(server: OwnedHaxeCompilerServer,
   for (const error of errors)
     ok(output.includes(error),
       `${label}: the full request must report the error of the cold build ${JSON.stringify(error)}\n${describe(result)}`);
-  if (expectLostFactsWarning)
-    ok(output.includes("GENES-MODULE-REQUEST-004"),
-      `${label}: expected GENES-MODULE-REQUEST-004 warning on lost-facts failure\n${describe(result)}`);
+  if (expectLostFactsWarning) {
+    ok(output.includes("Warning : [GENES-MODULE-REQUEST-004]"),
+      `${label}: expected Warning : [GENES-MODULE-REQUEST-004] on lost-facts failure\n${describe(result)}`);
+    const withoutLostFactsWarning = output.split("\n")
+      .filter((line) => !line.includes("Warning : [GENES-MODULE-REQUEST-004]"))
+      .join("\n");
+    ok(!withoutLostFactsWarning.includes("GENES-"),
+      `${label}: the full request must fail with the type error, not another Genes diagnostic\n${describe(result)}`);
+  }
   deepStrictEqual(existsSync(folder("program")) ? hashTree(folder("program")) : [], before,
     `${label}: a full request that failed with a type error changed the program tree`);
   return elapsed;
