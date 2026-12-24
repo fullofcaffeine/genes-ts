@@ -278,17 +278,23 @@ class UncheckedCastBoundaryProbe {
     // caches or alias in identity checks, even with positive path whitelists.
     final modADynamicExpr = Context.typeExpr(macro colliding.ModA.dynamicHidden);
     final modBIntExpr = Context.typeExpr(macro colliding.ModB.intHidden);
+    final publicIntBarExpr = Context.typeExpr(macro colliding.ModA.publicIntBar);
+    final aliasDynamicBarExpr = Context.typeExpr(macro colliding.ModB.aliasDynamicBar);
     final modADynamicType = modADynamicExpr.t;
     final modBIntType = modBIntExpr.t;
     final nativeUnknownExpr = Context.typeExpr(macro colliding.ModA.nativeUnknown);
     final nativePlainExpr = Context.typeExpr(macro colliding.ModA.nativePlain);
     final nativeStringUnknownExpr = Context.typeExpr(macro colliding.ModA.nativeStringUnknown);
     final probeClassType = Context.typeof(macro(null : UncheckedCastProbe));
+    // Intentionally omit `aliasDynamicBarExpr.t` (Haxe 4.3.7 import-alias
+    // `DefType`s are omitted from `onAfterTyping` and `api.types`) while
+    // listing public `colliding.Bar = Int` (`publicIntBarExpr.t`).
     final unwrapped = genes.incremental.ModuleFingerprint.unwrapTypes([
       stringType,
       probeClassType,
       modADynamicType,
       modBIntType,
+      publicIntBarExpr.t,
       nativeUnknownExpr.t,
       nativePlainExpr.t,
       nativeStringUnknownExpr.t
@@ -313,6 +319,26 @@ class UncheckedCastBoundaryProbe {
     if (TsBoundaryPlan.isUncheckedCastCompatible(modBIntType,
       modADynamicExpr) != expectDynamicCompatible)
       Context.error("ModA Dynamic typedef vs ModB Int typedef must match Dynamic assignability",
+        Context.currentPos());
+    if (TsBoundaryPlan.isUncheckedCastCompatible(targetClass, publicIntBarExpr))
+      Context.error("Public colliding.Bar (Int) must not be assignable to targetClass",
+        Context.currentPos());
+    if (TsBoundaryPlan.isUncheckedCastCompatible(targetClass,
+      aliasDynamicBarExpr) != expectDynamicCompatible)
+      Context.error("Import alias `Bar` (Dynamic) must not inherit public colliding.Bar (Int) cache entry",
+        Context.currentPos());
+    if (TsBoundaryPlan.compareTypes(publicIntBarExpr.t,
+      aliasDynamicBarExpr.t) != Incompatible)
+      Context.error("Public colliding.Bar (Int) and import alias Bar (Dynamic) must remain Incompatible",
+        Context.currentPos());
+    // Also verify reverse cache-fill order (alias queried before public Bar).
+    TsBoundaryPlan.startGeneration(unwrapped);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(targetClass,
+      aliasDynamicBarExpr) != expectDynamicCompatible)
+      Context.error("Import alias `Bar` (Dynamic) must match Dynamic assignability on fresh cache",
+        Context.currentPos());
+    if (TsBoundaryPlan.isUncheckedCastCompatible(targetClass, publicIntBarExpr))
+      Context.error("Public colliding.Bar (Int) must not inherit import alias Bar (Dynamic) cache entry",
         Context.currentPos());
     if (TsBoundaryPlan.isUncheckedCastCompatible(nativePlainExpr.t,
       nativeUnknownExpr))

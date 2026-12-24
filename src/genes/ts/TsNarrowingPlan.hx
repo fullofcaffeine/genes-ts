@@ -1600,12 +1600,7 @@ private final class TsNarrowingPlanBuilder {
       case TAbstract(ref, [inner]) if (ref.toString() == "Null"):
         mightBeMapReceiverType(inner, depth + 1);
       case TType(ref, []):
-        final path = ref.toString();
-        if (genes.ts.TsBoundaryPlan.isUniqueTypedefPath(path))
-          genes.ts.TsBoundaryPlan.cachedIsMapTypedef(path, ref) else
-          mightBeMapReceiverType(ref.get()
-          .type, depth
-          + 1);
+        genes.ts.TsBoundaryPlan.cachedIsMapTypedef(ref);
       case TType(ref, params):
         final def = ref.get();
         mightBeMapReceiverType(def.type.applyTypeParameters(def.params,

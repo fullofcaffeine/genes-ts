@@ -99,7 +99,6 @@ class TypedModuleInventory {
   @:persistent static var uniqueClasses: Map<String, String> = new Map();
 
   @:persistent static var uniqueEnums: Map<String, String> = new Map();
-  @:persistent static var uniqueTypedefs: Map<String, String> = new Map();
   @:persistent static var uniqueAbstracts: Map<String, String> = new Map();
 
   /**
@@ -119,7 +118,6 @@ class TypedModuleInventory {
     aliases = new Map();
     uniqueClasses = new Map();
     uniqueEnums = new Map();
-    uniqueTypedefs = new Map();
     uniqueAbstracts = new Map();
     Context.onAfterTyping(types -> pending.push(types));
   }
@@ -577,7 +575,6 @@ class TypedModuleInventory {
   public static function uniquePathTables(): Null<{
     final classes: Map<String, String>;
     final enums: Map<String, String>;
-    final typedefs: Map<String, String>;
     final abstracts: Map<String, String>;
   }> {
     if (index() == null)
@@ -585,7 +582,6 @@ class TypedModuleInventory {
     return {
       classes: uniqueClasses,
       enums: uniqueEnums,
-      typedefs: uniqueTypedefs,
       abstracts: uniqueAbstracts
     };
   }
@@ -600,9 +596,10 @@ class TypedModuleInventory {
     final path = base.pack.length == 0 ? base.name : base.pack.join('.')
       + '.'
       + base.name;
-    final nativeTarget = nativeMetaTarget(base.meta);
-    if (nativeTarget != null) {
-      table.set(nativeTarget, '');
+    final nativeTargets = nativeMetaTargets(base.meta);
+    if (nativeTargets.length > 0) {
+      for (target in nativeTargets)
+        table.set(target, '');
       table.set(path, '');
       return;
     }
@@ -621,17 +618,22 @@ class TypedModuleInventory {
       table.set(path, '');
   }
 
-  static function nativeMetaTarget(meta: MetaAccess): Null<String> {
+  /**
+   * Extracts every string target across all `@:native(...)` metadata entries
+   * on `meta`, so multi-entry native metadata poisons every target path.
+   */
+  public static function nativeMetaTargets(meta: MetaAccess): Array<String> {
     if (!meta.has(':native'))
-      return null;
+      return [];
+    final targets: Array<String> = [];
     for (entry in meta.extract(':native'))
       if (entry.params != null && entry.params.length > 0)
         switch entry.params[0].expr {
           case EConst(CString(value, _)):
-            return value;
+            targets.push(value);
           default:
         }
-    return null;
+    return targets;
   }
 
   static function poisonUniquePath(table: Map<String, String>,
@@ -640,9 +642,8 @@ class TypedModuleInventory {
       + '.'
       + base.name;
     table.set(path, '');
-    final nativeTarget = nativeMetaTarget(base.meta);
-    if (nativeTarget != null)
-      table.set(nativeTarget, '');
+    for (target in nativeMetaTargets(base.meta))
+      table.set(target, '');
   }
 
   static function recordFallbackType(type: Type): Void {
@@ -651,8 +652,6 @@ class TypedModuleInventory {
         poisonUniquePath(uniqueClasses, ref.get());
       case TEnum(ref, _):
         poisonUniquePath(uniqueEnums, ref.get());
-      case TType(ref, _):
-        poisonUniquePath(uniqueTypedefs, ref.get());
       case TAbstract(ref, _):
         poisonUniquePath(uniqueAbstracts, ref.get());
       default:
@@ -683,7 +682,6 @@ class TypedModuleInventory {
             decl = UDEnum(enm);
           case TTypeDecl(ref):
             final def = ref.get();
-            recordUniquePath(uniqueTypedefs, def, false);
             module = def.module;
             declared = TType(ref, [for (param in def.params) param.t]);
             decl = UDTypedef(def);
