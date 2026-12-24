@@ -3417,7 +3417,8 @@ class ModuleRequest {
         }
         for (module => list in grouped) {
           final epochs = GenerationChangeSet.epochs(module);
-          final cached = shapeCache.get(module);
+          final hasWrapper = hasExternWrapper(list);
+          final cached = hasWrapper ? null : shapeCache.get(module);
           if (cached != null && epochs.length > 0 && cached.epochs == epochs) {
             shapes.set(module, cached.shape);
             continue;
@@ -3427,7 +3428,7 @@ class ModuleRequest {
           final shape = shapeOf(list);
           shapesComputed++;
           shapes.set(module, shape);
-          if (epochs.length > 0)
+          if (epochs.length > 0 && !hasWrapper)
             shapeCache.set(module, {epochs: epochs, shape: shape});
         }
         shapeSeconds += haxe.Timer.stamp() - started;
@@ -3441,7 +3442,8 @@ class ModuleRequest {
           final profileStart = haxe.Timer.stamp();
           for (module => list in grouped) {
             final epochs = GenerationChangeSet.epochs(module);
-            final cached = sameKey ? profileCache.get(module) : null;
+            final hasWrapper = hasExternWrapper(list);
+            final cached = (sameKey && !hasWrapper) ? profileCache.get(module) : null;
             if (cached != null && epochs.length > 0 && cached.epochs == epochs) {
               requestProfiles.set(module, cached);
               continue;
@@ -3467,6 +3469,22 @@ class ModuleRequest {
           profileSeconds += haxe.Timer.stamp() - profileStart;
         }
     }
+  }
+
+  /**
+   * True when `types` contains a synthetic `wrap_extern` `*_Impl_` class
+   * whose statics Haxe can mutate in place without changing module `epochs`
+   * (genes-f8vc.21).
+   */
+  static function hasExternWrapper(types: Array<Type>): Bool {
+    for (type in types)
+      switch type {
+        case TInst(reference, _):
+          if (genes.Module.mayBeExternWrapperClass(reference.get()))
+            return true;
+        default:
+      }
+    return false;
   }
 
   /**
@@ -7949,13 +7967,15 @@ class ModuleRequest {
     for (decl in declarations)
       switch decl {
         case UDClass(cls):
+          if (genes.WarmExternWrapperGuard.isClassPruned(cls))
+            continue;
           final name = TypeUtil.baseTypeFullName(cls);
           lines.push('class $name');
           if (cls.constructor != null)
             lines.push('class $name new');
           if (cls.init != null)
             lines.push('class $name init');
-          for (field in cls.statics.get())
+          for (field in genes.Module.orderedClassStatics(cls))
             lines.push('class $name s:' + field.name);
           for (field in cls.fields.get())
             lines.push('class $name i:' + field.name);
@@ -8110,7 +8130,7 @@ class ModuleRequest {
               }
             }
           }
-          for (field in cls.statics.get())
+          for (field in genes.Module.orderedClassStatics(cls))
             walkField('s:' + field.name, field);
           for (field in cls.fields.get())
             walkField('i:' + field.name, field);
@@ -8285,7 +8305,7 @@ class ModuleRequest {
           for (field in cls.fields.get())
             addShapeField(buffer, owner, 'field', 'i:' + field.name, field,
               visible);
-          for (field in cls.statics.get())
+          for (field in genes.Module.orderedClassStatics(cls))
             addShapeField(buffer, owner, 'static', 's:' + field.name, field,
               visible);
         case TEnum(reference, _):

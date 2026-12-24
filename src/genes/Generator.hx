@@ -368,6 +368,8 @@ class Generator {
       for (index => decl in decls) {
         switch decl {
           case UDClass(owner):
+            if (WarmExternWrapperGuard.isClassPruned(owner))
+              continue;
             #if (haxe_ver >= 4.2)
             if (owner.kind.match(KModuleFields(_))) {
               final module = owner.module;
@@ -1857,6 +1859,8 @@ class Generator {
                 cls.init.pos);
               #end
             }
+          } else if (WarmExternWrapperGuard.isClassPruned(cls)) {
+            // Unreferenced cached extern wrapper pruned on warm -dce std/no.
           } else {
             final module = cls.module;
             final list = modules.get(module);
@@ -2068,6 +2072,7 @@ class Generator {
           return;
         }
         final unwrapped = genes.incremental.ModuleFingerprint.unwrapTypes(types);
+        WarmExternWrapperGuard.onGenerateUnwrapped(unwrapped);
         // A module request (G3) runs on the TypeScript profile with
         // `WarmFeatureGuard.moduleCache` disabled (`isModuleRequest`), so no
         // consumer reads `:genes.generate`; skip the stamp loop.

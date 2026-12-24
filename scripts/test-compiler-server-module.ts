@@ -3099,6 +3099,40 @@ function privateReachGroups(): ReadonlyArray<Group> {
             "  static function subtitle(): String {\n    return 'sub';\n  }\n\n  static function unusedHelper(): String {"),
           module: "mr.Card", expect: "public-shape-changed", check: reasonNames("mr.Built runs the build macro") }
       ]
+    },
+    {
+      // genes-f8vc.21: extern-wrapper static order, `-dce std` G3 preview
+      // soundness (`DceStdUses.eligibleClass`), and dead cached wrapper pruning
+      // on value-use removal under `-dce std`.
+      name: "extern-wrapper-dce-std",
+      dce: "std",
+      files: {
+        "mr/FableWrap.hx": "package mr;\n\nextern class FableWrap {\n"
+          + "  public static inline function one(value: Int): Int {\n    return value + 1;\n  }\n\n"
+          + "  public static inline function two(value: Int): Int {\n    return value + 2;\n  }\n}\n",
+        "mr/Caller.hx": "package mr;\n\nclass Caller {\n"
+          + "  public static function label(): String {\n    return 'v1';\n  }\n\n"
+          + "  public static function run(): Int {\n    final f = FableWrap.one;\n    return f(3);\n  }\n}\n",
+        "mr/Main.hx": "package mr;\n\nclass Main {\n  static function main() {\n"
+          + "    trace(Caller.label() + ':' + Caller.run());\n  }\n}\n"
+      },
+      steps: [
+        { id: "std wrapper: literal edit keeps 1-static wrapper preview sound (preview)",
+          apply: () => edit("Caller.hx", "return 'v1';", "return 'v2';"),
+          module: "mr.Caller", expect: "preview" },
+        { id: "std wrapper: adding second extern inline value use refuses G3 preview (target-facts-changed)",
+          apply: () => edit("Caller.hx", "return f(3);", "final g = FableWrap.two;\n    return f(3) + g(4);"),
+          module: "mr.Caller", expect: "target-facts-changed" },
+        { id: "std wrapper: removing second extern inline value use refuses G3 preview and prunes dead static (target-facts-changed)",
+          apply: () => edit("Caller.hx", "final g = FableWrap.two;\n    return f(3) + g(4);", "return f(3);"),
+          module: "mr.Caller", expect: "target-facts-changed" },
+        { id: "std wrapper: removing last extern inline value use refuses G3 preview and omits wrapper module (walk-target-removed)",
+          apply: () => edit("Caller.hx", "final f = FableWrap.one;\n    return f(3);", "return FableWrap.one(3);"),
+          module: "mr.Caller", expect: "walk-target-removed" },
+        { id: "std wrapper: re-adding 1-static wrapper on cached extern-only module refuses G3 preview (target-facts-changed)",
+          apply: () => edit("Caller.hx", "return FableWrap.one(3);", "final f = FableWrap.one;\n    return f(3);"),
+          module: "mr.Caller", expect: "target-facts-changed" }
+      ]
     }
   ];
 }

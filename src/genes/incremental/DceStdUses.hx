@@ -174,7 +174,15 @@ class DceStdUses {
    * (`@:dce`) are eligible; `app.ui.Button` is not.
    */
   public static function eligibleClass(cls: ClassType): Bool {
-    if (cls.isExtern || cls.meta.has(':keep') || cls.meta.has(':expose'))
+    if (cls.isExtern)
+      return false;
+    // Synthetic `wrap_extern` `*_Impl_` classes gain or lose individual static
+    // methods as callers add or remove value-uses of extern inline methods, so
+    // G3 `-dce std` previews must track per-static `keep` lines for them
+    // (genes-f8vc.21).
+    if (genes.Module.isExternWrapperClass(cls))
+      return true;
+    if (cls.meta.has(':keep') || cls.meta.has(':expose'))
       return false;
     if (superForcesKeep(cls))
       return false;
