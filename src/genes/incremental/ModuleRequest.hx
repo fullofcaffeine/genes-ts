@@ -832,9 +832,7 @@ typedef ModuleRecordsReport = {
  * program with an `@:rtti` class (no stamps, see above); a file that Genes
  * does not know yet (a new module) and that Haxe first parsed in a request
  * that failed, then saved again in the same whole second without a
- * `server/invalidate`; a request that fails right after Genes lost its cache
- * facts (`GENES-MODULE-REQUEST-004`), when such a file is saved back the
- * same way; a module that
+ * `server/invalidate`; a module that
  * Haxe typed in a request whose cache facts Genes did not keep (a full
  * request without module records in the same process before the first
  * request with them); a process that a macro of the server starts, which
@@ -1920,12 +1918,16 @@ class ModuleRequest {
     }
     // The init macro rule of a module request has already noted the
     // content that Haxe reads next for the files that it refuses (above).
-    // When cache facts were lost (`cacheFactsLost`), `typedDigests` is empty,
-    // so also record the files we make Haxe parse again as `unknown`: if this
-    // request fails with a type error before `afterSave`, the next request
-    // still knows Haxe may hold that failed parse (genes-6n6g).
-    final noted = earlyRefusal == null ? [] : [for (item in changed) item.file];
-    unproveParsed([for (file in stale) if (noted.indexOf(file) < 0) file], cacheFactsLost && earlyRefusal == null);
+    // When cache facts were lost (`cacheFactsLost`), `typedDigests` is empty
+    // (or holds only `targetFile` when `earlyRefusal != null`), so also record
+    // the non-target files we make Haxe parse again as `unknown-lost-facts`:
+    // if this request fails with a type error before `afterSave`, the next
+    // request still knows Haxe may hold that failed parse (genes-6n6g).
+    final noted = earlyRefusal == null ? [] : [for (item in changed) Path.normalize(item.file)];
+    unproveParsed([
+      for (file in stale)
+        if (noted.indexOf(Path.normalize(file)) < 0) file
+    ], cacheFactsLost);
     invalidate(stale);
     storeCacheFacts();
   }
@@ -2014,13 +2016,15 @@ class ModuleRequest {
   /**
    * Notes each of `files` that Genes knows (`typedDigests`) as unknown,
    * before `beginRequest` makes Haxe parse them again, and keeps the digest
-   * `missing` of a deleted file. When `addUnknown` is true (the lost-facts
-   * path, genes-6n6g), files not yet in `typedDigests` are also noted as
-   * unknown (unless `preDigests` already observed them as missing) so a
-   * request that fails right after lost facts still stores them before Haxe
-   * types. `afterSave` proves the content again (`provenSource`) when the
-   * request types the program and drops invalidated `unknown` entries for
-   * files the program did not load (`pruneUnloadedUnknown`).
+   * `missing` of a deleted file (and `unknown-lost-facts` of a scan-added
+   * file so it stays prunable across consecutive failures). When `addUnknown`
+   * is true (the lost-facts path, genes-6n6g), files not yet in `typedDigests`
+   * are noted as `unknown-lost-facts` (unless `preDigests` already observed
+   * them as missing) so a request that fails right after lost facts still
+   * stores them before Haxe types. `afterSave` proves the content again
+   * (`provenSource`) when a request types the program and drops invalidated
+   * `unknown-lost-facts` entries for files the program did not load
+   * (`pruneUnloadedUnknown`).
    *
    * Why (genes-u8fq, genes-6n6g): Haxe keeps the parse of a file in its cache
    * also when the request then fails with a type error, and such a request
@@ -2042,12 +2046,13 @@ class ModuleRequest {
     for (file in files) {
       final known = typedDigests.get(file);
       if (known != null) {
-        if (known.digest != MISSING_DIGEST)
+        if (known.digest != MISSING_DIGEST
+          && known.digest != LOST_FACTS_UNKNOWN_DIGEST)
           noteTyped(file, unknownSource());
       } else if (addUnknown) {
         final before = preDigests.get(file);
         if (before == null || before.digest != MISSING_DIGEST)
-          noteTyped(file, unknownSource());
+          noteTyped(file, lostFactsUnknownSource());
       }
     }
   }
@@ -2072,7 +2077,7 @@ class ModuleRequest {
       return;
     final duplicates: Array<String> = [];
     for (other => content in typedDigests) {
-      if (content.digest != UNKNOWN_DIGEST)
+      if (!isUnknownDigest(content.digest))
         continue;
       final keptFile = normalized.get(Path.normalize(other));
       if (keptFile != null && keptFile != other)
@@ -2085,29 +2090,32 @@ class ModuleRequest {
   }
 
   /**
-   * Drops `unknown` entries from `typedDigests` for files that `beginRequest`
-   * invalidated and that this completed full request neither loaded nor kept
-   * unproven (`requestDigests` / `unknownDeclarationless`).
+   * Drops scan-added `unknown-lost-facts` entries from `typedDigests` for
+   * files that `beginRequest` invalidated and that this full request's
+   * `afterSave` neither loaded nor kept unproven (`requestDigests` /
+   * `unknownDeclarationless`).
    *
    * Why (genes-6n6g): after `cacheFactsLost`, `unproveParsed` marks every
-   * scanned classpath `.hx` file as `unknown` so a failing request cannot
-   * lose them. Once a full request succeeds after invalidating those files,
-   * Haxe's cache holds no parse of any unused file, so pruning them keeps
-   * `typedDigests` bounded to the program and avoids re-invalidating unused
-   * classpath files on later requests.
+   * scanned classpath `.hx` file as `unknown-lost-facts` so a failing request
+   * cannot lose them. Once a full request finishes typing after invalidating
+   * those files (`afterSave`, before DCE and generation), Haxe's cache holds
+   * no parse of any unloaded classpath file, so pruning only
+   * `LOST_FACTS_UNKNOWN_DIGEST` keeps `typedDigests` bounded to the program
+   * without dropping previously-tracked `unknown` entries (for example a file
+   * edited into a declarationless `#if macro`-only file outside `include`).
    */
   static function pruneUnloadedUnknown(unknownDeclarationless: Array<String>): Void {
     if (!invalidatedFiles.keys().hasNext())
       return;
     final keepUnknown = new Map<String, Bool>();
     for (file => content in requestDigests)
-      if (content.digest == UNKNOWN_DIGEST)
+      if (isUnknownDigest(content.digest))
         keepUnknown.set(file, true);
     for (file in unknownDeclarationless)
       keepUnknown.set(file, true);
     final drop: Array<String> = [];
     for (file => content in typedDigests) {
-      if (content.digest == UNKNOWN_DIGEST
+      if (content.digest == LOST_FACTS_UNKNOWN_DIGEST
         && invalidatedFiles.exists(Path.normalize(file))
         && !keepUnknown.exists(file))
         drop.push(file);
@@ -2743,8 +2751,22 @@ class ModuleRequest {
   /** The digest that `typedDigests` keeps for content that is not proven to be what Haxe typed. */
   static inline final UNKNOWN_DIGEST = 'unknown';
 
+  /**
+   * The digest that `typedDigests` keeps for a classpath file added only by a
+   * `cacheFactsLost` scan (`unproveParsed(..., true)`, genes-6n6g). Treated
+   * like `UNKNOWN_DIGEST` everywhere except `pruneUnloadedUnknown`, which
+   * prunes only these scan-added entries when a full request's `afterSave`
+   * did not load them.
+   */
+  static inline final LOST_FACTS_UNKNOWN_DIGEST = 'unknown-lost-facts';
+
   /** The digest of a file that does not exist (or cannot be read). */
   static inline final MISSING_DIGEST = 'missing';
+
+  /** True when `digest` represents unproven content (`UNKNOWN_DIGEST` or `LOST_FACTS_UNKNOWN_DIGEST`). */
+  static inline function isUnknownDigest(digest: String): Bool {
+    return digest == UNKNOWN_DIGEST || digest == LOST_FACTS_UNKNOWN_DIGEST;
+  }
 
   /**
    * The timestamp grain in milliseconds: the coarsest step of file times
@@ -2811,6 +2833,11 @@ class ModuleRequest {
     return {digest: UNKNOWN_DIGEST, stat: null};
   }
 
+  /** The content that `unproveParsed` stores for a classpath file added on the `cacheFactsLost` path. */
+  static function lostFactsUnknownSource(): SourceContent {
+    return {digest: LOST_FACTS_UNKNOWN_DIGEST, stat: null};
+  }
+
   /**
    * Reads `file` and returns its SHA-1 digest, or `missing`. The macro
    * interpreter computes SHA-1 natively. The time counts into `digestMs`.
@@ -2834,7 +2861,7 @@ class ModuleRequest {
   static function provenTypedFiles(): Map<String, Bool> {
     final proven = new Map<String, Bool>();
     for (file => typed in typedDigests)
-      if (typed.digest != UNKNOWN_DIGEST && typed.digest != MISSING_DIGEST)
+      if (!isUnknownDigest(typed.digest) && typed.digest != MISSING_DIGEST)
         proven.set(Path.normalize(file), true);
     return proven;
   }
@@ -3395,9 +3422,11 @@ class ModuleRequest {
     // parse the module's changed file again (genes-v54c): with the standard
     // types, which it loads with every dependency before any init macro, or
     // in an init macro given before Genes. Such a module arrives as an object
-    // of an earlier request. A full request stops here, before it publishes
-    // or notes any digest. A module request refuses such a target with
-    // `stale-source` and such another module with `source-changed`.
+    // of an earlier request. A full request stops here before publishing or
+    // noting retyped-module digests (`noteDeclarationless` and
+    // `noteKeptStaleProven` still record their cache facts before the stop).
+    // A module request refuses such a target with `stale-source` and such
+    // another module with `source-changed`.
     var unknownDeclarationless: Array<String> = [];
     if (descriptor.kind.match(Full) && descriptor.moduleRecords == true) {
       // Before the stop below, which stores the cache facts.
@@ -3491,9 +3520,13 @@ class ModuleRequest {
             // not note (a request without module records in this process
             // before the first one with them): unknown, so that the next
             // full request makes Haxe parse it again.
-            if (typed == null)
-              noteTyped(file, unknownSource());
-            requestDigests.set(file, typed == null ? unknownSource() : typed);
+            if (typed == null || typed.digest == LOST_FACTS_UNKNOWN_DIGEST) {
+              final unknown = unknownSource();
+              noteTyped(file, unknown);
+              requestDigests.set(file, unknown);
+            } else {
+              requestDigests.set(file, typed);
+            }
           }
         for (file in importFilesOf([for (_ => file in moduleFiles) file]))
           if (!requestDigests.exists(file)) {
@@ -3741,7 +3774,7 @@ class ModuleRequest {
         continue;
       final stored = storedFiles.get(otherFile);
       final typed = typedDigests.get(otherFile);
-      if (stored == null || typed == null || typed.digest == UNKNOWN_DIGEST
+      if (stored == null || typed == null || isUnknownDigest(typed.digest)
         || typed.digest == MISSING_DIGEST || typed.digest != stored.digest)
         continue;
       if (opaqueBuildMacro(otherList) != null
@@ -4757,7 +4790,7 @@ class ModuleRequest {
     final profile = requestProfiles.get(module);
     final deps = requestDependencies.get(module);
     final shape = requestShape;
-    final proven = content != null && content.digest != UNKNOWN_DIGEST
+    final proven = content != null && !isUnknownDigest(content.digest)
       && content.digest != MISSING_DIGEST;
     final oldEntry = GenerationCache.entry(module);
     var why: Null<String> = null;
@@ -4890,7 +4923,7 @@ class ModuleRequest {
     for (file => content in left)
       if (Path.withoutDirectory(file) == 'import.hx') {
         leftCount++;
-        if (content.digest == UNKNOWN_DIGEST)
+        if (isUnknownDigest(content.digest))
           return false;
         final other = right.get(file);
         if (other == null || other.digest != content.digest)
@@ -6133,7 +6166,7 @@ class ModuleRequest {
     final typedContent = targetFile == null ? null : typedDigests.get(targetFile);
     if (targetFile == null
       || typedContent == null
-      || typedContent.digest == UNKNOWN_DIGEST
+      || isUnknownDigest(typedContent.digest)
       || readSource(targetFile).digest != typedContent.digest)
       return stop('stale-source',
         'Haxe may have typed $module from other ' +
