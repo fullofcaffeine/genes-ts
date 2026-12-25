@@ -224,6 +224,48 @@ class PromiseResolveProbe {
     return Promise.resolve(cast widget);
   }
 
+  @:ts.type("() => number")
+  public static var makeNumericUnknown: Void->Unknown = () ->
+    Unknown.fromBoundary(7);
+
+  public static function completedUnknownFromNullNarrowedBranch(raw: Unknown): Promise<Unknown> {
+    if (raw == null) {
+      return pairPromise(Promise.resolve(raw), Unknown.fromBoundary(42));
+    }
+    return Promise.resolve(Unknown.fromBoundary(raw));
+  }
+
+  public static function completedUnknownAfterEarlyReturn(raw: Unknown): Promise<Unknown> {
+    if (raw != null) {
+      return Promise.resolve(Unknown.fromBoundary("non-null"));
+    }
+    return pairPromise(Promise.resolve(raw), Unknown.fromBoundary(42));
+  }
+
+  public static function completedUnknownFromTypeofNarrowed(raw: Unknown): Promise<Unknown> {
+    if (js.Syntax.typeof(raw) == "string") {
+      return pairPromise(Promise.resolve(raw), Unknown.fromBoundary(42));
+    }
+    return Promise.resolve(Unknown.fromBoundary(raw));
+  }
+
+  public static function completedUnknownFromOptionalField(holder: {
+    ?opt: Unknown
+  }): Promise<Unknown> {
+    return pairPromise(Promise.resolve(holder.opt),
+      Unknown.fromBoundary(js.Lib.undefined));
+  }
+
+  public static function completedUnknownFromOverriddenCallableVar(): Promise<Unknown> {
+    return pairPromise(Promise.resolve(makeNumericUnknown()),
+      Unknown.fromBoundary("fallback"));
+  }
+
+  public static function completedUnknownFromLocalVar(raw: Unknown): Promise<Unknown> {
+    final copy: Unknown = raw;
+    return pairPromise(Promise.resolve(copy), Unknown.fromBoundary(42));
+  }
+
   public static function completedIdenticalConsumerCast(consumer: PromiseResolveCrossModule.ConsumerA<PromiseResolveCrossModule.BaseItem>): Promise<PromiseResolveCrossModule.ConsumerB<PromiseResolveCrossModule.BaseItem>> {
     return Promise.resolve(cast consumer);
   }

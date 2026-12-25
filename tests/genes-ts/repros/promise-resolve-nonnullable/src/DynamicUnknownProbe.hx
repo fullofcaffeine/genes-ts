@@ -59,6 +59,46 @@ class DynamicUnknownProbe {
       Unknown.fromBoundary(42));
   }
 
+  @:ts.type("() => number")
+  public static var makeNumericDynamic: Void->Dynamic = () -> 7;
+
+  public static function completedUnknownFromNullNarrowedDynamic(raw: Dynamic): Promise<Unknown> {
+    if (raw == null) {
+      return pairPromise(Promise.resolve(Unknown.fromBoundary(raw)),
+        Unknown.fromBoundary(42));
+    }
+    return Promise.resolve(Unknown.fromBoundary(raw));
+  }
+
+  public static function completedUnknownAfterEarlyReturnDynamic(raw: Dynamic): Promise<Unknown> {
+    if (raw != null) {
+      return Promise.resolve(Unknown.fromBoundary("non-null"));
+    }
+    return pairPromise(Promise.resolve(Unknown.fromBoundary(raw)),
+      Unknown.fromBoundary(42));
+  }
+
+  public static function completedUnknownFromTypeofDynamic(raw: Dynamic): Promise<Unknown> {
+    if (js.Syntax.typeof(raw) == "string") {
+      return pairPromise(Promise.resolve(Unknown.fromBoundary(raw)),
+        Unknown.fromBoundary(42));
+    }
+    return Promise.resolve(Unknown.fromBoundary(raw));
+  }
+
+  public static function completedUnknownFromOptionalDynamicField(holder: {
+    ?opt: Dynamic
+  }): Promise<Unknown> {
+    return pairPromise(Promise.resolve(Unknown.fromBoundary(holder.opt)),
+      Unknown.fromBoundary(js.Lib.undefined));
+  }
+
+  public static function completedUnknownFromOverriddenCallableVar(): Promise<Unknown> {
+    return
+      pairPromise(Promise.resolve(Unknown.fromBoundary(makeNumericDynamic())),
+      Unknown.fromBoundary("fallback"));
+  }
+
   public static function completedUnknownFromBoundaryString(s: String): Promise<Unknown> {
     return pairPromise(Promise.resolve(Unknown.fromBoundary(s)),
       Unknown.fromBoundary(42));

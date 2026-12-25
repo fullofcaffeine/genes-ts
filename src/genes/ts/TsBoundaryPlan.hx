@@ -824,6 +824,9 @@ private class TsBoundaryPlanBuilder {
   var currentOwnerModule: Null<String>;
   var currentOwnerName: Null<String>;
   var currentFieldName: Null<String>;
+  var currentMethodFunction: Null<TypedExpr> = null;
+  var currentFunctionHasControlFlow: Bool = true;
+  var currentFunctionParamIds: Null<Map<Int, Bool>> = null;
   // Key the captured contract by the exact outer function, never by traversal
   // position. A nested callback must not inherit its enclosing method's return.
   final functionSourceReturns = new ObjectMap<TypedExpr, Type>();
@@ -1073,7 +1076,10 @@ private class TsBoundaryPlanBuilder {
             final fieldSourceExpected = fieldSourceType == null ? null : NullishContract.forProperty(fieldSourceType,
               field.meta)
               .emittedType;
+            currentMethodFunction = field.expr != null
+              && field.expr.expr.match(TFunction(_)) ? field.expr : null;
             visit(field.expr, fieldExpected, null, null, fieldSourceExpected);
+            currentMethodFunction = null;
           }
           currentFieldName = null;
           if (classType.init != null)
@@ -1121,7 +1127,27 @@ private class TsBoundaryPlanBuilder {
         planEnumPayloadRead(expression, receiver, constructor);
         visit(receiver, null, currentReturn, sourceReturn);
       case TFunction(fn):
+        final prevHasControlFlow = currentFunctionHasControlFlow;
+        final prevParamIds = currentFunctionParamIds;
+        if (expression == currentMethodFunction) {
+          currentFunctionHasControlFlow = functionBodyHasControlFlow(fn.expr);
+          if (!currentFunctionHasControlFlow) {
+            final paramIds = new Map<Int, Bool>();
+            for (arg in fn.args)
+              paramIds.set(arg.v.id, true);
+            currentFunctionParamIds = paramIds;
+          } else {
+            currentFunctionParamIds = null;
+          }
+        } else {
+          // Nested closures or non-method function expressions may capture
+          // outer narrowed bindings or infer narrower parameter types.
+          currentFunctionHasControlFlow = true;
+          currentFunctionParamIds = null;
+        }
         visit(fn.expr, null, fn.t, functionSourceReturns.get(expression));
+        currentFunctionHasControlFlow = prevHasControlFlow;
+        currentFunctionParamIds = prevParamIds;
       case TReturn(value):
         if (value != null) {
           if (!planPrototypeBackedReturn(expression, value, currentReturn))
@@ -2081,53 +2107,150 @@ private class TsBoundaryPlanBuilder {
     }
 
   /**
+   * Reports whether a method body contains any control-flow branch, loop,
+   * short-circuit, assignment, raw `js.Syntax` statement, or TS assertion call
+   * that could trigger TypeScript control-flow narrowing on `unknown` bindings.
+   */
+  static function functionBodyHasControlFlow(expr: TypedExpr): Bool {
+    var found = false;
+    function walk(node: TypedExpr): Void {
+      if (found)
+        return;
+      switch node.expr {
+        case TFunction(_):
+          // Nested closures are checked separately and always fail closed.
+          return;
+        case TIf(_, _, _) | TSwitch(_, _, _) | TWhile(_, _, _) |
+          TFor(_, _, _) | TTry(_, _) | TThrow(_):
+          found = true;
+          return;
+        case TBinop(OpBoolAnd | OpBoolOr | OpNullCoal | OpAssign | OpAssignOp(_),
+          _, _):
+          found = true;
+          return;
+        case TCall(callee, _):
+          if (!supportsPlannedArgumentEmission(callee)) {
+            found = true;
+            return;
+          }
+          switch unwrapSyntax(callee).expr {
+            case TField(_, FStatic(_, cf) | FInstance(_, _, cf)):
+              final field = cf.get();
+              final retOverride = TypeUtil.stringMetadata(field.meta,
+                ":ts.returnType") ?? TypeUtil.stringMetadata(field.meta,
+                  ":genes.returnType");
+              if (retOverride != null
+                && StringTools.startsWith(StringTools.trim(retOverride),
+                  "asserts")) {
+                found = true;
+                return;
+              }
+            default:
+          }
+          node.iter(walk);
+        default:
+          node.iter(walk);
+      }
+    }
+    walk(expr);
+    return found;
+  }
+
+  /**
    * Returns true only when `expr` is emitted as a TypeScript reference whose
-   * own static type is already `unknown` without needing `<unknown>` on
+   * own static type is provably `unknown` without needing `<unknown>` on
    * `Promise.resolve`.
    *
-   * Literals (`TConst`, including `(null : Null<Unknown>)`), composite
-   * expressions, and raw-syntax calls (`js.Syntax.code(...)` typed `Dynamic`
-   * under `-D genes.ts.dynamic_unknown`) emit narrower TypeScript types such
-   * as `null` or `number` and must keep `Promise.resolve<unknown>(...)` so
-   * enclosing generic calls infer `unknown` instead of the narrower type.
+   * Fails closed (keeping `Promise.resolve<unknown>(...)`) for literals,
+   * composite expressions, raw-syntax calls, locals or fields inside any
+   * method with control-flow narrowing, `TVar` locals (which may omit `: unknown`
+   * under `ExplicitTypeArguments`), optional fields normalized with `?? null`,
+   * getters/parameterized-class fields, and callable `FVar` fields or
+   * `@:ts.type`-overridden call targets.
    */
   function hasDirectUnknownTsType(expr: TypedExpr): Bool {
     if (!isUnknownType(expr.t) || isKnownNonNull(expr))
       return false;
     return switch unwrapSyntax(expr).expr {
       case TLocal(variable):
-        final varOverride = TypeUtil.stringMetadata(variable.meta,
-          ":ts.type") ?? TypeUtil.stringMetadata(variable.meta, ":genes.type");
-        varOverride == null ? isUnknownType(variable.t) : varOverride == "unknown";
+        if (currentFunctionHasControlFlow
+          || currentFunctionParamIds == null
+          || !currentFunctionParamIds.exists(variable.id)) false else {
+          final varOverride = TypeUtil.stringMetadata(variable.meta,
+            ":ts.type") ?? TypeUtil.stringMetadata(variable.meta,
+              ":genes.type");
+          varOverride == null ? isUnknownType(variable.t) : varOverride == "unknown";
+        };
       case TField(target, FInstance(cls, _, cf)):
-        if (cls.get()
-          .isExtern || extractTypeOverrideInfo(target.t) != null) false else {
+        if (currentFunctionHasControlFlow) false else {
+          final cl = cls.get();
           final field = cf.get();
-          final fieldOverride = TypeUtil.stringMetadata(field.meta,
-            ":ts.type") ?? TypeUtil.stringMetadata(field.meta, ":genes.type");
-          fieldOverride == null ? isUnknownType(expr.t) : fieldOverride == "unknown";
+          final targetNullish = NullishContract.forType(target.t);
+          if (cl.isExtern
+            || cl.params.length > 0
+            || extractTypeOverrideInfo(target.t) != null
+            || targetNullish.haxeAllowsNull
+            || targetNullish.explicitUndefined
+            || !field.kind.match(FVar(AccNormal | AccNo, _))
+            || NullishContract.forField(field).mayBeOmitted)
+            false
+          else {
+            final fieldOverride = TypeUtil.stringMetadata(field.meta,
+              ":ts.type") ?? TypeUtil.stringMetadata(field.meta, ":genes.type");
+            fieldOverride == null ? (isUnknownType(field.type)
+              && isUnknownType(expr.t)) : fieldOverride == "unknown";
+          }
         };
       case TField(_, FStatic(cls, cf)):
-        if (cls.get().isExtern) false else {
+        if (currentFunctionHasControlFlow) false else {
+          final cl = cls.get();
           final field = cf.get();
-          final fieldOverride = TypeUtil.stringMetadata(field.meta,
-            ":ts.type") ?? TypeUtil.stringMetadata(field.meta, ":genes.type");
-          fieldOverride == null ? isUnknownType(expr.t) : fieldOverride == "unknown";
+          if (cl.isExtern
+            || cl.params.length > 0
+            || !field.kind.match(FVar(AccNormal | AccNo, _))
+            || NullishContract.forField(field).mayBeOmitted)
+            false
+          else {
+            final fieldOverride = TypeUtil.stringMetadata(field.meta,
+              ":ts.type") ?? TypeUtil.stringMetadata(field.meta, ":genes.type");
+            fieldOverride == null ? (isUnknownType(field.type)
+              && isUnknownType(expr.t)) : fieldOverride == "unknown";
+          }
         };
       case TField(target, FAnon(cf)):
-        if (extractTypeOverrideInfo(target.t) != null) false else {
+        if (currentFunctionHasControlFlow) false else {
           final field = cf.get();
-          final fieldOverride = TypeUtil.stringMetadata(field.meta,
-            ":ts.type") ?? TypeUtil.stringMetadata(field.meta, ":genes.type");
-          fieldOverride == null ? isUnknownType(expr.t) : fieldOverride == "unknown";
+          final targetNullish = NullishContract.forType(target.t);
+          if (extractTypeOverrideInfo(target.t) != null
+            || targetNullish.haxeAllowsNull
+            || targetNullish.explicitUndefined
+            || !field.kind.match(FVar(AccNormal | AccNo, _))
+            || NullishContract.forField(field).mayBeOmitted)
+            false
+          else {
+            final fieldOverride = TypeUtil.stringMetadata(field.meta,
+              ":ts.type") ?? TypeUtil.stringMetadata(field.meta, ":genes.type");
+            fieldOverride == null ? (isUnknownType(field.type)
+              && isUnknownType(expr.t)) : fieldOverride == "unknown";
+          }
         };
       case TCall(callee, _):
         if (!supportsPlannedArgumentEmission(callee)) false else
           switch unwrapSyntax(callee).expr {
           case TField(target, FInstance(cls, _, cf)):
+            final cl = cls.get();
             final field = cf.get();
-            if (cls.get().isExtern || field.params.length > 0
-              || extractTypeOverrideInfo(target.t) != null) false else {
+            final targetNullish = NullishContract.forType(target.t);
+            if (cl.isExtern
+              || cl.params.length > 0
+              || field.params.length > 0
+              || !field.kind.match(FMethod(MethNormal | MethInline))
+              || extractTypeOverrideInfo(target.t) != null
+              || targetNullish.haxeAllowsNull
+              || targetNullish.explicitUndefined
+              || TypeUtil.stringMetadata(field.meta, ":ts.type") != null
+              || TypeUtil.stringMetadata(field.meta,
+                ":genes.type") != null) false else {
               final retOverride = TypeUtil.stringMetadata(field.meta,
                 ":ts.returnType") ?? TypeUtil.stringMetadata(field.meta,
                   ":genes.returnType");
@@ -2140,8 +2263,15 @@ private class TsBoundaryPlanBuilder {
                 };
             }
           case TField(_, FStatic(cls, cf)):
+            final cl = cls.get();
             final field = cf.get();
-            if (cls.get().isExtern || field.params.length > 0) false else {
+            if (cl.isExtern
+              || cl.params.length > 0
+              || field.params.length > 0
+              || !field.kind.match(FMethod(MethNormal | MethInline))
+              || TypeUtil.stringMetadata(field.meta, ":ts.type") != null
+              || TypeUtil.stringMetadata(field.meta,
+                ":genes.type") != null) false else {
               final retOverride = TypeUtil.stringMetadata(field.meta,
                 ":ts.returnType") ?? TypeUtil.stringMetadata(field.meta,
                   ":genes.returnType");
@@ -5249,7 +5379,9 @@ private class TsBoundaryPlanBuilder {
   }
 
   static function collectOverridePlaceholderUses(template: String,
-      paramCount: Int): Null<Array<{index: Int, safelyDelimited: Bool
+      paramCount: Int): Null<Array<{
+      index: Int,
+      safelyDelimited: Bool
     }>> {
     final uses = new Array<{index: Int, safelyDelimited: Bool}>();
     var i = 0;
@@ -5461,14 +5593,19 @@ private class TsBoundaryPlanBuilder {
             if (cached != null)
               return cached;
             final cl = clRef.get();
-            final overrideType = TypeUtil.stringMetadata(cl.meta,
-              ":ts.type") ?? TypeUtil.stringMetadata(cl.meta, ":genes.type");
-            final result = overrideType == "unknown";
+            final result = if (ExternTypeContract.usesImportedInstanceType(cl))
+              false else {
+              final overrideType = TypeUtil.stringMetadata(cl.meta,
+                ":ts.type") ?? TypeUtil.stringMetadata(cl.meta, ":genes.type");
+              overrideType == "unknown";
+            };
             cache.set(key, result);
             return result;
           }
         }
         final cl = clRef.get();
+        if (ExternTypeContract.usesImportedInstanceType(cl))
+          return false;
         final overrideType = TypeUtil.stringMetadata(cl.meta,
           ":ts.type") ?? TypeUtil.stringMetadata(cl.meta, ":genes.type");
         return overrideType == "unknown";
@@ -5481,7 +5618,8 @@ private class TsBoundaryPlanBuilder {
           if (cached != null)
             return cached;
         }
-        final overrideType = TypeUtil.stringMetadata(def.meta,
+        final overrideType = if (isSpecialEmittedTypedef(def)) null else
+          TypeUtil.stringMetadata(def.meta,
           ":ts.type") ?? TypeUtil.stringMetadata(def.meta, ":genes.type");
         final result = if (overrideType != null) overrideType == "unknown" else
           isUnknownType(TypeTools.applyTypeParameters(def.type, def.params,

@@ -575,6 +575,11 @@ class UncheckedCastBoundaryProbe {
     final rootImportBType = Context.typeof(macro(null : colliding.subB.LocalScopeB.RootImportRefB));
     final externBackedAliasExpr = Context.typeExpr(macro(null : UncheckedCastProbe.ExternBackedOverriddenAlias));
     final eitherBackedAliasExpr = Context.typeExpr(macro(null : UncheckedCastProbe.EitherBackedOverriddenAlias));
+    final externBackedUnknownType = Context.typeof(macro(null : UncheckedCastProbe.ExternBackedUnknownAlias));
+    final genericEitherUnknownType = Context.typeof(macro(null : UncheckedCastProbe.GenericEitherUnknownAlias<String,
+      Int>));
+    final stringSourceExpr = Context.typeExpr(macro("plain" : String));
+    final boolSourceExpr = Context.typeExpr(macro(true : Bool));
     final rawArrayStrIntExpr = Context.typeExpr(macro(null : UncheckedCastProbe.RawArrayA<haxe.extern.EitherType<String,
       Int>>));
     final rawArrayIntStrType = Context.typeof(macro(null : UncheckedCastProbe.RawArrayB<haxe.extern.EitherType<Int,
@@ -605,6 +610,14 @@ class UncheckedCastBoundaryProbe {
     if (TsBoundaryPlan.isUncheckedCastCompatible(tsWidgetAType,
       eitherBackedAliasExpr))
       Context.error("EitherType-backed typedef with @:ts.type must fail closed",
+        pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(externBackedUnknownType,
+      stringSourceExpr))
+      Context.error("Extern-backed typedef with ignored @:ts.type(\"unknown\") must not be treated as unknown",
+        pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(genericEitherUnknownType,
+      boolSourceExpr))
+      Context.error("Generic EitherType typedef with ignored @:ts.type(\"unknown\") must not be treated as unknown",
         pos);
     if (TsBoundaryPlan.isUncheckedCastCompatible(rawArrayIntStrType,
       rawArrayStrIntExpr))
