@@ -133,6 +133,10 @@ A `switch` on an enum whose cases have no arguments reads `_hx_index`
 directly from the switched value, and `value.match(Constructor)` does the
 same. Without the parentheses, the index would come from the Promise, no case
 would match, and the code after the `switch` would run as if no case applied.
+The same grouping applies when calling an extern `@:selfCall` method on an
+awaited or nullable receiver: both profiles emit `(await loadHandler())(41)`
+(and TypeScript emits `(handler!)(41)` or `((await loadNullable())!)(41)`
+without printing the erased method name).
 Binary and conditional operators bind less tightly than `await`, so
 `await(a) + 1` keeps its meaning without them.
 

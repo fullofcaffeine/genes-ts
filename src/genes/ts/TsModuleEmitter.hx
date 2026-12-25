@@ -1104,6 +1104,35 @@ class TsModuleEmitter extends JsModuleEmitter {
   }
 
   /**
+   * Reports whether `value` is a `@:selfCall` field access whose TypeScript
+   * emission already wraps the receiver in a non-null assertion `(...!)`.
+   *
+   * Why: `emitExpr` prints nullable `@:selfCall` receivers through
+   * `emitChainedAccessReceiver(..., true)`, which already emits `(x!)` or
+   * `((await load())!)`. Skipping `emitPostfixOperand`'s outer grouping avoids
+   * triple-parenthesizing `(((await load())!))(41)`.
+   */
+  function isNonNullAssertedSelfCall(value: TypedExpr): Bool {
+    return switch value.expr {
+      case TMeta(_, inner):
+        isNonNullAssertedSelfCall(inner);
+      case TCast(inner, null) if (!shouldPreserveImplicitCast(value)):
+        isNonNullAssertedSelfCall(inner);
+      case TField(x, f) if (TypeUtil.isSelfCallField(f)): typeAllowsNull(x.t) && !isNarrowedNonNull(x);
+      default:
+        false;
+    };
+  }
+
+  override function emitPostfixOperand(value: TypedExpr): Void {
+    if (isNonNullAssertedSelfCall(value)) {
+      emitValue(value);
+      return;
+    }
+    super.emitPostfixOperand(value);
+  }
+
+  /**
    * Emits one typed callee plus an optional explicit TS instantiation.
    *
    * An awaited callee keeps its group, `(await load())(1)`, as in classic
@@ -3916,10 +3945,13 @@ class TsModuleEmitter extends JsModuleEmitter {
         write('(');
         super.emitValue(e);
         write(' as ArrayBuffer)');
-      case TField(_, f) if (isOptionalField(f) && isNarrowedOptionalField(e)):
+      case TField(_, f)
+        if (!TypeUtil.isSelfCallField(f) && isOptionalField(f)
+          && isNarrowedOptionalField(e)):
         emitNarrowedOptionalField(e);
       case TField(_, f)
         if (!inAssignTarget
+          && !TypeUtil.isSelfCallField(f)
           && isOptionalField(f)
           && !isSuppressedOptionalFieldTarget(suppressedOptionalFieldTarget, e)
           && shouldNormalizeOptionalFieldRead(e)):
@@ -4185,6 +4217,16 @@ class TsModuleEmitter extends JsModuleEmitter {
           emitNullableNumericOperand(operand, true);
         } else {
           super.emitExpr(e);
+        }
+      case TField(x, f) if (TypeUtil.isSelfCallField(f)):
+        // `@:selfCall` compiles to a direct invocation of the receiver, never a
+        // `.field` property read. Preserve TS non-null assertions for nullable
+        // receivers (`(x!)(args)` / `((await load())!)(args)`) without printing
+        // the erased method name (genes-o0hf).
+        if (typeAllowsNull(x.t) && !isNarrowedNonNull(x)) {
+          emitChainedAccessReceiver(x, true);
+        } else {
+          emitValue(x);
         }
       case TField(_, f)
         if (!inAssignTarget && isOptionalField(f) && isNarrowedOptionalField(e)):

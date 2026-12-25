@@ -476,9 +476,32 @@ for (const [profile, source] of [
     `${profile}: match must read the index of the awaited value`);
   ok(source.includes("(await Main.loadIncrement())(41)"),
     `${profile}: a call must call the awaited value`);
+  ok(source.includes("(await Main.loadSelfCall())(41)"),
+    `${profile}: a @:selfCall on an awaited receiver must group await and invoke directly`);
+  strictEqual(/\.call\(41\)|\.invoke\(41\)/.test(source), false,
+    `${profile}: @:selfCall emitted a property call instead of direct invocation`);
+  strictEqual(/await Main\.loadSelfCall\(\)\(41\)/.test(source), false,
+    `${profile}: @:selfCall invoked the Promise before awaiting`);
   strictEqual(/await Main\.loadDecision\(decision\)\._hx_index/.test(source), false,
     `${profile}: read _hx_index from the Promise`);
 }
+for (const [profile, source] of [
+  ["genes-ts", tsSource],
+  ["genes-ts TSX", tsxSource]
+] as const) {
+  ok(source.includes("(nullableCall!)(41)"),
+    `${profile}: nullable @:selfCall must assert non-null and invoke directly`);
+  ok(source.includes("nullableCall(41)"),
+    `${profile}: narrowed nullable @:selfCall must invoke directly without ! or .call`);
+  ok(source.includes("(nullableInvoke!)(41)"),
+    `${profile}: nullable @:selfCall invoke must assert non-null and invoke directly`);
+  ok(source.includes("(holder.optCall!)(41)"),
+    `${profile}: optional-field @:selfCall must assert non-null and invoke directly`);
+  ok(source.includes("((await Main.loadNullableSelfCall())!)(41)"),
+    `${profile}: awaited nullable @:selfCall must group await, assert non-null, and invoke directly`);
+}
+ok(classicSource.includes("(await Main.loadNullableSelfCall())(41)"),
+  "classic Genes: awaited nullable @:selfCall must group await and invoke directly");
 strictEqual(/\b(?:any|unknown)\b/.test(tsSource), false,
   "genes-ts weakened the generated user module");
 
@@ -539,6 +562,7 @@ const expected = {
   awaitedEnumMatch: "false|true",
   awaitedEnumPayload: "7|-1",
   awaitedCallee: 42,
+  selfCallNullableAndAwaited: "42:42:42:42:42:42",
   awaitedOperands: "1,2,3:4:no",
   recoveredError: "async-error",
   voidCompleted: true,

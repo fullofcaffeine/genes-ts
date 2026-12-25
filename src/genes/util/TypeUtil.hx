@@ -167,14 +167,33 @@ class TypeUtil {
   }
 
   /**
+   * Reports whether `field` carries Haxe's `@:selfCall` metadata, meaning the
+   * field access compiles to its receiver expression directly without a
+   * property read.
+   */
+  public static function isSelfCallField(field: FieldAccess): Bool {
+    return switch field {
+      case FInstance(_, _, _.get() => f) | FStatic(_, _.get() => f) |
+        FAnon(_.get() => f):
+        f.meta.has(':selfCall');
+      case _:
+        false;
+    };
+  }
+
+  /**
    * Unwraps only typed AST nodes that emit no runtime syntax of their own.
    *
    * Explicit `TParenthesis` is intentionally preserved because it already emits
-   * grouping parentheses around its inner expression.
+   * grouping parentheses around its inner expression. `@:selfCall` field reads
+   * emit their receiver directly without a `.field` suffix, so receiver
+   * precedence checks must inspect that receiver.
    */
   static function unwrapInertRawSyntax(value: TypedExpr): TypedExpr
     return switch value.expr {
       case TMeta(_, inner) | TCast(inner, null):
+        unwrapInertRawSyntax(inner);
+      case TField(inner, f) if (isSelfCallField(f)):
         unwrapInertRawSyntax(inner);
       default:
         value;
