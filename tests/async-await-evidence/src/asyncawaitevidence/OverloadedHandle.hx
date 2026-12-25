@@ -83,3 +83,21 @@ extern class SelfCallInvoker {
 typedef OptionalSelfCallHolder = {
   final ?optCall: SelfCallIncrement;
 }
+
+/**
+ * Module-level direct binding carrying `@:selfCall` (genes-o0hf P2-1), also
+ * referenced through field-level `@:jsRequire` + `@:selfCall` below.
+ */
+@:keep
+@:genes.moduleFunction("selfCallDirect")
+@:selfCall
+function selfCallDirect(value: Int): Int {
+  return value + 1;
+}
+
+/** Field-level `@:jsRequire` combined with `@:selfCall` on a static method (genes-o0hf P2-1). */
+extern class JsRequireSelfCall {
+  @:jsRequire("./OverloadedHandle.js", "selfCallDirect")
+  @:selfCall
+  public static function call(value: Int): Int;
+}

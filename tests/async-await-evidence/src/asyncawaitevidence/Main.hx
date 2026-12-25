@@ -1,5 +1,6 @@
 package asyncawaitevidence;
 
+import asyncawaitevidence.OverloadedHandle.JsRequireSelfCall;
 import asyncawaitevidence.OverloadedHandle.OptionalSelfCallHolder;
 import asyncawaitevidence.OverloadedHandle.OverloadedElementHandle;
 import asyncawaitevidence.OverloadedHandle.OverloadedElementSnapshot;
@@ -7,6 +8,7 @@ import asyncawaitevidence.OverloadedHandle.OverloadedEvalArgs;
 import asyncawaitevidence.OverloadedHandle.OverloadedHandleStub;
 import asyncawaitevidence.OverloadedHandle.SelfCallIncrement;
 import asyncawaitevidence.OverloadedHandle.SelfCallInvoker;
+import asyncawaitevidence.OverloadedHandle.selfCallDirect;
 import genes.js.Async.await;
 import js.html.Element;
 import js.lib.Error;
@@ -427,9 +429,19 @@ class Main {
     return holder.optCall.call(41);
   }
 
+  static inline function identitySelfCall(value: SelfCallIncrement): SelfCallIncrement {
+    return value;
+  }
+
+  static inline function identityNullableSelfCall(value: Null<SelfCallInvoker>): Null<SelfCallInvoker> {
+    return value;
+  }
+
   /**
    * Proves `@:selfCall` emits direct invocation for nullable, narrowed,
-   * optional-field, awaited, and awaited-nullable receivers (genes-o0hf).
+   * optional-field, awaited, awaited-nullable, `inline`-wrapped (`TBlock([e])`),
+   * field-level `@:jsRequire`, and module-level direct-binding receivers
+   * (genes-o0hf).
    */
   @:async
   static function selfCallNullableAndAwaitedAsync(): Promise<String> {
@@ -443,8 +455,13 @@ class Main {
     final optionalFieldCall = callOptionalSelfCall({optCall: nullableCall});
     final awaitedCall = await(loadSelfCall()).call(41);
     final awaitedNullableInvoke = await(loadNullableSelfCall()).invoke(41);
+    final inlinedAwaitedCall = identitySelfCall(await(loadSelfCall())).call(41);
+    final inlinedAwaitedNullableInvoke = identityNullableSelfCall(await(loadNullableSelfCall()))
+      .invoke(41);
+    final jsRequireStaticCall = JsRequireSelfCall.call(41);
+    final directModuleCall = selfCallDirect(41);
     return
-      '$unnarrowedCall:$unnarrowedInvoke:$narrowedCall:$optionalFieldCall:$awaitedCall:$awaitedNullableInvoke';
+      '$unnarrowedCall:$unnarrowedInvoke:$narrowedCall:$optionalFieldCall:$awaitedCall:$awaitedNullableInvoke:$inlinedAwaitedCall:$inlinedAwaitedNullableInvoke:$jsRequireStaticCall:$directModuleCall';
   }
 
   /** Controls: a method receiver, `.length`, and a condition. */

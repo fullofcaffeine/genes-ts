@@ -185,13 +185,15 @@ class TypeUtil {
    * Unwraps only typed AST nodes that emit no runtime syntax of their own.
    *
    * Explicit `TParenthesis` is intentionally preserved because it already emits
-   * grouping parentheses around its inner expression. `@:selfCall` field reads
-   * emit their receiver directly without a `.field` suffix, so receiver
-   * precedence checks must inspect that receiver.
+   * grouping parentheses around its inner expression. Single-expression blocks
+   * (`TBlock([inner])`, produced when Haxe inlines a helper) and `@:selfCall`
+   * field reads emit their inner/receiver expression directly without adding
+   * grouping or a `.field` suffix, so precedence checks must inspect through
+   * them.
    */
   static function unwrapInertRawSyntax(value: TypedExpr): TypedExpr
     return switch value.expr {
-      case TMeta(_, inner) | TCast(inner, null):
+      case TMeta(_, inner) | TCast(inner, null) | TBlock([inner]):
         unwrapInertRawSyntax(inner);
       case TField(inner, f) if (isSelfCallField(f)):
         unwrapInertRawSyntax(inner);
