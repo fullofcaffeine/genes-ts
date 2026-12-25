@@ -1,7 +1,11 @@
+import UncheckedCastCrossModule.CrossJsRequireOtherWidget;
+import UncheckedCastCrossModule.CrossJsRequireWidget;
 import UncheckedCastCrossModule.CrossTarget;
+import UncheckedCastCrossModule.CrossTsTypeWidgetTypedef;
 import genes.react.DependencyList;
 import genes.react.OneOf2;
 import genes.ts.Undefinable;
+import genes.ts.Unknown;
 import haxe.DynamicAccess;
 import haxe.ds.ReadOnlyArray;
 import haxe.extern.EitherType;
@@ -34,6 +38,86 @@ extern class AnyTypedHost {}
 
 @:ts.type("unknown")
 abstract OpaqueString(String) from String {}
+
+typedef LabelAlias = String;
+
+@:ts.type("import('example-external-pkg').Widget")
+extern class TsTypeWidgetA {
+  public final id: String;
+}
+
+@:ts.type('import("example-external-pkg").Widget')
+extern class TsTypeWidgetB {
+  public final id: String;
+}
+
+@:ts.type("import('example-external-pkg').Widget")
+abstract TsTypeWidgetAbstract(Dynamic) {}
+
+@:jsRequire("example-external-pkg", "OtherWidget")
+@:ts.type("import('example-external-pkg').Widget")
+extern class JsRequireWithTsTypeWidget {
+  public final id: String;
+}
+
+@:jsRequire("example-external-pkg", "Widget")
+extern class JsRequireWidgetA {
+  public final id: String;
+}
+
+@:jsRequire("example-external-pkg", "Ns.Handle")
+extern class JsRequireNsHandle {
+  public final tag: String;
+}
+
+@:ts.type("import('example-external-pkg').Ns.Handle")
+extern class TsTypeNsHandle {
+  public final tag: String;
+}
+
+@:ts.type("typeof import('example-external-pkg').Widget")
+extern class TypeofWidgetA {}
+
+@:ts.type("typeof import('example-external-pkg').Widget")
+extern class TypeofWidgetB {}
+
+@:ts.type("import('example-external-pkg').Box<$0>")
+extern class TsTypeBoxA<T> {
+  public var value: T;
+}
+
+@:ts.type("import('example-external-pkg').Box<$0>")
+extern class TsTypeBoxB<T> {
+  public var value: T;
+}
+
+@:ts.type("import('example-external-pkg').OtherWidget")
+extern class TsTypeOtherWidget {
+  public final id: String;
+}
+
+@:ts.type("import('other-external-pkg').Widget")
+extern class TsTypeOtherPkgWidget {
+  public final id: String;
+}
+
+@:jsRequire("example-external-pkg", "Widget")
+@:ts.instanceType
+extern class InstanceTypeWidget {
+  public final id: String;
+}
+
+@:ts.type("unique symbol")
+abstract UniqueSymA(Dynamic) {}
+
+@:ts.type("unique symbol")
+abstract UniqueSymB(Dynamic) {}
+
+@:ts.type("this")
+extern class PolymorphicThisA {}
+
+@:ts.type("this")
+extern class PolymorphicThisB {}
 
 @:keep
 class ParentTarget {
@@ -415,6 +499,162 @@ class UncheckedCastProbe {
 
   public static function readDirectOnlyList(): Array<CrossTarget> {
     return UncheckedCastDirectValue.directOnlyCastList;
+  }
+
+  public static function fastCodeAtString(s: String, index: Int): Int {
+    return StringTools.fastCodeAt(s, index);
+  }
+
+  public static function unsafeCodeAtString(s: String, index: Int): Int {
+    return StringTools.unsafeCodeAt(s, index);
+  }
+
+  public static function fastCodeAtNarrowedNullString(s: Null<String>,
+      index: Int): Int {
+    if (s != null)
+      return StringTools.fastCodeAt(s, index);
+    return -1;
+  }
+
+  public static function fastCodeAtAliasString(s: LabelAlias, index: Int): Int {
+    return StringTools.fastCodeAt(s, index);
+  }
+
+  public static function fastCodeAtExpr(a: String, b: String): Int {
+    return StringTools.fastCodeAt(a + b, 0);
+  }
+
+  public static function fastCodeAtNonStringStructuralCast(raw: {
+    final tag: String;
+  }): Int {
+    return (cast raw : {function charCodeAt(index: Int): Int;}).charCodeAt(0);
+  }
+
+  public static function fastCodeAtWrongSignatureCast(s: String): String {
+    return (cast s : {function charCodeAt(index: Int): String;}).charCodeAt(0);
+  }
+
+  public static function fastCodeAtUnnarrowedNullString(s: Null<String>,
+      index: Int): Int {
+    return (cast s : {function charCodeAt(index: Int): Int;}).charCodeAt(index);
+  }
+
+  static function acceptUnknown(u: Unknown): Unknown {
+    return u;
+  }
+
+  static function genericIdentity<T>(value: T): T {
+    return value;
+  }
+
+  public static function widenNullableUnknownReturn(raw: Null<Unknown>): Unknown {
+    return raw;
+  }
+
+  public static function widenNullableUnknownArg(raw: Null<Unknown>): Unknown {
+    return acceptUnknown(raw);
+  }
+
+  public static function genericIdentityUnknown(reply: String): Unknown {
+    return genericIdentity(Unknown.fromBoundary(reply));
+  }
+
+  public static function castIdenticalTsTypeExterns(widget: TsTypeWidgetA): TsTypeWidgetB {
+    final same: TsTypeWidgetB = cast widget;
+    return same;
+  }
+
+  public static function castTsTypeExternToAbstract(widget: TsTypeWidgetA): TsTypeWidgetAbstract {
+    final same: TsTypeWidgetAbstract = cast widget;
+    return same;
+  }
+
+  public static function castJsRequireWithTsTypeOverride(widget: JsRequireWithTsTypeWidget): TsTypeWidgetA {
+    final same: TsTypeWidgetA = cast widget;
+    return same;
+  }
+
+  public static function castJsRequireToTsType(widget: JsRequireWidgetA): TsTypeWidgetA {
+    final same: TsTypeWidgetA = cast widget;
+    return same;
+  }
+
+  public static function castTsTypeToJsRequire(widget: TsTypeWidgetA): JsRequireWidgetA {
+    final same: JsRequireWidgetA = cast widget;
+    return same;
+  }
+
+  public static function castIdenticalJsRequireCrossModule(widget: JsRequireWidgetA): CrossJsRequireWidget {
+    final same: CrossJsRequireWidget = cast widget;
+    return same;
+  }
+
+  public static function castJsRequireNsToTsTypeNs(handle: JsRequireNsHandle): TsTypeNsHandle {
+    final same: TsTypeNsHandle = cast handle;
+    return same;
+  }
+
+  public static function castCrossModuleTsTypeTypedef(widget: CrossTsTypeWidgetTypedef): TsTypeWidgetA {
+    final same: TsTypeWidgetA = cast widget;
+    return same;
+  }
+
+  public static function castIdenticalTypeofTsType(ctor: TypeofWidgetA): TypeofWidgetB {
+    final same: TypeofWidgetB = cast ctor;
+    return same;
+  }
+
+  public static function castIdenticalGenericTsType(box: TsTypeBoxA<String>): TsTypeBoxB<String> {
+    final same: TsTypeBoxB<String> = cast box;
+    return same;
+  }
+
+  public static function castIdenticalTsTypeUpcastToNull(widget: TsTypeWidgetA): Null<TsTypeWidgetB> {
+    final widened: Null<TsTypeWidgetB> = cast widget;
+    return widened;
+  }
+
+  public static function castIdenticalTsTypeNarrowedNull(widget: Null<TsTypeWidgetA>): Null<TsTypeWidgetB> {
+    if (widget != null) {
+      final narrowed: TsTypeWidgetB = cast widget;
+      return narrowed;
+    }
+    return null;
+  }
+
+  public static function castDistinctTsTypeExterns(widget: TsTypeWidgetA): TsTypeOtherWidget {
+    final other: TsTypeOtherWidget = cast widget;
+    return other;
+  }
+
+  public static function castDistinctPkgTsTypeExterns(widget: TsTypeWidgetA): TsTypeOtherPkgWidget {
+    final other: TsTypeOtherPkgWidget = cast widget;
+    return other;
+  }
+
+  public static function castJsRequireOverrideToUnoverridden(widget: JsRequireWithTsTypeWidget): CrossJsRequireOtherWidget {
+    final other: CrossJsRequireOtherWidget = cast widget;
+    return other;
+  }
+
+  public static function castNullableIdenticalTsType(widget: Null<TsTypeWidgetA>): TsTypeWidgetB {
+    final narrowed: TsTypeWidgetB = cast widget;
+    return narrowed;
+  }
+
+  public static function castJsRequireToTypeofTsType(widget: JsRequireWidgetA): TypeofWidgetA {
+    final ctor: TypeofWidgetA = cast widget;
+    return ctor;
+  }
+
+  public static function castInstanceTypeToTsType(widget: InstanceTypeWidget): TsTypeWidgetA {
+    final same: TsTypeWidgetA = cast widget;
+    return same;
+  }
+
+  public static function castGenericTsTypeVariantMismatch(box: TsTypeBoxA<ChildTarget>): TsTypeBoxB<ParentTarget> {
+    final parentBox: TsTypeBoxB<ParentTarget> = cast box;
+    return parentBox;
   }
 
   static function main() {

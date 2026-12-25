@@ -223,6 +223,119 @@ assert.ok(
   ),
   `Expected cast when adapting required parameter function to optional parameter function:\n${cleanProbeTs}`
 );
+
+const extractFunctionBody = (source, name) => {
+  const start = source.indexOf(`static ${name}(`);
+  assert.notEqual(start, -1, `Expected static ${name} in generated TS:\n${source}`);
+  const next = source.indexOf("\n\tstatic ", start + 1);
+  return next === -1 ? source.slice(start) : source.slice(start, next);
+};
+
+// Gap 1: StringTools.fastCodeAt / unsafeCodeAt elide structural unsafeCast on String.
+const fastCodeAtBody = extractFunctionBody(cleanProbeTs, "fastCodeAtString");
+assert.ok(
+  fastCodeAtBody.includes("return s.charCodeAt(index);") &&
+    !fastCodeAtBody.includes("unsafeCast"),
+  `Expected StringTools.fastCodeAt on String to emit s.charCodeAt(index) without unsafeCast:\n${fastCodeAtBody}`
+);
+const unsafeCodeAtBody = extractFunctionBody(cleanProbeTs, "unsafeCodeAtString");
+assert.ok(
+  unsafeCodeAtBody.includes("return s.charCodeAt(index);") &&
+    !unsafeCodeAtBody.includes("unsafeCast"),
+  `Expected StringTools.unsafeCodeAt on String to emit s.charCodeAt(index) without unsafeCast:\n${unsafeCodeAtBody}`
+);
+const fastCodeAtNarrowedBody = extractFunctionBody(
+  cleanProbeTs,
+  "fastCodeAtNarrowedNullString"
+);
+assert.ok(
+  fastCodeAtNarrowedBody.includes("return s.charCodeAt(index);") &&
+    !fastCodeAtNarrowedBody.includes("unsafeCast"),
+  `Expected narrowed Null<String> fastCodeAt to elide unsafeCast:\n${fastCodeAtNarrowedBody}`
+);
+const fastCodeAtAliasBody = extractFunctionBody(
+  cleanProbeTs,
+  "fastCodeAtAliasString"
+);
+assert.ok(
+  fastCodeAtAliasBody.includes("return s.charCodeAt(index);") &&
+    !fastCodeAtAliasBody.includes("unsafeCast"),
+  `Expected String typedef alias fastCodeAt to elide unsafeCast:\n${fastCodeAtAliasBody}`
+);
+const fastCodeAtExprBody = extractFunctionBody(cleanProbeTs, "fastCodeAtExpr");
+assert.ok(
+  fastCodeAtExprBody.includes("(a + b).charCodeAt(0)") &&
+    !fastCodeAtExprBody.includes("unsafeCast"),
+  `Expected compound String expression fastCodeAt to preserve grouping without unsafeCast:\n${fastCodeAtExprBody}`
+);
+assert.ok(
+  extractFunctionBody(cleanProbeTs, "fastCodeAtNonStringStructuralCast").includes(
+    "unsafeCast"
+  ),
+  `Non-String structural charCodeAt cast must keep unsafeCast:\n${cleanProbeTs}`
+);
+assert.ok(
+  extractFunctionBody(cleanProbeTs, "fastCodeAtWrongSignatureCast").includes(
+    "unsafeCast"
+  ),
+  `Wrong-return charCodeAt cast on String must keep unsafeCast:\n${cleanProbeTs}`
+);
+assert.ok(
+  extractFunctionBody(cleanProbeTs, "fastCodeAtUnnarrowedNullString").includes(
+    "unsafeCast"
+  ),
+  `Unnarrowed Null<String> structural charCodeAt cast must keep unsafeCast:\n${cleanProbeTs}`
+);
+
+// Gap 2: Widening Null<Unknown> and Unknown.fromBoundary to unknown elides unsafeCast.
+for (const fnName of [
+  "widenNullableUnknownReturn",
+  "widenNullableUnknownArg",
+  "genericIdentityUnknown"
+]) {
+  const body = extractFunctionBody(cleanProbeTs, fnName);
+  assert.ok(
+    !body.includes("unsafeCast"),
+    `Expected ${fnName} to elide Register.unsafeCast<unknown>:\n${body}`
+  );
+}
+
+// Gap 3: Identical @:ts.type / @:jsRequire externs elide unsafeCast; distinct or nullable fail closed.
+for (const fnName of [
+  "castIdenticalTsTypeExterns",
+  "castTsTypeExternToAbstract",
+  "castJsRequireWithTsTypeOverride",
+  "castJsRequireToTsType",
+  "castTsTypeToJsRequire",
+  "castIdenticalJsRequireCrossModule",
+  "castJsRequireNsToTsTypeNs",
+  "castCrossModuleTsTypeTypedef",
+  "castIdenticalTypeofTsType",
+  "castIdenticalGenericTsType",
+  "castIdenticalTsTypeUpcastToNull",
+  "castIdenticalTsTypeNarrowedNull"
+]) {
+  const body = extractFunctionBody(cleanProbeTs, fnName);
+  assert.ok(
+    !body.includes("unsafeCast"),
+    `Expected ${fnName} to elide no-op Register.unsafeCast:\n${body}`
+  );
+}
+for (const fnName of [
+  "castDistinctTsTypeExterns",
+  "castDistinctPkgTsTypeExterns",
+  "castJsRequireOverrideToUnoverridden",
+  "castNullableIdenticalTsType",
+  "castJsRequireToTypeofTsType",
+  "castInstanceTypeToTsType",
+  "castGenericTsTypeVariantMismatch"
+]) {
+  const body = extractFunctionBody(cleanProbeTs, fnName);
+  assert.ok(
+    body.includes("unsafeCast"),
+    `Expected ${fnName} to retain Register.unsafeCast for soundness:\n${body}`
+  );
+}
 assert.ok(
   cleanDirectTs.includes("export const directCastVal: CrossTarget = Register.unsafeCast<CrossTarget>(\"hello\");"),
   `Expected direct @:genes.moduleValue cast in UncheckedCastDirect.ts:\n${cleanDirectTs}`

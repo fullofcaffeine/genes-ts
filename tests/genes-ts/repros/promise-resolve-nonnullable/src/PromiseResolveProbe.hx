@@ -1,3 +1,4 @@
+import genes.ts.Unknown;
 import js.lib.Promise;
 import js.lib.Promise.Thenable;
 
@@ -154,6 +155,61 @@ class PromiseResolveProbe {
       a: {mode: Fast, ok: true},
       b: {mode: Warm, ok: true}
     } : PromiseResolveCrossModule.DualNestedSlot));
+  }
+
+  static function pairPromise<T>(pending: Promise<T>, fallback: T): Promise<T> {
+    return pending.then(value -> value == null ? fallback : value);
+  }
+
+  public static function completedUnknownFromBoundary(reply: Reply): Promise<Unknown> {
+    return Promise.resolve(Unknown.fromBoundary(reply));
+  }
+
+  public static function completedUnknownFromBoundaryLocal(reply: String): Promise<Unknown> {
+    var pending: Promise<Unknown> = Promise.resolve(Unknown.fromBoundary(reply));
+    return pending;
+  }
+
+  public static function completedUnknownFromBoundaryNullable(reply: Null<Reply>): Promise<Unknown> {
+    return Promise.resolve(Unknown.fromBoundary(reply));
+  }
+
+  public static function completedUnknownFromBoundaryLiteral(): Promise<Unknown> {
+    return Promise.resolve(Unknown.fromBoundary({status: 206}));
+  }
+
+  public static function completedUnknownFromBoundaryExistingPromise(pending: Promise<Reply>): Promise<Unknown> {
+    return Promise.resolve(Unknown.fromBoundary(pending));
+  }
+
+  public static function completedAlreadyUnknown(raw: Unknown): Promise<Unknown> {
+    return Promise.resolve(raw);
+  }
+
+  public static function completedUnknownGenericPair(): Promise<Unknown> {
+    return pairPromise(Promise.resolve(Unknown.fromBoundary("hi")),
+      Unknown.fromBoundary(42));
+  }
+
+  public static function completedUnknownGenericParam<T>(reply: T): Promise<Unknown> {
+    return Promise.resolve(Unknown.fromBoundary(reply));
+  }
+
+  public static function completedUnknownFromBoundaryDynamic(raw: Dynamic): Promise<Unknown> {
+    return Promise.resolve(Unknown.fromBoundary(raw));
+  }
+
+  public static function completedUnknownFromBoundaryNull(): Promise<Unknown> {
+    return pairPromise(Promise.resolve(Unknown.fromBoundary(null)),
+      Unknown.fromBoundary(42));
+  }
+
+  public static function completedIdenticalTsTypeCast(widget: PromiseResolveCrossModule.ExternalWidgetA): Promise<PromiseResolveCrossModule.ExternalWidgetB> {
+    return Promise.resolve(cast widget);
+  }
+
+  public static function completedDistinctTsTypeCast(widget: PromiseResolveCrossModule.ExternalWidgetA): Promise<PromiseResolveCrossModule.ExternalOtherWidget> {
+    return Promise.resolve(cast widget);
   }
 
   static function main() {

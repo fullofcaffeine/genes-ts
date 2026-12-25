@@ -12,6 +12,21 @@ class CrossTarget {
   }
 }
 
+@:jsRequire("example-external-pkg", "Widget")
+extern class CrossJsRequireWidget {
+  public final id: String;
+}
+
+@:jsRequire("example-external-pkg", "OtherWidget")
+extern class CrossJsRequireOtherWidget {
+  public final id: String;
+}
+
+@:ts.type("import('example-external-pkg').Widget")
+typedef CrossTsTypeWidgetTypedef = {
+  final id: String;
+}
+
 @:keep
 class UncheckedCastCrossModule {
   public static function consumeCross(target: CrossTarget): String {

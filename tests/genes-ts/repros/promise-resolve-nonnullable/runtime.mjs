@@ -67,3 +67,19 @@ assert.deepEqual(
   await probe.completedModeSlotFromStringSlot({ mode: "safe", ok: true }),
   { mode: "safe", ok: true }
 );
+assert.equal(await probe.completedUnknownFromBoundary(reply), reply);
+assert.equal(await probe.completedUnknownFromBoundaryLocal("hello"), "hello");
+assert.equal(await probe.completedUnknownFromBoundaryNullable(null), null);
+assert.equal(await probe.completedUnknownFromBoundaryNullable(reply), reply);
+assert.deepEqual(await probe.completedUnknownFromBoundaryLiteral(), { status: 206 });
+assert.equal(
+  await probe.completedUnknownFromBoundaryExistingPromise(Promise.resolve(reply)),
+  reply
+);
+assert.equal(await probe.completedAlreadyUnknown(reply), reply);
+assert.equal(await probe.completedUnknownGenericPair(), "hi");
+assert.equal(await probe.completedUnknownGenericParam(reply), reply);
+assert.equal(await probe.completedUnknownFromBoundaryDynamic(reply), reply);
+assert.equal(await probe.completedUnknownFromBoundaryNull(), 42);
+const widget = { kind: "widget", id: "w1" };
+assert.equal(await probe.completedIdenticalTsTypeCast(widget), widget);

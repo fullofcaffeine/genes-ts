@@ -60,6 +60,26 @@ const modeSlotPromise: Promise<ModeSlot> =
     mode: "fast",
     ok: true
   });
+const unknownBoundaryPromise: Promise<unknown> =
+  PromiseResolveProbe.completedUnknownFromBoundary(reply);
+const unknownLocalPromise: Promise<unknown> =
+  PromiseResolveProbe.completedUnknownFromBoundaryLocal("ok");
+const unknownNullablePromise: Promise<unknown> =
+  PromiseResolveProbe.completedUnknownFromBoundaryNullable(null);
+const unknownLiteralPromise: Promise<unknown> =
+  PromiseResolveProbe.completedUnknownFromBoundaryLiteral();
+const unknownExistingPromise: Promise<unknown> =
+  PromiseResolveProbe.completedUnknownFromBoundaryExistingPromise(Promise.resolve(reply));
+const alreadyUnknownPromise: Promise<unknown> =
+  PromiseResolveProbe.completedAlreadyUnknown(reply);
+const unknownGenericPairPromise: Promise<unknown> =
+  PromiseResolveProbe.completedUnknownGenericPair();
+const unknownGenericParamPromise: Promise<unknown> =
+  PromiseResolveProbe.completedUnknownGenericParam(reply);
+const unknownDynamicPromise: Promise<unknown> =
+  PromiseResolveProbe.completedUnknownFromBoundaryDynamic(reply);
+const identicalWidgetPromise: Promise<{ readonly kind: "widget"; readonly id: string }> =
+  PromiseResolveProbe.completedIdenticalTsTypeCast({ kind: "widget", id: "w1" });
 
 // @ts-expect-error Nullable Promise.resolve result must not satisfy non-null Promise<Reply>.
 const wrongNullable: Promise<Reply> = PromiseResolveProbe.completedNullable(null);
@@ -91,6 +111,16 @@ void [
   hostShellAliasPromise,
   hostShellIdentityPromise,
   modeSlotPromise,
+  unknownBoundaryPromise,
+  unknownLocalPromise,
+  unknownNullablePromise,
+  unknownLiteralPromise,
+  unknownExistingPromise,
+  alreadyUnknownPromise,
+  unknownGenericPairPromise,
+  unknownGenericParamPromise,
+  unknownDynamicPromise,
+  identicalWidgetPromise,
   wrongNullable,
   wrongExplicitNull
 ];

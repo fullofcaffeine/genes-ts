@@ -1066,7 +1066,13 @@ class TsModuleEmitter extends JsModuleEmitter {
     final elidedPromiseResolve = boundaryPlan == null ? null : boundaryPlan.elidedPromiseResolve(e);
     if (elidedPromiseResolve != null) {
       emitPos(e.pos);
-      emitCallCallee(e, explicitTypeArguments);
+      final resolveTypeArgs: Null<Array<ExplicitTypeArgument>> = explicitTypeArguments != null ? explicitTypeArguments : (elidedPromiseResolve.explicitUnknownTypeArg ? [
+        ({
+          type: elidedPromiseResolve.expected,
+          tsType: 'unknown'
+        } : ExplicitTypeArgument)
+      ] : null);
+      emitCallCallee(e, resolveTypeArgs);
       write('(');
       emitValueWithExpectedType(elidedPromiseResolve.expected,
         elidedPromiseResolve.inner);
@@ -4124,9 +4130,10 @@ class TsModuleEmitter extends JsModuleEmitter {
         }
         final typeOverride = extractStringMeta(meta,
           ':ts.type') ?? extractStringMeta(meta, ':genes.type');
-        // If the override is `any`, no cast is required and emitting `<any>`
-        // would leak `any` into user modules.
-        if (typeOverride == null || typeOverride == 'any') {
+        // If the override is `any` or `unknown`, every TypeScript value is
+        // directly assignable without a cast.
+        if (typeOverride == null || typeOverride == 'any'
+          || typeOverride == 'unknown') {
           emitValueWithExpectedType(lhs.t, rhs);
         } else {
           write(runtimeTypeAccessor(TypeUtil.registerType));
