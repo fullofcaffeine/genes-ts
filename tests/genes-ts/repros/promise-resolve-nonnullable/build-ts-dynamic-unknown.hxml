@@ -1,0 +1,7 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/promise-resolve-nonnullable/src
+-main DynamicUnknownProbe
+-D genes.ts
+-D genes.ts.minimal_runtime
+-D genes.ts.dynamic_unknown
+-js tests/genes-ts/repros/promise-resolve-nonnullable/out/typescript-dynamic-unknown/index.ts

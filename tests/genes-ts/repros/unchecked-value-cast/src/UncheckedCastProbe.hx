@@ -119,6 +119,18 @@ extern class PolymorphicThisA {}
 @:ts.type("this")
 extern class PolymorphicThisB {}
 
+@:ts.type("import('example-external-pkg').Widget")
+typedef ExternBackedOverriddenAlias = TsTypeOtherWidget;
+
+@:ts.type("import('example-external-pkg').Widget")
+typedef EitherBackedOverriddenAlias = EitherType<String, Int>;
+
+@:ts.type("$0[]")
+extern class RawArrayA<T> {}
+
+@:ts.type("$0[]")
+extern class RawArrayB<T> {}
+
 @:keep
 class ParentTarget {
   public final kind: String;
@@ -655,6 +667,38 @@ class UncheckedCastProbe {
   public static function castGenericTsTypeVariantMismatch(box: TsTypeBoxA<ChildTarget>): TsTypeBoxB<ParentTarget> {
     final parentBox: TsTypeBoxB<ParentTarget> = cast box;
     return parentBox;
+  }
+
+  public static function castExternBackedOverriddenTypedef(widget: ExternBackedOverriddenAlias): TsTypeWidgetA {
+    final same: TsTypeWidgetA = cast widget;
+    return same;
+  }
+
+  public static function castEitherBackedOverriddenTypedef(value: EitherBackedOverriddenAlias): TsTypeWidgetA {
+    final same: TsTypeWidgetA = cast value;
+    return same;
+  }
+
+  public static function castRawArraySwappedEither(items: RawArrayA<EitherType<String,
+    Int>>): RawArrayB<EitherType<Int, String>> {
+    final swapped: RawArrayB<EitherType<Int, String>> = cast items;
+    return swapped;
+  }
+
+  public static function castRawArrayAtomic(items: RawArrayA<String>): RawArrayB<String> {
+    final same: RawArrayB<String> = cast items;
+    return same;
+  }
+
+  public static function castBoxSwappedEither(box: TsTypeBoxA<EitherType<String,
+    Int>>): TsTypeBoxB<EitherType<Int, String>> {
+    final same: TsTypeBoxB<EitherType<Int, String>> = cast box;
+    return same;
+  }
+
+  public static function bridgeCollidingInlineLocal(): Bool {
+    return colliding.subB.LocalScopeB.bridgeCrossModuleLocalRef()
+      && colliding.subB.LocalScopeB.bridgeCrossModuleRelativeRef();
   }
 
   static function main() {

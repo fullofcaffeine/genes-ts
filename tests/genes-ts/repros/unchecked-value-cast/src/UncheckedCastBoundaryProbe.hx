@@ -566,6 +566,58 @@ class UncheckedCastBoundaryProbe {
       Context.error("Cross-module typedefs with non-import @:ts.type must fail closed",
         pos);
 
+    // R1 P2-1 / P2-2 fail-closed soundness checks.
+    final inlineLocalAExpr = Context.typeExpr(macro(null : colliding.subA.LocalScopeA.InlineLocalRefA));
+    final inlineLocalBType = Context.typeof(macro(null : colliding.subB.LocalScopeB.InlineLocalRefB));
+    final relImportAExpr = Context.typeExpr(macro(null : colliding.subA.LocalScopeA.RelativeImportRefA));
+    final relImportBType = Context.typeof(macro(null : colliding.subB.LocalScopeB.RelativeImportRefB));
+    final rootImportAExpr = Context.typeExpr(macro(null : colliding.subA.LocalScopeA.RootImportRefA));
+    final rootImportBType = Context.typeof(macro(null : colliding.subB.LocalScopeB.RootImportRefB));
+    final externBackedAliasExpr = Context.typeExpr(macro(null : UncheckedCastProbe.ExternBackedOverriddenAlias));
+    final eitherBackedAliasExpr = Context.typeExpr(macro(null : UncheckedCastProbe.EitherBackedOverriddenAlias));
+    final rawArrayStrIntExpr = Context.typeExpr(macro(null : UncheckedCastProbe.RawArrayA<haxe.extern.EitherType<String,
+      Int>>));
+    final rawArrayIntStrType = Context.typeof(macro(null : UncheckedCastProbe.RawArrayB<haxe.extern.EitherType<Int,
+      String>>));
+    final rawArrayStrExpr = Context.typeExpr(macro(null : UncheckedCastProbe.RawArrayA<String>));
+    final rawArrayStrType = Context.typeof(macro(null : UncheckedCastProbe.RawArrayB<String>));
+    final boxStrIntExpr = Context.typeExpr(macro(null : UncheckedCastProbe.TsTypeBoxA<haxe.extern.EitherType<String,
+      Int>>));
+    final boxIntStrType = Context.typeof(macro(null : UncheckedCastProbe.TsTypeBoxB<haxe.extern.EitherType<Int,
+      String>>));
+
+    if (TsBoundaryPlan.isUncheckedCastCompatible(inlineLocalBType,
+      inlineLocalAExpr))
+      Context.error("Cross-module inline @:ts.type with unqualified local identifier must fail closed",
+        pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(relImportBType,
+      relImportAExpr))
+      Context.error("Relative import('./...') @:ts.type must fail closed across Route 2",
+        pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(rootImportBType,
+      rootImportAExpr))
+      Context.error("Root import('/...') @:ts.type must fail closed across Route 2",
+        pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(tsWidgetAType,
+      externBackedAliasExpr))
+      Context.error("Extern-backed typedef with ignored @:ts.type must fail closed",
+        pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(tsWidgetAType,
+      eitherBackedAliasExpr))
+      Context.error("EitherType-backed typedef with @:ts.type must fail closed",
+        pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(rawArrayIntStrType,
+      rawArrayStrIntExpr))
+      Context.error("Unparenthesized $0[] template with swapped EitherType union must fail closed",
+        pos);
+    if (!TsBoundaryPlan.isUncheckedCastCompatible(rawArrayStrType,
+      rawArrayStrExpr))
+      Context.error("Unparenthesized $0[] template with exact atomic String arg must remain compatible",
+        pos);
+    if (!TsBoundaryPlan.isUncheckedCastCompatible(boxIntStrType, boxStrIntExpr))
+      Context.error("Safely delimited Box<$0> template with swapped EitherType union must remain compatible",
+        pos);
+
     return macro null;
   }
 }

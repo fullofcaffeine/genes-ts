@@ -313,7 +313,9 @@ for (const fnName of [
   "castIdenticalTypeofTsType",
   "castIdenticalGenericTsType",
   "castIdenticalTsTypeUpcastToNull",
-  "castIdenticalTsTypeNarrowedNull"
+  "castIdenticalTsTypeNarrowedNull",
+  "castRawArrayAtomic",
+  "castBoxSwappedEither"
 ]) {
   const body = extractFunctionBody(cleanProbeTs, fnName);
   assert.ok(
@@ -328,7 +330,10 @@ for (const fnName of [
   "castNullableIdenticalTsType",
   "castJsRequireToTypeofTsType",
   "castInstanceTypeToTsType",
-  "castGenericTsTypeVariantMismatch"
+  "castGenericTsTypeVariantMismatch",
+  "castExternBackedOverriddenTypedef",
+  "castEitherBackedOverriddenTypedef",
+  "castRawArraySwappedEither"
 ]) {
   const body = extractFunctionBody(cleanProbeTs, fnName);
   assert.ok(
@@ -336,6 +341,23 @@ for (const fnName of [
     `Expected ${fnName} to retain Register.unsafeCast for soundness:\n${body}`
   );
 }
+
+const cleanLocalScopeBTs = readFileSync(
+  path.join(fixture, "out/typescript/colliding/subB/LocalScopeB.ts"),
+  "utf8"
+);
+assert.ok(
+  cleanLocalScopeBTs.includes(
+    "Register.unsafeCast<LocalHelper>(LocalScopeA.makeLocalRef())"
+  ),
+  `Cross-module inline @:ts.type("LocalHelper") collision must retain Register.unsafeCast:\n${cleanLocalScopeBTs}`
+);
+assert.ok(
+  cleanLocalScopeBTs.includes(
+    "Register.unsafeCast<import('./RelMod.js').Token>(LocalScopeA.makeRelativeRef())"
+  ),
+  `Cross-directory relative @:ts.type("import('./RelMod.js').Token") must retain Register.unsafeCast:\n${cleanLocalScopeBTs}`
+);
 assert.ok(
   cleanDirectTs.includes("export const directCastVal: CrossTarget = Register.unsafeCast<CrossTarget>(\"hello\");"),
   `Expected direct @:genes.moduleValue cast in UncheckedCastDirect.ts:\n${cleanDirectTs}`

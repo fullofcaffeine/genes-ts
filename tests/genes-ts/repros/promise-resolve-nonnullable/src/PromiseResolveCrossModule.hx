@@ -99,6 +99,31 @@ extern class ExternalOtherWidget {
   public final id: String;
 }
 
+@:keep
+class BaseItem {
+  public final kind: String;
+
+  public function new(kind: String) {
+    this.kind = kind;
+  }
+}
+
+@:keep
+class SubItem extends BaseItem {
+  public final extra: Int;
+
+  public function new(kind: String, extra: Int) {
+    super(kind);
+    this.extra = extra;
+  }
+}
+
+@:ts.type("((arg: $0) => void)")
+extern class ConsumerA<T> {}
+
+@:ts.type("((arg: $0) => void)")
+extern class ConsumerB<T> {}
+
 /** Cross-module consumer and contract types for `Promise.resolve` boundary tests. */
 @:keep
 class PromiseResolveCrossModule {
