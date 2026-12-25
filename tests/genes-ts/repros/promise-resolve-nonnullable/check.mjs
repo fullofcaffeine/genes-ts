@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { runTypeScriptMatrix } from "../toolchains.mjs";
@@ -105,7 +105,10 @@ for (const fnName of [
   "completedUnknownGenericParam",
   "completedUnknownFromBoundaryDynamic",
   "completedUnknownFromBoundaryNull",
-  "completedIdenticalTsTypeCast"
+  "completedUnknownFromTypedNullUnknown",
+  "completedUnknownFromRawSyntax",
+  "completedIdenticalTsTypeCast",
+  "completedIdenticalConsumerCast"
 ]) {
   const body = extractFunctionBody(source, fnName);
   assert.ok(
@@ -126,16 +129,40 @@ assert.ok(
   `Expected plain Promise.resolve(raw) when argument is already unknown:\n${source}`
 );
 assert.ok(
+  extractFunctionBody(source, "completedUnknownFromTypedNullUnknown").includes(
+    "Promise.resolve<unknown>(null)"
+  ),
+  `Expected Promise.resolve<unknown>(null) for (null : Null<Unknown>):\n${source}`
+);
+assert.ok(
+  extractFunctionBody(source, "completedUnknownFromRawSyntax").includes(
+    "Promise.resolve<unknown>(123)"
+  ),
+  `Expected Promise.resolve<unknown>(123) for raw syntax expression:\n${source}`
+);
+assert.ok(
   extractFunctionBody(source, "completedIdenticalTsTypeCast").includes(
     "Promise.resolve(widget)"
   ),
   `Expected plain Promise.resolve(widget) for identical @:ts.type externs:\n${source}`
 );
 assert.ok(
+  extractFunctionBody(source, "completedIdenticalConsumerCast").includes(
+    "Promise.resolve(consumer)"
+  ),
+  `Expected plain Promise.resolve(consumer) for identical generic @:ts.type consumer:\n${source}`
+);
+assert.ok(
   extractFunctionBody(source, "completedDistinctTsTypeCast").includes(
     "unsafeCast"
   ),
   `Expected distinct @:ts.type externs inside Promise.resolve to keep unsafeCast:\n${source}`
+);
+assert.ok(
+  extractFunctionBody(source, "completedContravariantConsumerCast").includes(
+    "unsafeCast"
+  ),
+  `Expected contravariant ConsumerA<SubItem> -> ConsumerB<BaseItem> inside Promise.resolve to keep unsafeCast:\n${source}`
 );
 
 runTypeScriptMatrix(["-p", `${relative}/tsconfig.json`]);
@@ -165,6 +192,89 @@ assert.ok(
   ).includes("Promise.resolve(raw)"),
   `Under genes.ts.dynamic_unknown, Dynamic is already unknown so Promise.resolve(raw) needs no redundant type arg:\n${dynamicUnknownSource}`
 );
+assert.ok(
+  extractFunctionBody(
+    dynamicUnknownSource,
+    "completedUnknownFromTypedNullUnknown"
+  ).includes("Promise.resolve<unknown>(null)"),
+  `Under genes.ts.dynamic_unknown, (null : Null<Unknown>) must keep Promise.resolve<unknown>(null):\n${dynamicUnknownSource}`
+);
+assert.ok(
+  extractFunctionBody(
+    dynamicUnknownSource,
+    "completedUnknownFromRawSyntax"
+  ).includes("Promise.resolve<unknown>(123)"),
+  `Under genes.ts.dynamic_unknown, js.Syntax.code("123") must keep Promise.resolve<unknown>(123):\n${dynamicUnknownSource}`
+);
+run("haxe", [`${relative}/build-ts-dynamic-unknown.hxml`]);
+const dynamicUnknownProbeTs = readFileSync(
+  path.join(
+    fixture,
+    "out/typescript-dynamic-unknown/DynamicUnknownProbe.ts"
+  ),
+  "utf8"
+);
+assert.ok(
+  !dynamicUnknownProbeTs.includes("unsafeCast") &&
+    !dynamicUnknownProbeTs
+      .replace(/from "\.\/genes\/Register\.js"/g, "")
+      .includes("Register."),
+  `DynamicUnknownProbe must elide all unsafeCast calls cleanly:\n${dynamicUnknownProbeTs}`
+);
+assert.ok(
+  extractFunctionBody(
+    dynamicUnknownProbeTs,
+    "completedUnknownFromBoundaryDynamic"
+  ).includes("Promise.resolve(raw)") &&
+    extractFunctionBody(
+      dynamicUnknownProbeTs,
+      "completedUnknownFromDynamicField"
+    ).includes("Promise.resolve(DynamicUnknownProbe.cachedDynamic)") &&
+    extractFunctionBody(
+      dynamicUnknownProbeTs,
+      "completedUnknownFromDynamicCall"
+    ).includes("Promise.resolve(DynamicUnknownProbe.getDynamic())"),
+  `Direct unknown references under genes.ts.dynamic_unknown must omit redundant <unknown>:\n${dynamicUnknownProbeTs}`
+);
+assert.ok(
+  extractFunctionBody(
+    dynamicUnknownProbeTs,
+    "completedUnknownFromNarrowedDynamic"
+  ).includes("Promise.resolve<unknown>(raw)") &&
+    extractFunctionBody(
+      dynamicUnknownProbeTs,
+      "completedUnknownFromExternUndefined"
+    ).includes("Promise.resolve<unknown>(undefined)") &&
+    extractFunctionBody(
+      dynamicUnknownProbeTs,
+      "completedUnknownFromTypedNullUnknown"
+    ).includes("Promise.resolve<unknown>(null)") &&
+    extractFunctionBody(
+      dynamicUnknownProbeTs,
+      "completedUnknownFromRawSyntax"
+    ).includes("Promise.resolve<unknown>(123)") &&
+    extractFunctionBody(
+      dynamicUnknownProbeTs,
+      "completedUnknownFromBoundaryNull"
+    ).includes("Promise.resolve<unknown>(null)") &&
+    extractFunctionBody(
+      dynamicUnknownProbeTs,
+      "completedUnknownFromBoundaryString"
+    ).includes("Promise.resolve<unknown>(s)"),
+  `Narrowed, extern, literal, and raw-syntax sources under genes.ts.dynamic_unknown must keep Promise.resolve<unknown>(...):\n${dynamicUnknownProbeTs}`
+);
+// Isolate typechecking of the dynamic_unknown probe from unrelated Dynamic internals
+// inside the generated genes/Register.ts runtime helper, while ensuring DynamicUnknownProbe.ts
+// itself references no members on Register.
+rmSync(
+  path.join(fixture, "out/typescript-dynamic-unknown/genes/Register.ts"),
+  { force: true }
+);
+writeFileSync(
+  path.join(fixture, "out/typescript-dynamic-unknown/genes/Register.d.ts"),
+  "export declare const Register: Record<string, never>;\n"
+);
+runTypeScriptMatrix(["-p", `${relative}/tsconfig.dynamic-unknown.json`]);
 run("haxe", [`${relative}/build-classic.hxml`]);
 run(process.execPath, [`${relative}/out/classic/index.js`]);
 run(process.execPath, [

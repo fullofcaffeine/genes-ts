@@ -204,12 +204,32 @@ class PromiseResolveProbe {
       Unknown.fromBoundary(42));
   }
 
+  public static function completedUnknownFromTypedNullUnknown(): Promise<Unknown> {
+    return
+      pairPromise(Promise.resolve(Unknown.fromBoundary((null : Null<Unknown>))),
+      Unknown.fromBoundary(42));
+  }
+
+  public static function completedUnknownFromRawSyntax(): Promise<Unknown> {
+    return
+      pairPromise(Promise.resolve(Unknown.fromBoundary(js.Syntax.code("123"))),
+      Unknown.fromBoundary("ok"));
+  }
+
   public static function completedIdenticalTsTypeCast(widget: PromiseResolveCrossModule.ExternalWidgetA): Promise<PromiseResolveCrossModule.ExternalWidgetB> {
     return Promise.resolve(cast widget);
   }
 
   public static function completedDistinctTsTypeCast(widget: PromiseResolveCrossModule.ExternalWidgetA): Promise<PromiseResolveCrossModule.ExternalOtherWidget> {
     return Promise.resolve(cast widget);
+  }
+
+  public static function completedIdenticalConsumerCast(consumer: PromiseResolveCrossModule.ConsumerA<PromiseResolveCrossModule.BaseItem>): Promise<PromiseResolveCrossModule.ConsumerB<PromiseResolveCrossModule.BaseItem>> {
+    return Promise.resolve(cast consumer);
+  }
+
+  public static function completedContravariantConsumerCast(consumer: PromiseResolveCrossModule.ConsumerA<PromiseResolveCrossModule.SubItem>): Promise<PromiseResolveCrossModule.ConsumerB<PromiseResolveCrossModule.BaseItem>> {
+    return Promise.resolve(cast consumer);
   }
 
   static function main() {

@@ -2065,7 +2065,8 @@ private class TsBoundaryPlanBuilder {
       elidedPromiseResolves.set(callee, {
         inner: inner,
         expected: strippedTarget,
-        explicitUnknownTypeArg: targetIsUnknown && !isUnknownType(inner.t)
+        explicitUnknownTypeArg: targetIsUnknown
+        && !hasDirectUnknownTsType(inner)
       });
       return true;
     }
@@ -2078,6 +2079,87 @@ private class TsBoundaryPlanBuilder {
     callDecisions.push(decision);
     return true;
     }
+
+  /**
+   * Returns true only when `expr` is emitted as a TypeScript reference whose
+   * own static type is already `unknown` without needing `<unknown>` on
+   * `Promise.resolve`.
+   *
+   * Literals (`TConst`, including `(null : Null<Unknown>)`), composite
+   * expressions, and raw-syntax calls (`js.Syntax.code(...)` typed `Dynamic`
+   * under `-D genes.ts.dynamic_unknown`) emit narrower TypeScript types such
+   * as `null` or `number` and must keep `Promise.resolve<unknown>(...)` so
+   * enclosing generic calls infer `unknown` instead of the narrower type.
+   */
+  function hasDirectUnknownTsType(expr: TypedExpr): Bool {
+    if (!isUnknownType(expr.t) || isKnownNonNull(expr))
+      return false;
+    return switch unwrapSyntax(expr).expr {
+      case TLocal(variable):
+        final varOverride = TypeUtil.stringMetadata(variable.meta,
+          ":ts.type") ?? TypeUtil.stringMetadata(variable.meta, ":genes.type");
+        varOverride == null ? isUnknownType(variable.t) : varOverride == "unknown";
+      case TField(target, FInstance(cls, _, cf)):
+        if (cls.get()
+          .isExtern || extractTypeOverrideInfo(target.t) != null) false else {
+          final field = cf.get();
+          final fieldOverride = TypeUtil.stringMetadata(field.meta,
+            ":ts.type") ?? TypeUtil.stringMetadata(field.meta, ":genes.type");
+          fieldOverride == null ? isUnknownType(expr.t) : fieldOverride == "unknown";
+        };
+      case TField(_, FStatic(cls, cf)):
+        if (cls.get().isExtern) false else {
+          final field = cf.get();
+          final fieldOverride = TypeUtil.stringMetadata(field.meta,
+            ":ts.type") ?? TypeUtil.stringMetadata(field.meta, ":genes.type");
+          fieldOverride == null ? isUnknownType(expr.t) : fieldOverride == "unknown";
+        };
+      case TField(target, FAnon(cf)):
+        if (extractTypeOverrideInfo(target.t) != null) false else {
+          final field = cf.get();
+          final fieldOverride = TypeUtil.stringMetadata(field.meta,
+            ":ts.type") ?? TypeUtil.stringMetadata(field.meta, ":genes.type");
+          fieldOverride == null ? isUnknownType(expr.t) : fieldOverride == "unknown";
+        };
+      case TCall(callee, _):
+        if (!supportsPlannedArgumentEmission(callee)) false else
+          switch unwrapSyntax(callee).expr {
+          case TField(target, FInstance(cls, _, cf)):
+            final field = cf.get();
+            if (cls.get().isExtern || field.params.length > 0
+              || extractTypeOverrideInfo(target.t) != null) false else {
+              final retOverride = TypeUtil.stringMetadata(field.meta,
+                ":ts.returnType") ?? TypeUtil.stringMetadata(field.meta,
+                  ":genes.returnType");
+              if (retOverride != null)
+                retOverride == "unknown"
+              else
+                switch resolve(field.type) {
+                  case TFun(_, ret): isUnknownType(ret);
+                  default: false;
+                };
+            }
+          case TField(_, FStatic(cls, cf)):
+            final field = cf.get();
+            if (cls.get().isExtern || field.params.length > 0) false else {
+              final retOverride = TypeUtil.stringMetadata(field.meta,
+                ":ts.returnType") ?? TypeUtil.stringMetadata(field.meta,
+                  ":genes.returnType");
+              if (retOverride != null)
+                retOverride == "unknown"
+              else
+                switch resolve(field.type) {
+                  case TFun(_, ret): isUnknownType(ret);
+                  default: false;
+                };
+            }
+          default:
+            false;
+        };
+      default:
+        false;
+    };
+  }
 
   static function explicitErasedCast(expression: TypedExpr): Null<TypedExpr> {
     return switch expression.expr {
@@ -4528,10 +4610,15 @@ private class TsBoundaryPlanBuilder {
    *   named exports without `@:ts.instanceType` or special printer projections),
    *   always respecting `@:ts.type` precedence over `@:jsRequire`.
    * - Route 2 matches exact identical trimmed `@:ts.type` / `@:genes.type`
-   *   templates, rejecting non-reflexive `unique symbol` overrides, requiring
-   *   same-module scope for non-inline typedef overrides, and requiring
-   *   invariant parameter equality (or `matchesSameShape` when
-   *   `requireSameShape` is true) for every referenced `$0`/`$1` placeholder.
+   *   templates that are module-scope-independent (rejecting relative/root
+   *   `import('./...')` / `import('/...')` specifiers, unqualified file-local
+   *   identifiers, and non-reflexive `unique symbol`/`this` overrides),
+   *   requiring same-module scope for non-inline typedef overrides, failing
+   *   closed on special-emitted typedefs whose `@:ts.type` is bypassed by
+   *   `TypeEmitter`/`TsModuleEmitter`, requiring symmetric invariant parameter
+   *   equality (both directions of `matchesSameShape` when `requireSameShape`
+   *   is true) for every referenced `$0`/`$1` placeholder, and requiring exact
+   *   atomic type arguments when a placeholder is not safely delimited.
    * - Nullability and `Undefinable` mismatches are already rejected by callers
    *   before this helper runs, and distinct symbols, packages, `typeof` vs
    *   instance types, and `@:ts.instanceType` bindings all fail closed.
@@ -4558,7 +4645,9 @@ private class TsBoundaryPlanBuilder {
         return true;
       if (requireSameShape)
         return matchesSameShapeParameters(expectedPkg.params,
-          actualPkg.params, depth + 1);
+          actualPkg.params, depth + 1)
+          && matchesSameShapeParameters(actualPkg.params, expectedPkg.params,
+            depth + 1);
       return state != null
         && invariantParameters(expectedPkg.params, actualPkg.params,
           depth + 1, state);
@@ -4576,22 +4665,30 @@ private class TsBoundaryPlanBuilder {
     if ((!expectedOverride.inlineAtUseSite || !actualOverride.inlineAtUseSite)
       && expectedOverride.module != actualOverride.module)
       return false;
+    if (!isModuleScopeIndependentTsTemplate(expectedOverride.text))
+      return false;
 
-    final expectedIndices = collectOverridePlaceholderIndices(expectedOverride.text,
+    final expectedUses = collectOverridePlaceholderUses(expectedOverride.text,
       expectedOverride.params.length);
-    if (expectedIndices == null)
+    if (expectedUses == null)
       return false;
-    final actualIndices = collectOverridePlaceholderIndices(actualOverride.text,
+    final actualUses = collectOverridePlaceholderUses(actualOverride.text,
       actualOverride.params.length);
-    if (actualIndices == null)
+    if (actualUses == null)
       return false;
-    if (expectedIndices.length == 0)
+    if (expectedUses.length == 0)
       return true;
-    for (paramIndex in expectedIndices) {
-      final expectedParam = expectedOverride.params[paramIndex];
-      final actualParam = actualOverride.params[paramIndex];
+    for (use in expectedUses) {
+      final expectedParam = expectedOverride.params[use.index];
+      final actualParam = actualOverride.params[use.index];
+      if (!use.safelyDelimited
+        && (isCompoundTemplateArgType(expectedParam, 0)
+          || isCompoundTemplateArgType(actualParam, 0)
+          || !isExactSameType(expectedParam, actualParam, 0)))
+        return false;
       if (requireSameShape) {
-        if (!matchesSameShape(expectedParam, actualParam, false, depth + 1))
+        if (!matchesSameShape(expectedParam, actualParam, false, depth + 1)
+          || !matchesSameShape(actualParam, expectedParam, false, depth + 1))
           return false;
       } else {
         if (state == null
@@ -4674,10 +4771,14 @@ private class TsBoundaryPlanBuilder {
       case TType(defRef, params):
         // Typedef declarations emit `export type Name = <override>` without
         // `$0` placeholder substitution, so generic typedef overrides stay
-        // fail-closed across distinct declarations.
+        // fail-closed across distinct declarations. Also fail closed whenever
+        // `TypeEmitter` or `TsModuleEmitter` takes a special-case branch that
+        // bypasses `def`'s `@:ts.type` declaration.
         if (params.length > 0)
           return null;
         final def = defRef.get();
+        if (isSpecialEmittedTypedef(def))
+          return null;
         final overrideText = TypeUtil.stringMetadata(def.meta,
           ":ts.type") ?? TypeUtil.stringMetadata(def.meta, ":genes.type");
         overrideText == null ? null : {
@@ -4746,6 +4847,50 @@ private class TsBoundaryPlanBuilder {
         };
       default:
         null;
+    };
+  }
+
+  static function isSpecialEmittedTypedef(def: DefType): Bool {
+    if (genes.CompilerInternal.isType(def.meta)
+      && genes.CompilerInternal.isSemanticOnlyType(def.meta))
+      return true;
+    if (def.name.indexOf('<') > -1)
+      return true;
+    if (def.module != null && StringTools.startsWith(def.module, 'haxe.macro'))
+      return true;
+    if (def.pack.length == 0 && def.name == "Null")
+      return true;
+    if (def.name == "Rest"
+      && (def.pack.join(".") == "haxe.extern" || def.pack.join(".") == "haxe"))
+      return true;
+    if (def.module == "js.node.Fs" && def.name == "FsPath")
+      return true;
+    if (def.name == "RegExpMatch")
+      return true;
+    if (def.module == "js.lib.Iterator"
+      && (def.name == "Iterator" || def.name == "AsyncIterator"
+        || def.name == "IteratorStep"))
+      return true;
+    if (def.module == "js.lib.Promise"
+      && (def.name == "PromiseSettleOutcome" || def.name == "ThenableStruct"))
+      return true;
+    if ((def.module == "js.html.HeadersIterator"
+      && def.name == "HeadersIterator")
+      || (def.module == "js.html.URLSearchParamsIterator"
+        && def.name == "URLSearchParamsIterator")
+      || (def.module == "js.html.FormDataIterator"
+        && def.name == "FormDataIterator"))
+      return true;
+    if (def.module == "js.lib.Object" && def.name == "ObjectPropertyDescriptor")
+      return true;
+    return switch def.type {
+      case TInst(_.get() => {isExtern: true}, _):
+        true;
+      case TAbstract(_.get() => {pack: ["haxe", "extern"], name: "EitherType"},
+        _):
+        true;
+      default:
+        false;
     };
   }
 
@@ -4834,6 +4979,265 @@ private class TsBoundaryPlanBuilder {
     return {pkg: pkg, members: members};
   }
 
+  /**
+   * Reports whether a `@:ts.type` / `@:genes.type` template resolves to the
+   * exact same TypeScript type regardless of which module prints it.
+   *
+   * Rejects relative/root `import('./...')` / `import('/...')` specifiers,
+   * unqualified file-local identifiers, comments, template literals, and
+   * conditional/receiver-scoped keywords (`extends`, `infer`, `this`, `unique`).
+   * Permits non-relative `import('pkg')`, `.member` accesses on valid owners,
+   * `$n` type-parameter placeholders, string/number literals, object/parameter
+   * labels (`prop:` / `prop?:`), and standard TypeScript keywords/primitives/
+   * built-in utility types.
+   */
+  static function isModuleScopeIndependentTsTemplate(text: String): Bool {
+    final len = text.length;
+    if (len == 0)
+      return false;
+    // prevKind: 0 = Other, 1 = LabelPrefix ({ ; , ( [ ... readonly), 2 = MemberOwner
+    var prevKind = 0;
+    var index = 0;
+    while (index < len) {
+      final code = StringTools.fastCodeAt(text, index);
+      if (isAsciiSpace(code)) {
+        index++;
+        continue;
+      }
+      if (code == '\''.code || code == '"'.code) {
+        final quote = code;
+        index++;
+        var closed = false;
+        while (index < len) {
+          final ch = StringTools.fastCodeAt(text, index);
+          if (ch == '\n'.code || ch == '\r'.code)
+            return false;
+          if (ch == '\\'.code) {
+            if (index + 1 >= len)
+              return false;
+            index += 2;
+            continue;
+          }
+          if (ch == quote) {
+            index++;
+            closed = true;
+            break;
+          }
+          index++;
+        }
+        if (!closed)
+          return false;
+        prevKind = 0;
+        continue;
+      }
+      if (code >= '0'.code && code <= '9'.code) {
+        index++;
+        while (index < len) {
+          final ch = StringTools.fastCodeAt(text, index);
+          if ((ch >= '0'.code && ch <= '9'.code)
+            || (ch >= 'a'.code && ch <= 'z'.code)
+            || (ch >= 'A'.code && ch <= 'Z'.code) || ch == '.'.code
+            || ch == '_'.code)
+            index++;
+          else
+            break;
+        }
+        prevKind = 0;
+        continue;
+      }
+      if (code == '$'.code) {
+        if (index + 1 >= len)
+          return false;
+        final next = StringTools.fastCodeAt(text, index + 1);
+        if (next < '0'.code || next > '9'.code)
+          return false;
+        index += 2;
+        while (index < len) {
+          final ch = StringTools.fastCodeAt(text, index);
+          if (ch >= '0'.code && ch <= '9'.code)
+            index++;
+          else
+            break;
+        }
+        if (index < len && isTsIdentPart(StringTools.fastCodeAt(text, index)))
+          return false;
+        prevKind = 2;
+        continue;
+      }
+      if (code == '.'.code) {
+        if (index + 2 < len
+          && StringTools.fastCodeAt(text, index + 1) == '.'.code
+          && StringTools.fastCodeAt(text, index + 2) == '.'.code) {
+          index += 3;
+          prevKind = 1;
+          continue;
+        }
+        if (prevKind != 2)
+          return false;
+        index++;
+        while (index < len && isAsciiSpace(StringTools.fastCodeAt(text, index)))
+          index++;
+        if (index >= len
+          || !isTsIdentStart(StringTools.fastCodeAt(text, index)))
+          return false;
+        index++;
+        while (index < len
+          && isTsIdentPart(StringTools.fastCodeAt(text, index)))
+          index++;
+        prevKind = 2;
+        continue;
+      }
+      if (isTsIdentStart(code)) {
+        final start = index;
+        index++;
+        while (index < len
+          && isTsIdentPart(StringTools.fastCodeAt(text, index)))
+          index++;
+        final word = text.substr(start, index - start);
+        var look = index;
+        while (look < len && isAsciiSpace(StringTools.fastCodeAt(text, look)))
+          look++;
+        if (word == "import" && look < len
+          && StringTools.fastCodeAt(text, look) == '('.code) {
+          final afterImport = skipNonRelativeImportCall(text, look);
+          if (afterImport < 0)
+            return false;
+          index = afterImport;
+          prevKind = 2;
+          continue;
+        }
+        final followedByLabelColon = look < len
+          && (StringTools.fastCodeAt(text, look) == ':'.code
+            || (StringTools.fastCodeAt(text, look) == '?'.code
+              && look + 1 < len
+              && StringTools.fastCodeAt(text, look + 1) == ':'.code));
+        if (prevKind == 1 && followedByLabelColon) {
+          prevKind = 0;
+          continue;
+        }
+        if (word == "readonly") {
+          continue;
+        }
+        if (isScopeIndependentTsOperatorKeyword(word)) {
+          prevKind = 0;
+          continue;
+        }
+        if (isScopeIndependentTsBuiltinType(word)) {
+          prevKind = 2;
+          continue;
+        }
+        return false;
+      }
+      if (code == '='.code) {
+        if (index + 1 >= len
+          || StringTools.fastCodeAt(text, index + 1) != '>'.code)
+          return false;
+        index += 2;
+        prevKind = 0;
+        continue;
+      }
+      if (code == '{'.code
+        || code == ';'.code
+        || code == ','.code
+        || code == '('.code
+        || code == '['.code) {
+        index++;
+        prevKind = 1;
+        continue;
+      }
+      if (code == ')'.code || code == ']'.code) {
+        index++;
+        prevKind = 2;
+        continue;
+      }
+      if (code == '}'.code || code == '<'.code || code == '>'.code
+        || code == '|'.code || code == '&'.code || code == ':'.code
+        || code == '?'.code || code == '-'.code || code == '+'.code) {
+        index++;
+        prevKind = 0;
+        continue;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  static function skipNonRelativeImportCall(text: String,
+      openParenIndex: Int): Int {
+    final len = text.length;
+    var index = openParenIndex + 1;
+    while (index < len && isAsciiSpace(StringTools.fastCodeAt(text, index)))
+      index++;
+    if (index >= len)
+      return -1;
+    final quote = StringTools.fastCodeAt(text, index);
+    if (quote != '\''.code && quote != '"'.code)
+      return -1;
+    index++;
+    final pkgStart = index;
+    var pkgEnd = -1;
+    while (index < len) {
+      final ch = StringTools.fastCodeAt(text, index);
+      if (ch == '\\'.code || ch == '\n'.code || ch == '\r'.code)
+        return -1;
+      if (ch == quote) {
+        pkgEnd = index;
+        index++;
+        break;
+      }
+      index++;
+    }
+    if (pkgEnd <= pkgStart)
+      return -1;
+    final pkg = text.substr(pkgStart, pkgEnd - pkgStart);
+    if (StringTools.startsWith(pkg, ".") || StringTools.startsWith(pkg, "/"))
+      return -1;
+    while (index < len && isAsciiSpace(StringTools.fastCodeAt(text, index)))
+      index++;
+    if (index >= len || StringTools.fastCodeAt(text, index) != ')'.code)
+      return -1;
+    return index + 1;
+  }
+
+  static inline function isTsIdentStart(code: Int): Bool {
+    return (code >= 'a'.code && code <= 'z'.code)
+      || (code >= 'A'.code && code <= 'Z'.code) || code == '_'.code;
+  }
+
+  static inline function isTsIdentPart(code: Int): Bool {
+    return isTsIdentStart(code) || (code >= '0'.code && code <= '9'.code)
+      || code == '$'.code;
+  }
+
+  static function isScopeIndependentTsOperatorKeyword(word: String): Bool {
+    return switch word {
+      case "typeof" | "keyof" | "new":
+        true;
+      default:
+        false;
+    };
+  }
+
+  static function isScopeIndependentTsBuiltinType(word: String): Bool {
+    return switch word {
+      case "string" | "number" | "boolean" | "symbol" | "bigint" | "void" |
+        "never" | "unknown" | "any" | "null" | "undefined" | "object" |
+        "true" | "false" | "globalThis" | "Readonly" | "Partial" |
+        "Required" | "Pick" | "Omit" | "Record" | "Exclude" | "Extract" |
+        "NonNullable" | "Parameters" | "ConstructorParameters" |
+        "ReturnType" | "InstanceType" | "Awaited" | "ReadonlyArray" |
+        "ReadonlyMap" | "ReadonlySet" | "Array" | "Map" | "Set" | "WeakMap" |
+        "WeakSet" | "Promise" | "PromiseLike" | "ArrayLike" | "Date" |
+        "RegExp" | "Error" | "Function" | "Uint8Array" | "ArrayBuffer" |
+        "ArrayBufferView" | "DataView" | "PropertyKey" | "Iterable" |
+        "IterableIterator" | "AsyncIterable" | "AsyncIterableIterator" |
+        "AsyncIterator" | "Iterator" | "IteratorResult":
+        true;
+      default:
+        false;
+    };
+  }
+
   static function isNonReflexiveOverride(text: String): Bool {
     if (text == "this")
       return true;
@@ -4844,9 +5248,10 @@ private class TsBoundaryPlanBuilder {
     return StringTools.trim(text.substr(6)) == "symbol";
   }
 
-  static function collectOverridePlaceholderIndices(template: String,
-      paramCount: Int): Null<Array<Int>> {
-    final indices = new Array<Int>();
+  static function collectOverridePlaceholderUses(template: String,
+      paramCount: Int): Null<Array<{index: Int, safelyDelimited: Bool
+    }>> {
+    final uses = new Array<{index: Int, safelyDelimited: Bool}>();
     var i = 0;
     while (i < template.length) {
       final idx = template.indexOf("$", i);
@@ -4871,11 +5276,107 @@ private class TsBoundaryPlanBuilder {
       final n = Std.parseInt(template.substr(idx + 1, j - (idx + 1)));
       if (n == null || n < 0 || n >= paramCount)
         return null;
-      if (indices.indexOf(n) == -1)
-        indices.push(n);
+      final leftDelim = prevNonSpaceChar(template, idx);
+      final rightDelim = nextNonSpaceChar(template, j);
+      final delimited = isSafePlaceholderLeftDelim(leftDelim)
+        && isSafePlaceholderRightDelim(rightDelim);
+      var existing: Null<{index: Int, safelyDelimited: Bool}> = null;
+      for (entry in uses)
+        if (entry.index == n) {
+          existing = entry;
+          break;
+        }
+      if (existing != null)
+        existing.safelyDelimited = existing.safelyDelimited && delimited;
+      else
+        uses.push({index: n, safelyDelimited: delimited});
       i = j;
     }
-    return indices;
+    return uses;
+    }
+
+  static function prevNonSpaceChar(text: String, beforeIndex: Int): Int {
+    var cursor = beforeIndex - 1;
+    while (cursor >= 0) {
+      final ch = StringTools.fastCodeAt(text, cursor);
+      if (!isAsciiSpace(ch))
+        return ch;
+      cursor--;
+    }
+    return -1;
+  }
+
+  static function nextNonSpaceChar(text: String, fromIndex: Int): Int {
+    var cursor = fromIndex;
+    while (cursor < text.length) {
+      final ch = StringTools.fastCodeAt(text, cursor);
+      if (!isAsciiSpace(ch))
+        return ch;
+      cursor++;
+    }
+    return -1;
+  }
+
+  static inline function isSafePlaceholderLeftDelim(code: Int): Bool {
+    return code == '<'.code
+      || code == '('.code
+      || code == '['.code
+      || code == ','.code
+      || code == ':'.code;
+  }
+
+  static inline function isSafePlaceholderRightDelim(code: Int): Bool {
+    return code == '>'.code
+      || code == ')'.code
+      || code == ']'.code
+      || code == ','.code
+      || code == ';'.code
+      || code == '}'.code;
+  }
+
+  /**
+   * Reports whether `TypeEmitter` can print `type` as a compound TypeScript
+   * union, intersection, or function type that would bind asymmetrically when
+   * substituted unparenthesized into a `@:ts.type` template such as `$0[]`.
+   */
+  static function isCompoundTemplateArgType(type: Type, depth: Int): Bool {
+    if (depth > MAX_TYPE_DEPTH)
+      return true;
+    final nullish = NullishContract.classifyType(type);
+    if (nullish.haxeAllowsNull || nullish.explicitUndefined)
+      return true;
+    final shell = resolveProjectionShell(type, depth);
+    if (shell == null)
+      return true;
+    if (unionMembersOf(shell) != null || hasTypeOverrideShell(shell))
+      return true;
+    return switch shell {
+      case TFun(_, _):
+        true;
+      case TInst(clRef, _): final cl = clRef.get(); hasBaseTypeOverride(cl) || TypeUtil.nativeName(cl.meta) == "RegExp" || cl.name == "RegExpMatch";
+      case TAbstract(abRef, params):
+        if (isClosedEnumAbstractRef(abRef)) true else {
+          final ab = abRef.get();
+          if (hasBaseTypeOverride(ab))
+            true
+          else if (isTransparentPlainAbstract(ab))
+            isCompoundTemplateArgType(TypeTools.applyTypeParameters(ab.type,
+              ab.params, params),
+              depth
+              + 1)
+          else
+            false;
+        }
+      case TType(defRef, params):
+        final def = defRef.get();
+        if (hasBaseTypeOverride(def) || def.name == "RegExpMatch") true else
+          isCompoundTemplateArgType(TypeTools.applyTypeParameters(def.type,
+            def.params, params),
+          depth
+          + 1);
+      default:
+        false;
+    };
   }
 
   static function isClosedEnumAbstractRef(abRef: Ref<AbstractType>): Bool {
