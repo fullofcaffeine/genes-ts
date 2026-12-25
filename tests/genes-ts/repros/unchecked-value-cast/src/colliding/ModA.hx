@@ -14,6 +14,11 @@ extern class NativePlain {}
 @:ts.type("unknown")
 extern class NativeStringUnknown {}
 
+@:ts.type("LocalScopedType")
+typedef ScopedAliasA = {
+  final id: String;
+}
+
 class ModA {
   public static var dynamicHidden: Hidden = null;
   public static var publicIntBar: Bar = 1;

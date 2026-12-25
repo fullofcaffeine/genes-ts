@@ -453,6 +453,119 @@ class UncheckedCastBoundaryProbe {
       Context.error("TypeReferenceCollector truncated CrossTarget import inside 70-deep EitherType chain",
         pos);
 
+    // Identical @:ts.type / @:jsRequire externs and fail-closed soundness guards.
+    final tsWidgetAType = Context.typeof(macro(null : UncheckedCastProbe.TsTypeWidgetA));
+    final tsWidgetAExpr = Context.typeExpr(macro(null : UncheckedCastProbe.TsTypeWidgetA));
+    final tsWidgetBType = Context.typeof(macro(null : UncheckedCastProbe.TsTypeWidgetB));
+    final tsWidgetAbstractType = Context.typeof(macro(null : UncheckedCastProbe.TsTypeWidgetAbstract));
+    final jsReqWithTsWidgetExpr = Context.typeExpr(macro(null : UncheckedCastProbe.JsRequireWithTsTypeWidget));
+    final jsReqWidgetType = Context.typeof(macro(null : UncheckedCastProbe.JsRequireWidgetA));
+    final jsReqWidgetExpr = Context.typeExpr(macro(null : UncheckedCastProbe.JsRequireWidgetA));
+    final crossJsReqWidgetType = Context.typeof(macro(null : UncheckedCastCrossModule.CrossJsRequireWidget));
+    final crossJsReqOtherType = Context.typeof(macro(null : UncheckedCastCrossModule.CrossJsRequireOtherWidget));
+    final crossTsWidgetTypedefExpr = Context.typeExpr(macro(null : UncheckedCastCrossModule.CrossTsTypeWidgetTypedef));
+    final jsReqNsHandleExpr = Context.typeExpr(macro(null : UncheckedCastProbe.JsRequireNsHandle));
+    final tsNsHandleType = Context.typeof(macro(null : UncheckedCastProbe.TsTypeNsHandle));
+    final typeofWidgetAExpr = Context.typeExpr(macro(null : UncheckedCastProbe.TypeofWidgetA));
+    final typeofWidgetAType = Context.typeof(macro(null : UncheckedCastProbe.TypeofWidgetA));
+    final typeofWidgetBType = Context.typeof(macro(null : UncheckedCastProbe.TypeofWidgetB));
+    final tsBoxAStrExpr = Context.typeExpr(macro(null : UncheckedCastProbe.TsTypeBoxA<String>));
+    final tsBoxBStrType = Context.typeof(macro(null : UncheckedCastProbe.TsTypeBoxB<String>));
+    final tsBoxAChildExpr = Context.typeExpr(macro(null : UncheckedCastProbe.TsTypeBoxA<UncheckedCastProbe.ChildTarget>));
+    final tsBoxBParentType = Context.typeof(macro(null : UncheckedCastProbe.TsTypeBoxB<UncheckedCastProbe.ParentTarget>));
+    final tsOtherWidgetType = Context.typeof(macro(null : UncheckedCastProbe.TsTypeOtherWidget));
+    final tsOtherPkgWidgetType = Context.typeof(macro(null : UncheckedCastProbe.TsTypeOtherPkgWidget));
+    final nullTsWidgetAExpr = Context.typeExpr(macro(null : Null<UncheckedCastProbe.TsTypeWidgetA>));
+    final nullTsWidgetBType = Context.typeof(macro(null : Null<UncheckedCastProbe.TsTypeWidgetB>));
+    final instanceTypeWidgetExpr = Context.typeExpr(macro(null : UncheckedCastProbe.InstanceTypeWidget));
+    final uniqueSymAExpr = Context.typeExpr(macro(null : UncheckedCastProbe.UniqueSymA));
+    final uniqueSymBType = Context.typeof(macro(null : UncheckedCastProbe.UniqueSymB));
+    final thisAExpr = Context.typeExpr(macro(null : UncheckedCastProbe.PolymorphicThisA));
+    final thisBType = Context.typeof(macro(null : UncheckedCastProbe.PolymorphicThisB));
+    final probeLocalTypedefType = Context.typeof(macro(null : colliding.ModA.ScopedAliasA));
+    final crossLocalTypedefExpr = Context.typeExpr(macro(null : colliding.ModB.ScopedAliasB));
+
+    if (!TsBoundaryPlan.isUncheckedCastCompatible(tsWidgetBType, tsWidgetAExpr))
+      Context.error("Identical @:ts.type import externs (single vs double quotes) must be compatible",
+        pos);
+    if (!TsBoundaryPlan.isUncheckedCastCompatible(tsWidgetAbstractType,
+      tsWidgetAExpr))
+      Context.error("Extern class and abstract with identical @:ts.type must be compatible",
+        pos);
+    if (!TsBoundaryPlan.isUncheckedCastCompatible(tsWidgetAType,
+      jsReqWithTsWidgetExpr))
+      Context.error("@:jsRequire + @:ts.type must resolve through its @:ts.type override",
+        pos);
+    if (!TsBoundaryPlan.isUncheckedCastCompatible(tsWidgetAType,
+      jsReqWidgetExpr))
+      Context.error("@:jsRequire named export must match @:ts.type import of same package/symbol",
+        pos);
+    if (!TsBoundaryPlan.isUncheckedCastCompatible(jsReqWidgetType,
+      tsWidgetAExpr))
+      Context.error("@:ts.type import must match @:jsRequire named export of same package/symbol",
+        pos);
+    if (!TsBoundaryPlan.isUncheckedCastCompatible(crossJsReqWidgetType,
+      jsReqWidgetExpr))
+      Context.error("Two cross-module @:jsRequire externs for the same package/symbol must be compatible",
+        pos);
+    if (!TsBoundaryPlan.isUncheckedCastCompatible(tsNsHandleType,
+      jsReqNsHandleExpr))
+      Context.error("@:jsRequire nested namespace export must match @:ts.type import",
+        pos);
+    if (!TsBoundaryPlan.isUncheckedCastCompatible(tsWidgetAType,
+      crossTsWidgetTypedefExpr))
+      Context.error("Cross-module non-relative import @:ts.type typedef must match extern with same import type",
+        pos);
+    if (!TsBoundaryPlan.isUncheckedCastCompatible(typeofWidgetBType,
+      typeofWidgetAExpr))
+      Context.error("Identical typeof @:ts.type externs must be compatible",
+        pos);
+    if (!TsBoundaryPlan.isUncheckedCastCompatible(tsBoxBStrType, tsBoxAStrExpr))
+      Context.error("Identical generic @:ts.type externs with matching type args must be compatible",
+        pos);
+    if (!TsBoundaryPlan.isUncheckedCastCompatible(nullTsWidgetBType,
+      tsWidgetAExpr))
+      Context.error("Non-null @:ts.type extern must upcast to Null<identical @:ts.type extern>",
+        pos);
+
+    if (TsBoundaryPlan.isUncheckedCastCompatible(tsOtherWidgetType,
+      tsWidgetAExpr))
+      Context.error("Distinct @:ts.type export names must fail closed", pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(tsOtherPkgWidgetType,
+      tsWidgetAExpr))
+      Context.error("Distinct @:ts.type package names must fail closed", pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(crossJsReqOtherType,
+      jsReqWithTsWidgetExpr))
+      Context.error("@:jsRequire + @:ts.type override must not match unoverridden @:jsRequire target",
+        pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(tsWidgetBType,
+      nullTsWidgetAExpr))
+      Context.error("Null<@:ts.type extern> must not elide cast to non-null @:ts.type extern",
+        pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(typeofWidgetAType,
+      jsReqWidgetExpr))
+      Context.error("@:jsRequire instance type must not match typeof @:ts.type",
+        pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(tsWidgetAType,
+      instanceTypeWidgetExpr))
+      Context.error("@:ts.instanceType extern must not match @:ts.type import",
+        pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(tsBoxBParentType,
+      tsBoxAChildExpr))
+      Context.error("Generic @:ts.type template must keep invariant parameter checking",
+        pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(uniqueSymBType,
+      uniqueSymAExpr))
+      Context.error("@:ts.type(\"unique symbol\") must fail closed across declarations",
+        pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(thisBType, thisAExpr))
+      Context.error("@:ts.type(\"this\") must fail closed across declarations",
+        pos);
+    if (TsBoundaryPlan.isUncheckedCastCompatible(probeLocalTypedefType,
+      crossLocalTypedefExpr))
+      Context.error("Cross-module typedefs with non-import @:ts.type must fail closed",
+        pos);
+
     return macro null;
   }
 }

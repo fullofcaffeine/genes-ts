@@ -73,6 +73,13 @@ const holderAfter: ParentTarget = UncheckedCastProbe.castWritableFieldAssign(
 const optionalFn: (arg0: ChildTarget, arg1?: number) => void =
   UncheckedCastProbe.castRequiredToOptionalFn((_p: ParentTarget, _n: number) => {});
 const looped: number[] = UncheckedCastProbe.castStatementLoop([1, 2]);
+const fastCode: number = UncheckedCastProbe.fastCodeAtString("abc", 1);
+const unsafeCode: number = UncheckedCastProbe.unsafeCodeAtString("abc", 1);
+const fastCodeNarrowed: number = UncheckedCastProbe.fastCodeAtNarrowedNullString("abc", 0);
+const fastCodeAlias: number = UncheckedCastProbe.fastCodeAtAliasString("abc", 2);
+const widenedNullUnknownReturn: unknown = UncheckedCastProbe.widenNullableUnknownReturn(null);
+const widenedNullUnknownArg: unknown = UncheckedCastProbe.widenNullableUnknownArg("ok");
+const genericUnknown: unknown = UncheckedCastProbe.genericIdentityUnknown("reply");
 const direct: CrossTarget = directCastToCrossTarget("direct");
 const directVal: CrossTarget = directCastVal;
 const directOnlyVal: CrossTarget = directOnlyCastVal;
@@ -113,6 +120,13 @@ void [
   holderAfter,
   optionalFn,
   looped,
+  fastCode,
+  unsafeCode,
+  fastCodeNarrowed,
+  fastCodeAlias,
+  widenedNullUnknownReturn,
+  widenedNullUnknownArg,
+  genericUnknown,
   direct,
   directVal,
   directOnlyVal,

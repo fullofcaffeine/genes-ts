@@ -86,6 +86,58 @@ assert.ok(
   `Expected planned cast assertion for chained FAnon copied enum-abstract field:\n${source}`
 );
 
+const extractFunctionBody = (text, name) => {
+  const match = new RegExp(`static ${name}(?:<[^>]+>)?\\(`).exec(text);
+  assert.ok(match, `Expected static ${name} in generated TS:\n${text}`);
+  const start = match.index;
+  const next = text.indexOf("\n\tstatic ", start + 1);
+  return next === -1 ? text.slice(start) : text.slice(start, next);
+};
+
+for (const fnName of [
+  "completedUnknownFromBoundary",
+  "completedUnknownFromBoundaryLocal",
+  "completedUnknownFromBoundaryNullable",
+  "completedUnknownFromBoundaryLiteral",
+  "completedUnknownFromBoundaryExistingPromise",
+  "completedAlreadyUnknown",
+  "completedUnknownGenericPair",
+  "completedUnknownGenericParam",
+  "completedUnknownFromBoundaryDynamic",
+  "completedUnknownFromBoundaryNull",
+  "completedIdenticalTsTypeCast"
+]) {
+  const body = extractFunctionBody(source, fnName);
+  assert.ok(
+    !body.includes("unsafeCast"),
+    `Expected ${fnName} to elide Register.unsafeCast:\n${body}`
+  );
+}
+assert.ok(
+  extractFunctionBody(source, "completedUnknownFromBoundary").includes(
+    "Promise.resolve<unknown>(reply)"
+  ),
+  `Expected Promise.resolve<unknown>(reply) for Unknown.fromBoundary(reply):\n${source}`
+);
+assert.ok(
+  extractFunctionBody(source, "completedAlreadyUnknown").includes(
+    "Promise.resolve(raw)"
+  ),
+  `Expected plain Promise.resolve(raw) when argument is already unknown:\n${source}`
+);
+assert.ok(
+  extractFunctionBody(source, "completedIdenticalTsTypeCast").includes(
+    "Promise.resolve(widget)"
+  ),
+  `Expected plain Promise.resolve(widget) for identical @:ts.type externs:\n${source}`
+);
+assert.ok(
+  extractFunctionBody(source, "completedDistinctTsTypeCast").includes(
+    "unsafeCast"
+  ),
+  `Expected distinct @:ts.type externs inside Promise.resolve to keep unsafeCast:\n${source}`
+);
+
 runTypeScriptMatrix(["-p", `${relative}/tsconfig.json`]);
 runTypeScriptMatrix(["-p", `${relative}/tsconfig.bundler.json`]);
 runTypeScriptMatrix(["-p", `${relative}/tsconfig.consumer.json`]);
@@ -94,6 +146,25 @@ run(process.execPath, [
   `${relative}/runtime.mjs`,
   `${relative}/out/runtime/out/typescript/PromiseResolveProbe.js`
 ]);
+run("haxe", [`${relative}/build-ts.hxml`, "-D", "genes.ts.dynamic_unknown"]);
+const dynamicUnknownSource = readFileSync(
+  path.join(fixture, "out/typescript/PromiseResolveProbe.ts"),
+  "utf8"
+);
+assert.ok(
+  !extractFunctionBody(
+    dynamicUnknownSource,
+    "completedUnknownFromBoundaryDynamic"
+  ).includes("unsafeCast"),
+  `Under genes.ts.dynamic_unknown, Promise.resolve(Unknown.fromBoundary(raw)) must not emit unsafeCast:\n${dynamicUnknownSource}`
+);
+assert.ok(
+  extractFunctionBody(
+    dynamicUnknownSource,
+    "completedUnknownFromBoundaryDynamic"
+  ).includes("Promise.resolve(raw)"),
+  `Under genes.ts.dynamic_unknown, Dynamic is already unknown so Promise.resolve(raw) needs no redundant type arg:\n${dynamicUnknownSource}`
+);
 run("haxe", [`${relative}/build-classic.hxml`]);
 run(process.execPath, [`${relative}/out/classic/index.js`]);
 run(process.execPath, [

@@ -1,6 +1,9 @@
 package genes.ts;
 
 #if macro
+import genes.Dependencies;
+import genes.ExternTypeContract;
+import genes.IdentifierPolicy;
 import genes.Module;
 import genes.NullishContract;
 import genes.LocalBindingPlan;
@@ -366,10 +369,16 @@ typedef TsBoundaryReference = {
  * One single-argument non-null `Promise.resolve(value)` call whose Haxe
  * optional-argument `Null<T>` wrapper is elided directly to `inner` with
  * contextual target type `expected`.
+ *
+ * When `explicitUnknownTypeArg` is true, emission prints
+ * `Promise.resolve<unknown>(inner)` instead of wrapping `inner` in
+ * `Register.unsafeCast<unknown>(...)`, preserving the exact `Promise<unknown>`
+ * result type even in uncontextualized or multi-argument generic call sites.
  */
 typedef TsElidedPromiseResolve = {
   final inner: TypedExpr;
   final expected: Type;
+  final explicitUnknownTypeArg: Bool;
 }
 
 /**
@@ -1165,10 +1174,20 @@ private class TsBoundaryPlanBuilder {
         if (arguments.length > 0) {
           final enumDecision = enumCalls.get(callee);
           final callDecision = calls.get(callee);
+          final elidedPromise = elidedPromiseResolves.get(callee);
           var calleeSigLoaded = false;
           var calleeSig: Null<SignatureCache.CachedSig> = null;
           var noOptUntil = -2;
           for (index in 0...arguments.length) {
+            if (elidedPromise != null && index == 0) {
+              // `TsModuleEmitter` prints `elidedPromise.inner` directly with
+              // `elidedPromise.expected`, skipping outer erased `TCast` wrappers
+              // on `arguments[0]`. Walk that same inner node so peeled wrappers
+              // never register unemitted `uncheckedCastBridge` or `Register` uses.
+              visit(elidedPromise.inner, elidedPromise.expected,
+                currentReturn, sourceReturn);
+              continue;
+            }
             final argument = arguments[index];
             switch argument.expr {
               case TConst(_) | TTypeExpr(_) | TIdent(_):
@@ -1977,10 +1996,8 @@ private class TsBoundaryPlanBuilder {
       opt: Bool,
       t: Type
     }>, expected: Null<Type>): Bool {
-    if (!TypeUtil.isJsPromiseResolveCallee(callee)
-      || arguments.length != 1
-      || formal.length < 1
-      || TypeUtil.isNullConstant(arguments[0]))
+    if (!TypeUtil.isJsPromiseResolveCallee(callee) || arguments.length != 1
+      || formal.length < 1)
       return false;
 
     final callValueType = TypeUtil.jsPromiseValueType(call.t);
@@ -1994,10 +2011,6 @@ private class TsBoundaryPlanBuilder {
       return false;
 
     final inner = erasedCastSource(arguments[0]);
-    if (TypeUtil.isJsPromiseThenableType(inner.t)
-      || TypeUtil.jsPromiseValueType(inner.t) != null)
-      return false;
-
     final castExpr = explicitErasedCast(arguments[0]);
     final castTarget = if (castExpr != null
       && NullishContract.forType(castExpr.t).haxeAllowsNull) {
@@ -2018,6 +2031,13 @@ private class TsBoundaryPlanBuilder {
     if (TypeUtil.isJsPromiseThenableType(strippedTarget))
       return false;
 
+    final targetIsUnknown = isUnknownType(strippedTarget);
+    if (!targetIsUnknown
+      && (TypeUtil.isNullConstant(arguments[0])
+        || TypeUtil.isJsPromiseThenableType(inner.t)
+        || TypeUtil.jsPromiseValueType(inner.t) != null))
+      return false;
+
     final literalWideningRisk = isLiteralBearingSource(inner)
       && containsLiteralSensitiveTarget(strippedTarget, 0);
     final innerNullish = NullishContract.forType(inner.t);
@@ -2032,6 +2052,7 @@ private class TsBoundaryPlanBuilder {
           false;
       };
     final skipCast = isAnyTarget(strippedTarget)
+      || targetIsUnknown
       || (!literalWideningRisk
         && (TsBoundaryPlan.matchesNonNullPromiseValue(strippedTarget, inner)
           || matchesUndefinableWidening
@@ -2043,7 +2064,8 @@ private class TsBoundaryPlanBuilder {
     if (skipCast) {
       elidedPromiseResolves.set(callee, {
         inner: inner,
-        expected: strippedTarget
+        expected: strippedTarget,
+        explicitUnknownTypeArg: targetIsUnknown && !isUnknownType(inner.t)
       });
       return true;
     }
@@ -2861,7 +2883,7 @@ private class TsBoundaryPlanBuilder {
       case FClosure(owner, fieldRef) if (owner != null):
         fieldRef.get();
       case FAnon(fieldRef):
-        if (isRedundantEs6StringMethodReceiverCast(fieldExpr, receiver,
+        if (isRedundantNativeStringMethodReceiverCast(fieldExpr, receiver,
           fieldRef.get()))
           return true;
         null;
@@ -2914,18 +2936,30 @@ private class TsBoundaryPlanBuilder {
   }
 
   /**
-   * Returns true for Haxe's `-D js-es=6` inlined `StringTools.startsWith` /
-   * `StringTools.endsWith` pattern `(cast s).startsWith(prefix)` where `s` is
-   * already a non-null `String` (`string` in TypeScript ES2015+ lib exposes
-   * `startsWith(searchString: string, position?: number): boolean` and
-   * `endsWith(searchString: string, endPosition?: number): boolean`).
+   * Returns true for Haxe's inlined native JavaScript `String` method casts on
+   * a non-null `String` receiver:
+   * - `-D js-es=6` `StringTools.startsWith` / `StringTools.endsWith` ->
+   *   `(cast s).startsWith(prefix)` / `(cast s).endsWith(suffix)` matching TS's
+   *   `(searchString: string, position?: number) => boolean`;
+   * - `StringTools.fastCodeAt` / `StringTools.unsafeCodeAt` ->
+   *   `(cast s).charCodeAt(index)` matching TS's `(index: number) => number`.
+   *
+   * Why: Haxe's `String.charCodeAt` returns `Null<Int>` (and lowers through
+   * `HxOverrides.cca`), so `StringTools.fastCodeAt` / `unsafeCodeAt` cast `s`
+   * to a structural `{ charCodeAt: Int -> Int }` view. TypeScript's built-in
+   * `string.charCodeAt(index: number): number` already satisfies that exact
+   * signature when the receiver is a non-null `String`, so no
+   * `Register.unsafeCast` wrapper is needed.
    */
-  function isRedundantEs6StringMethodReceiverCast(fieldExpr: TypedExpr,
+  function isRedundantNativeStringMethodReceiverCast(fieldExpr: TypedExpr,
       receiver: TypedExpr, targetField: ClassField): Bool {
     if (targetField.meta.has(":ts.type") || targetField.meta.has(":genes.type"))
       return false;
     final methodName = TypeUtil.classFieldName(targetField);
-    if (methodName != "startsWith" && methodName != "endsWith")
+    final isPrefixSuffix = methodName == "startsWith"
+      || methodName == "endsWith";
+    final isCharCodeAt = methodName == "charCodeAt";
+    if (!isPrefixSuffix && !isCharCodeAt)
       return false;
     final source = erasedCastSource(receiver);
     final sourceNullish = NullishContract.forType(source.t);
@@ -2935,24 +2969,51 @@ private class TsBoundaryPlanBuilder {
       return false;
     final nonNullSourceType = sourceNullish.haxeAllowsNull ? stripAllHaxeNull(source.t) : source.t;
     final sourceShell = resolveProjectionShell(nonNullSourceType);
-    final isStringReceiver = sourceShell != null && switch sourceShell {
+    if (sourceShell == null || hasTypeOverrideShell(sourceShell))
+      return false;
+    final sourceResolved = resolve(sourceShell);
+    final isStringReceiver = sourceResolved != null && switch sourceResolved {
       case TInst(_.get() => {pack: [], name: "String"}, _): true;
       default: false;
     };
     if (!isStringReceiver)
       return false;
     return switch resolve(fieldExpr.t) {
-      case TFun(args, ret) if (args.length == 1): final argShell = resolveProjectionShell(args[0].t); final argIsString = !NullishContract.forType(args[0].t)
-          .haxeAllowsNull && argShell != null
-          && switch argShell {
-            case TInst(_.get() => {pack: [], name: "String"}, _): true;
-            default: false;
-          }; final retShell = resolveProjectionShell(ret); final retIsBool = !NullishContract.forType(ret)
-          .haxeAllowsNull && retShell != null
-          && switch retShell {
-            case TAbstract(_.get() => {pack: [], name: "Bool"}, _): true;
-            default: false;
-          }; argIsString && retIsBool;
+      case TFun(args, ret) if (args.length == 1 && !args[0].opt):
+        final argNullish = NullishContract.forType(args[0].t);
+        final retNullish = NullishContract.forType(ret);
+        if (argNullish.haxeAllowsNull || argNullish.explicitUndefined
+          || argNullish.unknownBoundary || retNullish.haxeAllowsNull
+          || retNullish.explicitUndefined || retNullish.unknownBoundary)
+          false else {
+          final argShell = resolveProjectionShell(args[0].t);
+          final retShell = resolveProjectionShell(ret);
+          if (argShell == null
+            || retShell == null
+            || hasTypeOverrideShell(argShell)
+            || hasTypeOverrideShell(retShell))
+            false
+          else {
+            final argResolved = resolve(argShell);
+            final retResolved = resolve(retShell);
+            if (argResolved == null || retResolved == null)
+              false
+            else if (isPrefixSuffix) {
+              final argIsString = switch argResolved {
+                case TInst(_.get() => {pack: [], name: "String"}, _): true;
+                default: false;
+              };
+              final retIsBool = switch retResolved {
+                case TAbstract(_.get() => {pack: [], name: "Bool"}, _): true;
+                default: false;
+              };
+              argIsString
+              && retIsBool;
+            } else {
+              isHaxeNumberType(argResolved) && isHaxeNumberType(retResolved);
+            }
+          }
+        }
       default:
         false;
     };
@@ -3641,6 +3702,10 @@ private class TsBoundaryPlanBuilder {
           actualParameters, depth + 1, state);
       default:
     }
+
+    if (sameExplicitTypeOverride(expectedShell, actualShell, depth, state,
+      false))
+      return true;
 
     if (hasTypeOverrideShell(expectedShell)
       || hasTypeOverrideShell(actualShell))
@@ -4446,6 +4511,373 @@ private class TsBoundaryPlanBuilder {
     return type.meta.has(":ts.type") || type.meta.has(":genes.type");
   }
 
+  /**
+   * Proves when two distinct Haxe declarations emit the exact same TypeScript
+   * type via `@:ts.type` / `@:genes.type` or an external named `@:jsRequire`
+   * export, so casting between them is a strict-TypeScript no-op.
+   *
+   * Why: separate Haxe bindings (for example an extern class and an abstract,
+   * or a `@:jsRequire("pkg", "Widget")` extern and an
+   * `@:ts.type("import('pkg').Widget")` extern) often describe the exact same
+   * external TypeScript symbol. Wrapping a cast between them in
+   * `Register.unsafeCast<T>(x)` adds redundant runtime and type-cast noise.
+   *
+   * What/How:
+   * - Route 1 matches canonical non-relative external package-member types
+   *   (`import('pkg').Symbol` / `import("pkg").Ns.Symbol` and `@:jsRequire`
+   *   named exports without `@:ts.instanceType` or special printer projections),
+   *   always respecting `@:ts.type` precedence over `@:jsRequire`.
+   * - Route 2 matches exact identical trimmed `@:ts.type` / `@:genes.type`
+   *   templates, rejecting non-reflexive `unique symbol` overrides, requiring
+   *   same-module scope for non-inline typedef overrides, and requiring
+   *   invariant parameter equality (or `matchesSameShape` when
+   *   `requireSameShape` is true) for every referenced `$0`/`$1` placeholder.
+   * - Nullability and `Undefinable` mismatches are already rejected by callers
+   *   before this helper runs, and distinct symbols, packages, `typeof` vs
+   *   instance types, and `@:ts.instanceType` bindings all fail closed.
+   */
+  static function sameExplicitTypeOverride(expectedShell: Type,
+      actualShell: Type, depth: Int, state: Null<TsAssignabilityState>,
+      requireSameShape: Bool): Bool {
+    if (depth > MAX_TYPE_DEPTH)
+      return false;
+    final expectedUnwrapped = unwrapExternTypedefShell(expectedShell, 0);
+    final actualUnwrapped = unwrapExternTypedefShell(actualShell, 0);
+
+    final expectedPkg = extractExternalPackageType(expectedUnwrapped);
+    final actualPkg = extractExternalPackageType(actualUnwrapped);
+    if (expectedPkg != null && actualPkg != null) {
+      if (expectedPkg.pkg != actualPkg.pkg
+        || expectedPkg.members.length != actualPkg.members.length
+        || expectedPkg.params.length != actualPkg.params.length)
+        return false;
+      for (index in 0...expectedPkg.members.length)
+        if (expectedPkg.members[index] != actualPkg.members[index])
+          return false;
+      if (expectedPkg.params.length == 0)
+        return true;
+      if (requireSameShape)
+        return matchesSameShapeParameters(expectedPkg.params,
+          actualPkg.params, depth + 1);
+      return state != null
+        && invariantParameters(expectedPkg.params, actualPkg.params,
+          depth + 1, state);
+    }
+
+    final expectedOverride = extractTypeOverrideInfo(expectedUnwrapped);
+    final actualOverride = extractTypeOverrideInfo(actualUnwrapped);
+    if (expectedOverride == null || actualOverride == null)
+      return false;
+    if (expectedOverride.text.length == 0
+      || expectedOverride.text != actualOverride.text)
+      return false;
+    if (isNonReflexiveOverride(expectedOverride.text))
+      return false;
+    if ((!expectedOverride.inlineAtUseSite || !actualOverride.inlineAtUseSite)
+      && expectedOverride.module != actualOverride.module)
+      return false;
+
+    final expectedIndices = collectOverridePlaceholderIndices(expectedOverride.text,
+      expectedOverride.params.length);
+    if (expectedIndices == null)
+      return false;
+    final actualIndices = collectOverridePlaceholderIndices(actualOverride.text,
+      actualOverride.params.length);
+    if (actualIndices == null)
+      return false;
+    if (expectedIndices.length == 0)
+      return true;
+    for (paramIndex in expectedIndices) {
+      final expectedParam = expectedOverride.params[paramIndex];
+      final actualParam = actualOverride.params[paramIndex];
+      if (requireSameShape) {
+        if (!matchesSameShape(expectedParam, actualParam, false, depth + 1))
+          return false;
+      } else {
+        if (state == null
+          || !checkTypeScriptTypeAssignable(expectedParam, actualParam, false,
+            depth + 1, null, null, null, null, null, state)
+          || !checkTypeScriptTypeAssignable(actualParam, expectedParam, false,
+            depth + 1, null, null, null, null, null, state))
+          return false;
+      }
+    }
+    return true;
+  }
+
+  static function unwrapExternTypedefShell(shell: Type, depth: Int): Type {
+    if (depth > MAX_TYPE_DEPTH)
+      return shell;
+    return switch shell {
+      case TType(defRef, params):
+        final def = defRef.get();
+        if (hasBaseTypeOverride(def)) shell else {
+          final body = resolveBoundaryShell(TypeTools.applyTypeParameters(def.type,
+            def.params, params));
+          if (body == null)
+            shell
+          else
+            switch body {
+              case TInst(clRef, _) if (clRef.get().isExtern):
+                body;
+              case TType(_, _):
+                unwrapExternTypedefShell(body, depth + 1);
+              default:
+                shell;
+            }
+        }
+      default:
+        shell;
+    };
+  }
+
+  static function extractTypeOverrideInfo(shell: Type): Null<{
+    text: String,
+    params: Array<Type>,
+    module: String,
+    inlineAtUseSite: Bool
+  }> {
+    return switch shell {
+      case TInst(clRef, params):
+        final path = clRef.toString();
+        if (isUniqueClassPath(path, params.length > 0)
+          && (path == "String" || path == "Array"))
+          return null;
+        final cl = clRef.get();
+        if (ExternTypeContract.usesImportedInstanceType(cl))
+          return null;
+        final overrideText = TypeUtil.stringMetadata(cl.meta,
+          ":ts.type") ?? TypeUtil.stringMetadata(cl.meta, ":genes.type");
+        overrideText == null ? null : {
+          text: StringTools.trim(overrideText),
+          params: params,
+          module: cl.module,
+          inlineAtUseSite: true
+        };
+      case TAbstract(abRef, params):
+        final path = abRef.toString();
+        if (path == "Int"
+          || path == "Float"
+          || path == "Bool"
+          || path == "Void"
+          || path == "Null")
+          return null;
+        final ab = abRef.get();
+        final overrideText = TypeUtil.stringMetadata(ab.meta,
+          ":ts.type") ?? TypeUtil.stringMetadata(ab.meta, ":genes.type");
+        overrideText == null ? null : {
+          text: StringTools.trim(overrideText),
+          params: params,
+          module: ab.module,
+          inlineAtUseSite: true
+        };
+      case TType(defRef, params):
+        // Typedef declarations emit `export type Name = <override>` without
+        // `$0` placeholder substitution, so generic typedef overrides stay
+        // fail-closed across distinct declarations.
+        if (params.length > 0)
+          return null;
+        final def = defRef.get();
+        final overrideText = TypeUtil.stringMetadata(def.meta,
+          ":ts.type") ?? TypeUtil.stringMetadata(def.meta, ":genes.type");
+        overrideText == null ? null : {
+          text: StringTools.trim(overrideText),
+          params: [],
+          module: def.module,
+          inlineAtUseSite: false
+        };
+      default:
+        null;
+    };
+  }
+
+  static function extractExternalPackageType(shell: Type): Null<{
+    pkg: String,
+    members: Array<String>,
+    params: Array<Type>
+  }> {
+    final overrideInfo = extractTypeOverrideInfo(shell);
+    if (overrideInfo != null) {
+      // `@:ts.type` / `@:genes.type` takes precedence over `@:jsRequire` in
+      // `TypeEmitter`, so never fall back to `@:jsRequire` once an override
+      // is present.
+      if (overrideInfo.params.length != 0)
+        return null;
+      final parsed = parseNonRelativeImportMemberType(overrideInfo.text);
+      return parsed == null ? null : {
+        pkg: parsed.pkg,
+        members: parsed.members,
+        params: []
+      };
+    }
+    return switch shell {
+      case TInst(clRef, params):
+        final path = clRef.toString();
+        if (isUniqueClassPath(path, params.length > 0)
+          && (path == "String" || path == "Array"))
+          return null;
+        final cl = clRef.get();
+        if (!cl.isExtern
+          || ExternTypeContract.usesImportedInstanceType(cl)
+          || !cl.meta.has(":jsRequire")
+          || isSpecialEmittedClassType(cl))
+          return null;
+        final dep = Dependencies.makeDependency(cl);
+        if (dep == null
+          || !dep.external
+          || dep.type != DName
+          || dep.importAttributeType != null)
+          return null;
+        if (dep.path == "buffer" && dep.name == "Buffer"
+          && dep.memberPath.length == 0)
+          return null;
+        if (dep.path.length == 0 || StringTools.startsWith(dep.path, ".")
+          || StringTools.startsWith(dep.path, "/"))
+          return null;
+        if (!IdentifierPolicy.isAsciiIdentifier(dep.name))
+          return null;
+        for (segment in dep.memberPath)
+          if (!IdentifierPolicy.isAsciiIdentifier(segment))
+            return null;
+        {
+          pkg: dep.path,
+          members: [dep.name].concat(dep.memberPath),
+          params: params
+        };
+      default:
+        null;
+    };
+  }
+
+  static function isSpecialEmittedClassType(cl: ClassType): Bool {
+    if (cl.name.indexOf('<') > -1 || cl.kind.match(KTypeParameter(_)))
+      return true;
+    if (cl.module != null && StringTools.startsWith(cl.module, 'haxe.macro'))
+      return true;
+    if (cl.module == "js.node.Fs" && cl.name == "FsPath")
+      return true;
+    if (TypeUtil.nativeName(cl.meta) == "RegExp" || cl.name == "RegExpMatch")
+      return true;
+    if (cl.pack.length == 0 && (cl.name == "String" || cl.name == "Array"))
+      return true;
+    if (cl.module == "js.lib.Symbol" && cl.name == "Symbol")
+      return true;
+    if (cl.module == "js.lib.Set" && cl.name == "Set")
+      return true;
+    if (cl.module == "js.lib.Map" && cl.name == "Map")
+      return true;
+    if (cl.module == "js.lib.Promise" && cl.name == "Promise")
+      return true;
+    if (cl.module == "js.lib.Iterator"
+      && (cl.name == "Iterator" || cl.name == "AsyncIterator"))
+      return true;
+    return false;
+  }
+
+  static inline function isAsciiSpace(code: Int): Bool {
+    return code == ' '.code
+      || code == '\t'.code
+      || code == '\n'.code
+      || code == '\r'.code;
+  }
+
+  static function parseNonRelativeImportMemberType(text: String): Null<{
+    pkg: String,
+    members: Array<String>
+  }> {
+    final trimmed = StringTools.trim(text);
+    if (!StringTools.startsWith(trimmed, "import("))
+      return null;
+    var index = 7;
+    final length = trimmed.length;
+    while (index < length
+      && isAsciiSpace(StringTools.fastCodeAt(trimmed, index)))
+      index++;
+    if (index >= length)
+      return null;
+    final quote = StringTools.fastCodeAt(trimmed, index);
+    if (quote != '\''.code && quote != '"'.code)
+      return null;
+    index++;
+    final pkgStart = index;
+    var pkgEnd = -1;
+    while (index < length) {
+      final code = StringTools.fastCodeAt(trimmed, index);
+      if (code == '\\'.code || code == '\n'.code || code == '\r'.code)
+        return null;
+      if (code == quote) {
+        pkgEnd = index;
+        index++;
+        break;
+      }
+      index++;
+    }
+    if (pkgEnd <= pkgStart)
+      return null;
+    final pkg = trimmed.substr(pkgStart, pkgEnd - pkgStart);
+    if (StringTools.startsWith(pkg, ".") || StringTools.startsWith(pkg, "/"))
+      return null;
+    while (index < length
+      && isAsciiSpace(StringTools.fastCodeAt(trimmed, index)))
+      index++;
+    if (index + 1 >= length
+      || StringTools.fastCodeAt(trimmed, index) != ')'.code
+      || StringTools.fastCodeAt(trimmed, index + 1) != '.'.code)
+      return null;
+    final memberText = trimmed.substr(index + 2);
+    if (memberText.length == 0)
+      return null;
+    final members = memberText.split(".");
+    for (segment in members)
+      if (!IdentifierPolicy.isAsciiIdentifier(segment))
+        return null;
+    return {pkg: pkg, members: members};
+  }
+
+  static function isNonReflexiveOverride(text: String): Bool {
+    if (text == "this")
+      return true;
+    if (!StringTools.startsWith(text, "unique") || text.length <= 6)
+      return false;
+    if (!isAsciiSpace(StringTools.fastCodeAt(text, 6)))
+      return false;
+    return StringTools.trim(text.substr(6)) == "symbol";
+  }
+
+  static function collectOverridePlaceholderIndices(template: String,
+      paramCount: Int): Null<Array<Int>> {
+    final indices = new Array<Int>();
+    var i = 0;
+    while (i < template.length) {
+      final idx = template.indexOf("$", i);
+      if (idx == -1)
+        break;
+      if (idx + 1 < template.length
+        && StringTools.fastCodeAt(template, idx + 1) == '$'.code) {
+        i = idx + 2;
+        continue;
+      }
+      var j = idx + 1;
+      while (j < template.length) {
+        final c = StringTools.fastCodeAt(template, j);
+        if (c < '0'.code || c > '9'.code)
+          break;
+        j++;
+      }
+      if (j == idx + 1) {
+        i = idx + 1;
+        continue;
+      }
+      final n = Std.parseInt(template.substr(idx + 1, j - (idx + 1)));
+      if (n == null || n < 0 || n >= paramCount)
+        return null;
+      if (indices.indexOf(n) == -1)
+        indices.push(n);
+      i = j;
+    }
+    return indices;
+  }
+
   static function isClosedEnumAbstractRef(abRef: Ref<AbstractType>): Bool {
     final path = abRef.toString();
     if (path == "Int" || path == "Float" || path == "Bool"
@@ -5067,7 +5499,9 @@ private class TsBoundaryPlanBuilder {
    *   Haxe `Null<...>` wrapper does not add a new TypeScript union member;
    * - `Undefinable<T>` emits `T | undefined`, which accepts a value only when
    *   that value is already accepted into `T` (and does not drop `null`);
-   * - `genes.ts.Unknown` emits `unknown`, which accepts any non-null value;
+   * - `unknown` (`genes.ts.Unknown`, `@:ts.type("unknown")`, or `Dynamic`
+   *   under `-D genes.ts.dynamic_unknown`) accepts every TypeScript value,
+   *   including `null`, `undefined`, and `T | null`;
    * - when `allowJsxUnion` is true, closed `@:genes.jsxUnion` abstracts whose
    *   `@:ts.type` prints the exact union `$0 | $1 | ...` accept any value
    *   already accepted into one of their union arms.
@@ -5090,7 +5524,7 @@ private class TsBoundaryPlanBuilder {
       return false;
     final expectedNullish = NullishContract.forType(expected);
     final actualNullish = NullishContract.forType(actual);
-    if (expectedNullish.unknownBoundary && !actualNullish.haxeAllowsNull)
+    if (expectedNullish.unknownBoundary || isUnknownType(expected))
       return true;
     if (actualNullish.preservesUndefined && !expectedNullish.preservesUndefined)
       return false;
@@ -5399,6 +5833,9 @@ private class TsBoundaryPlanBuilder {
           actualParameters, depth + 1);
       default:
     }
+
+    if (sameExplicitTypeOverride(expectedShell, actualShell, depth, null, true))
+      return true;
 
     if (hasSpecialShellProjection(expectedShell)
       || hasSpecialShellProjection(actualShell))

@@ -1266,7 +1266,7 @@ private final class LexicalBindingUsePlanBuilder {
             null;
         }; final typeOverride = TypeUtil.stringMetadata(meta,
           ':ts.type') ?? TypeUtil.stringMetadata(meta,
-            ':genes.type'); typeOverride != null && typeOverride != 'any';
+            ':genes.type'); typeOverride != null && typeOverride != 'any' && typeOverride != 'unknown';
       default:
         false;
     };

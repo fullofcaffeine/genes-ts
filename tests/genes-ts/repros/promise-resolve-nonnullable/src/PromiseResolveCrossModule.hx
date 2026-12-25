@@ -81,6 +81,24 @@ typedef DualNestedStringSlot = {
 
 typedef NullableModeSlotAlias = Null<ModeSlot>;
 
+@:ts.type("{ readonly kind: 'widget'; readonly id: string }")
+extern class ExternalWidgetA {
+  public final kind: String;
+  public final id: String;
+}
+
+@:ts.type("{ readonly kind: 'widget'; readonly id: string }")
+extern class ExternalWidgetB {
+  public final kind: String;
+  public final id: String;
+}
+
+@:ts.type("{ readonly kind: 'other'; readonly id: string }")
+extern class ExternalOtherWidget {
+  public final kind: String;
+  public final id: String;
+}
+
 /** Cross-module consumer and contract types for `Promise.resolve` boundary tests. */
 @:keep
 class PromiseResolveCrossModule {
