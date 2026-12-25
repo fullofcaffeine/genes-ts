@@ -2134,12 +2134,20 @@ function displayRequestGroups(): ReadonlyArray<Group> {
  *   diagnostics request resets macro state, and `mr/Fresh.hx` is saved with a
  *   type error and its modification time kept; the full request warns
  *   `GENES-MODULE-REQUEST-004`, fails, and still records the files it made
- *   Haxe parse as `unknown`. Saving `mr/Fresh.hx` back with the modification
- *   time kept recovers at once, also across another editor diagnostics
- *   request, and subsequent no-edit requests settle to zero retyped modules;
+ *   Haxe parse as `unknown-lost-facts`. Saving `mr/Fresh.hx` back with the
+ *   modification time kept recovers at once, also across another editor
+ *   diagnostics request, prunes unloaded classpath entries, and subsequent
+ *   no-edit requests settle to zero retyped modules;
  * - `failed-lost-facts-module` (genes-6n6g): same lost-facts failure on a
- *   module request for `mr.Fresh`, followed by saving back with the same
- *   modification time and recovering cleanly.
+ *   module request for `mr.Fresh`, followed by saving back across a CLI
+ *   diagnostics reset and recovering cleanly;
+ * - `failed-lost-facts-module-early-init` (genes-6n6g): lost-facts module
+ *   request with an early init macro before `genes.Generator.use()` and a
+ *   failing dependency (`mr/Dep.hx`) still records non-target stale files
+ *   before failing, recovers via `GENES-MODULE-REQUEST-003` resend, and
+ *   prunes unloaded classpath entries (`lost-facts:<digest>`) on recovery;
+ * - `failed-lost-facts-import-hx` (genes-6n6g): lost-facts failure caused by a
+ *   same-mtime `mr/sub/import.hx` edit, followed by saving back and settling.
  */
 function failedRequestGroups(): ReadonlyArray<Group> {
   const files = {
@@ -2170,11 +2178,22 @@ function failedRequestGroups(): ReadonlyArray<Group> {
     const parsed = JSON.parse(readFileSync(factsPath, "utf8")) as {
       readonly typed?: ReadonlyArray<readonly unknown[]>;
     };
-    const unknownEntries = (parsed.typed ?? []).filter(
-      (entry) => entry[1] === "unknown" || entry[1] === "unknown-lost-facts"
+    const typed = parsed.typed ?? [];
+    const unknownEntries = typed.filter(
+      (entry) =>
+        entry[1] === "unknown"
+        || entry[1] === "unknown-lost-facts"
+        || (typeof entry[1] === "string" && entry[1].startsWith("lost-facts:"))
     );
     deepStrictEqual(unknownEntries, [],
-      `${label}: expected no stale unknown entries in ${factsPath} after recovery`);
+      `${label}: expected no stale unknown or lost-facts entries in ${factsPath} after recovery`);
+    const unloaded = typed.filter(
+      (entry) =>
+        typeof entry[0] === "string"
+        && (entry[0].endsWith("genes/Generator.hx") || entry[0].endsWith("mr/Panel.hx"))
+    );
+    deepStrictEqual(unloaded, [],
+      `${label}: expected unloaded classpath files to be pruned from ${factsPath} after recovery`);
   };
   return [
     {
