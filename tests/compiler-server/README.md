@@ -1837,7 +1837,25 @@ publish nothing.
   parse;
 - `failed-display-cli`: `--display ...@diagnostics` without the descriptor
   define after the save back, so the next full request starts Genes with
-  new macro state and reads the unknown mark from the stored cache facts.
+  new macro state and reads the unknown mark from the stored cache facts;
+- `failed-lost-facts` (genes-6n6g): the facts file is deleted, an editor
+  diagnostics request resets macro state, and `mr/Fresh.hx` is saved with a
+  type error keeping its modification time; the full request warns
+  `GENES-MODULE-REQUEST-004`, fails, and records scanned classpath files as
+  `unknown-lost-facts`, then saving back recovers across another CLI
+  diagnostics reset, prunes unloaded classpath entries, and settles to zero
+  retyped modules;
+- `failed-lost-facts-module` (genes-6n6g): same lost-facts failure on a
+  module request for `mr.Fresh`, followed by saving back across a CLI
+  diagnostics reset and recovering cleanly;
+- `failed-lost-facts-module-early-init` (genes-6n6g): lost-facts module
+  request with an early init macro (`--macro mr.EarlyButton.install()`) and a
+  failing dependency (`mr/Dep.hx`) records non-target stale files before the
+  failure, refuses once on recovery (`GENES-MODULE-REQUEST-003`), recovers,
+  and prunes all unloaded classpath entries from `.typed-sources.json`;
+- `failed-lost-facts-import-hx` (genes-6n6g): lost-facts failure triggered by
+  a same-mtime edit to `mr/sub/import.hx`, followed by saving back and
+  settling cleanly.
 
 On Genes before the fix (f3a1a8ed), every group except
 `failed-display-session` failed at the step after the save back: the
@@ -1847,9 +1865,7 @@ Limits, not covered: a module that Haxe typed in a request whose cache facts
 Genes did not keep (a full request without module records in the same
 process before the first one with them); a file that Genes does not know
 yet (a new module) and that Haxe first parsed in a request that failed,
-then saved again in the same whole second without `server/invalidate`; a
-request that fails right after Genes lost its cache facts
-(`GENES-MODULE-REQUEST-004`), when a file is then saved back the same way; and a process that a macro of the
+then saved again in the same whole second without `server/invalidate`; and a process that a macro of the
 server starts, which inherits the process token. A typedef copy key
 (`<file>:<min>:<max>@<typedef>/<fieldPath>`, `SignatureCache.copyMarkIndex`)
 assumes that a typedef key holds neither `@` nor `:`. A program with an `@:rtti` class

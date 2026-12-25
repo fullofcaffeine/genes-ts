@@ -425,7 +425,11 @@ typedef SourceStat = {
  * status.
  */
 typedef SourceContent = {
-  /** The SHA-1 of the bytes as hexadecimal text, `missing`, or `unknown`. */
+  /**
+   * The SHA-1 of the bytes as hexadecimal text, `missing`, `unknown`,
+   * `unknown-lost-facts`, or `lost-facts:<digest>` (scan-added provenance
+   * preserved across an early-init refusal until `pruneUnloadedUnknown`).
+   */
   final digest: String;
 
   final stat: Null<SourceStat>;
@@ -654,7 +658,8 @@ typedef ModuleRecordsReport = {
  * keep their stamps of the earlier request (`GenerationChangeSet`), so after
  * typing, a full request whose changed file has such a kept module
  * (`keptStaleModules`) stops with `GENES-MODULE-REQUEST-003` before it
- * publishes, with no digest noted. Making Haxe parse the file again also
+ * publishes or notes retyped-module digests (`noteDeclarationless` and
+ * `noteKeptStaleProven` still record their cache facts before the stop). Making Haxe parse the file again also
  * marked the cached object as changed, so the request sent again types the
  * module from the file. A module request already refuses such a module: a
  * kept requested module with `stale-source`, any other with
@@ -1855,35 +1860,38 @@ class ModuleRequest {
           final canTrustStat = statusRuleApplies();
           final newer: Array<{file: String, content: SourceContent}> = [];
           for (file => typed in typedDigests) {
+            final effectiveTyped = unwrappedTypedContent(typed);
             // Fast path using the git-index status rule: a missing file that
             // is still missing or a settled file whose (size, mtime, ctime,
             // ino) did not move holds the exact proven digest and status.
-            if (typed.digest == MISSING_DIGEST) {
+            if (effectiveTyped.digest == MISSING_DIGEST) {
               final statStart = haxe.Timer.stamp();
               final live = statusOf(file, nowMs);
               digestSeconds += haxe.Timer.stamp() - statStart;
               if (live == null) {
-                preDigests.set(file, typed);
+                preDigests.set(file, effectiveTyped);
                 continue;
               }
             } else if (canTrustStat) {
-              final kept = typed.stat;
+              final kept = effectiveTyped.stat;
               if (kept != null && olderThanGrain(kept, kept.readAt)) {
                 final statStart = haxe.Timer.stamp();
                 final live = statusOf(file, nowMs);
                 digestSeconds += haxe.Timer.stamp() - statStart;
                 if (live != null && sameStatus(kept, live)) {
-                  preDigests.set(file, {digest: typed.digest, stat: live});
+                  preDigests.set(file,
+                    {digest: effectiveTyped.digest, stat: live});
                   continue;
                 }
               }
             }
             final now = readSource(file);
             preDigests.set(file, now);
-            final same = sameSinceRead(typed, now);
+            final same = sameSinceRead(effectiveTyped, now);
             if (!same)
               changed.push({file: file, content: now});
-            if (now.digest == typed.digest || now.digest == MISSING_DIGEST)
+            if (now.digest == effectiveTyped.digest
+              || now.digest == MISSING_DIGEST)
               newer.push({file: file, content: now});
             // The same digest with another status is a change too: the file
             // changed and came back, and a request between may have made
@@ -1903,8 +1911,12 @@ class ModuleRequest {
           final differs = changed.length + alone.length > 0 || cacheFactsLost;
           final early = differs ? typingMacrosBeforeGenes() : [];
           if (early.length > 0) {
-            for (item in changed)
-              noteTyped(item.file, item.content);
+            for (item in changed) {
+              final prior = typedDigests.get(item.file);
+              final noted = prior != null
+                && isLostFactsDigest(prior.digest) ? lostFactsNotedContent(item.content) : item.content;
+              noteTyped(item.file, noted);
+            }
             invalidate(stale);
             storeCacheFacts();
             final reason = earlyMacroReason(early,
@@ -1912,8 +1924,12 @@ class ModuleRequest {
             writeRecordsReport(descriptor, false, reason, 0, 0, started);
             Context.fatalError(reason, Context.currentPos());
           }
-          for (item in newer)
-            noteTyped(item.file, item.content);
+          for (item in newer) {
+            final prior = typedDigests.get(item.file);
+            final noted = prior != null
+              && isLostFactsDigest(prior.digest) ? lostFactsNotedContent(item.content) : item.content;
+            noteTyped(item.file, noted);
+          }
         }
     }
     // The init macro rule of a module request has already noted the
@@ -2046,7 +2062,9 @@ class ModuleRequest {
     for (file in files) {
       final known = typedDigests.get(file);
       if (known != null) {
-        if (known.digest != MISSING_DIGEST
+        if (StringTools.startsWith(known.digest, LOST_FACTS_NOTED_PREFIX))
+          noteTyped(file, lostFactsUnknownSource());
+        else if (known.digest != MISSING_DIGEST
           && known.digest != LOST_FACTS_UNKNOWN_DIGEST)
           noteTyped(file, unknownSource());
       } else if (addUnknown) {
@@ -2090,23 +2108,22 @@ class ModuleRequest {
   }
 
   /**
-   * Drops scan-added `unknown-lost-facts` entries from `typedDigests` for
-   * files that `beginRequest` invalidated and that this full request's
-   * `afterSave` neither loaded nor kept unproven (`requestDigests` /
-   * `unknownDeclarationless`).
+   * Drops scan-added `unknown-lost-facts` and `lost-facts:<digest>` entries
+   * from `typedDigests` that this full request's `afterSave` neither loaded nor
+   * kept unproven (`requestDigests` / `unknownDeclarationless`).
    *
    * Why (genes-6n6g): after `cacheFactsLost`, `unproveParsed` marks every
    * scanned classpath `.hx` file as `unknown-lost-facts` so a failing request
-   * cannot lose them. Once a full request finishes typing after invalidating
-   * those files (`afterSave`, before DCE and generation), Haxe's cache holds
-   * no parse of any unloaded classpath file, so pruning only
-   * `LOST_FACTS_UNKNOWN_DIGEST` keeps `typedDigests` bounded to the program
-   * without dropping previously-tracked `unknown` entries (for example a file
-   * edited into a declarationless `#if macro`-only file outside `include`).
+   * cannot lose them; an early-init refusal preserves that scan provenance as
+   * `lost-facts:<digest>` while invalidating those files before stopping. Once
+   * a full request finishes typing after those files were invalidated
+   * (`afterSave`, before DCE and generation), Haxe's cache holds no parse of
+   * any unloaded classpath file, so pruning only scan-added entries keeps
+   * `typedDigests` bounded to the program without dropping previously-tracked
+   * `unknown` entries (for example a file edited into a declarationless
+   * `#if macro`-only file outside `include`).
    */
   static function pruneUnloadedUnknown(unknownDeclarationless: Array<String>): Void {
-    if (!invalidatedFiles.keys().hasNext())
-      return;
     final keepUnknown = new Map<String, Bool>();
     for (file => content in requestDigests)
       if (isUnknownDigest(content.digest))
@@ -2115,10 +2132,15 @@ class ModuleRequest {
       keepUnknown.set(file, true);
     final drop: Array<String> = [];
     for (file => content in typedDigests) {
+      if (keepUnknown.exists(file))
+        continue;
       if (content.digest == LOST_FACTS_UNKNOWN_DIGEST
-        && invalidatedFiles.exists(Path.normalize(file))
-        && !keepUnknown.exists(file))
+        && invalidatedFiles.exists(Path.normalize(file))) {
         drop.push(file);
+      } else if (StringTools.startsWith(content.digest, LOST_FACTS_NOTED_PREFIX)
+        && !requestDigests.exists(file)) {
+        drop.push(file);
+      }
     }
     if (drop.length > 0) {
       for (file in drop)
@@ -2760,12 +2782,42 @@ class ModuleRequest {
    */
   static inline final LOST_FACTS_UNKNOWN_DIGEST = 'unknown-lost-facts';
 
+  /**
+   * Prefix preserving `cacheFactsLost` scan provenance across an early-init
+   * refusal (`GENES-MODULE-REQUEST-003`) so the resent full request can still
+   * prune unloaded classpath files in `pruneUnloadedUnknown` without changing
+   * `CACHE_FACTS_FORMAT` (genes-6n6g).
+   */
+  static inline final LOST_FACTS_NOTED_PREFIX = 'lost-facts:';
+
   /** The digest of a file that does not exist (or cannot be read). */
   static inline final MISSING_DIGEST = 'missing';
 
-  /** True when `digest` represents unproven content (`UNKNOWN_DIGEST` or `LOST_FACTS_UNKNOWN_DIGEST`). */
+  /** True when `digest` came from a `cacheFactsLost` classpath scan. */
+  static inline function isLostFactsDigest(digest: String): Bool {
+    return digest == LOST_FACTS_UNKNOWN_DIGEST
+      || StringTools.startsWith(digest, LOST_FACTS_NOTED_PREFIX);
+  }
+
+  /** True when `digest` represents unproven content (`UNKNOWN_DIGEST` or scan-added `cacheFactsLost` entries). */
   static inline function isUnknownDigest(digest: String): Bool {
-    return digest == UNKNOWN_DIGEST || digest == LOST_FACTS_UNKNOWN_DIGEST;
+    return digest == UNKNOWN_DIGEST || isLostFactsDigest(digest);
+  }
+
+  /** Preserves scan-added provenance on content noted before an early-init refusal. */
+  static function lostFactsNotedContent(content: SourceContent): SourceContent {
+    return isUnknownDigest(content.digest) ? content : {
+      digest: LOST_FACTS_NOTED_PREFIX + content.digest,
+      stat: content.stat
+    };
+  }
+
+  /** Strips `LOST_FACTS_NOTED_PREFIX` when comparing a scan-noted entry against disk in `case Full`. */
+  static function unwrappedTypedContent(content: SourceContent): SourceContent {
+    return StringTools.startsWith(content.digest, LOST_FACTS_NOTED_PREFIX) ? {
+      digest: content.digest.substr(LOST_FACTS_NOTED_PREFIX.length),
+      stat: content.stat
+    } : content;
   }
 
   /**
@@ -3520,7 +3572,7 @@ class ModuleRequest {
             // not note (a request without module records in this process
             // before the first one with them): unknown, so that the next
             // full request makes Haxe parse it again.
-            if (typed == null || typed.digest == LOST_FACTS_UNKNOWN_DIGEST) {
+            if (typed == null || isLostFactsDigest(typed.digest)) {
               final unknown = unknownSource();
               noteTyped(file, unknown);
               requestDigests.set(file, unknown);
