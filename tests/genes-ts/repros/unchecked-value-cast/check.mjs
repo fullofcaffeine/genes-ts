@@ -333,6 +333,8 @@ for (const fnName of [
   "castGenericTsTypeVariantMismatch",
   "castExternBackedOverriddenTypedef",
   "castEitherBackedOverriddenTypedef",
+  "castToExternBackedUnknownTypedef",
+  "castToGenericEitherUnknownTypedef",
   "castRawArraySwappedEither"
 ]) {
   const body = extractFunctionBody(cleanProbeTs, fnName);

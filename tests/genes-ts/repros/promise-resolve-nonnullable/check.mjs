@@ -107,6 +107,12 @@ for (const fnName of [
   "completedUnknownFromBoundaryNull",
   "completedUnknownFromTypedNullUnknown",
   "completedUnknownFromRawSyntax",
+  "completedUnknownFromNullNarrowedBranch",
+  "completedUnknownAfterEarlyReturn",
+  "completedUnknownFromTypeofNarrowed",
+  "completedUnknownFromOptionalField",
+  "completedUnknownFromOverriddenCallableVar",
+  "completedUnknownFromLocalVar",
   "completedIdenticalTsTypeCast",
   "completedIdenticalConsumerCast"
 ]) {
@@ -139,6 +145,28 @@ assert.ok(
     "Promise.resolve<unknown>(123)"
   ),
   `Expected Promise.resolve<unknown>(123) for raw syntax expression:\n${source}`
+);
+assert.ok(
+  extractFunctionBody(source, "completedUnknownFromNullNarrowedBranch").includes(
+    "Promise.resolve<unknown>(raw)"
+  ) &&
+    extractFunctionBody(source, "completedUnknownAfterEarlyReturn").includes(
+      "Promise.resolve<unknown>(raw)"
+    ) &&
+    extractFunctionBody(source, "completedUnknownFromTypeofNarrowed").includes(
+      "Promise.resolve<unknown>(raw)"
+    ) &&
+    extractFunctionBody(source, "completedUnknownFromOptionalField").includes(
+      "Promise.resolve<unknown>("
+    ) &&
+    extractFunctionBody(
+      source,
+      "completedUnknownFromOverriddenCallableVar"
+    ).includes("Promise.resolve<unknown>(PromiseResolveProbe.makeNumericUnknown())") &&
+    extractFunctionBody(source, "completedUnknownFromLocalVar").includes(
+      "Promise.resolve<unknown>(copy)"
+    ),
+  `CFA-narrowed params, optional fields, callable FVar overrides, and TVar locals must keep Promise.resolve<unknown>(...):\n${source}`
 );
 assert.ok(
   extractFunctionBody(source, "completedIdenticalTsTypeCast").includes(
@@ -257,6 +285,26 @@ assert.ok(
       dynamicUnknownProbeTs,
       "completedUnknownFromBoundaryNull"
     ).includes("Promise.resolve<unknown>(null)") &&
+    extractFunctionBody(
+      dynamicUnknownProbeTs,
+      "completedUnknownFromNullNarrowedDynamic"
+    ).includes("Promise.resolve<unknown>(raw)") &&
+    extractFunctionBody(
+      dynamicUnknownProbeTs,
+      "completedUnknownAfterEarlyReturnDynamic"
+    ).includes("Promise.resolve<unknown>(raw)") &&
+    extractFunctionBody(
+      dynamicUnknownProbeTs,
+      "completedUnknownFromTypeofDynamic"
+    ).includes("Promise.resolve<unknown>(raw)") &&
+    extractFunctionBody(
+      dynamicUnknownProbeTs,
+      "completedUnknownFromOptionalDynamicField"
+    ).includes("Promise.resolve<unknown>((holder.opt ?? null))") &&
+    extractFunctionBody(
+      dynamicUnknownProbeTs,
+      "completedUnknownFromOverriddenCallableVar"
+    ).includes("Promise.resolve<unknown>(DynamicUnknownProbe.makeNumericDynamic())") &&
     extractFunctionBody(
       dynamicUnknownProbeTs,
       "completedUnknownFromBoundaryString"

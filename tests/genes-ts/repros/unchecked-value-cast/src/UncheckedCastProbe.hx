@@ -125,6 +125,12 @@ typedef ExternBackedOverriddenAlias = TsTypeOtherWidget;
 @:ts.type("import('example-external-pkg').Widget")
 typedef EitherBackedOverriddenAlias = EitherType<String, Int>;
 
+@:ts.type("unknown")
+typedef ExternBackedUnknownAlias = TsTypeOtherWidget;
+
+@:ts.type("unknown")
+typedef GenericEitherUnknownAlias<A, B> = EitherType<A, B>;
+
 @:ts.type("$0[]")
 extern class RawArrayA<T> {}
 
@@ -677,6 +683,17 @@ class UncheckedCastProbe {
   public static function castEitherBackedOverriddenTypedef(value: EitherBackedOverriddenAlias): TsTypeWidgetA {
     final same: TsTypeWidgetA = cast value;
     return same;
+  }
+
+  public static function castToExternBackedUnknownTypedef(value: String): ExternBackedUnknownAlias {
+    final target: ExternBackedUnknownAlias = cast value;
+    return target;
+  }
+
+  public static function castToGenericEitherUnknownTypedef(value: Bool): GenericEitherUnknownAlias<String,
+    Int> {
+    final target: GenericEitherUnknownAlias<String, Int> = cast value;
+    return target;
   }
 
   public static function castRawArraySwappedEither(items: RawArrayA<EitherType<String,
