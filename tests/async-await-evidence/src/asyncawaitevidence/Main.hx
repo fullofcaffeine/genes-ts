@@ -1,9 +1,12 @@
 package asyncawaitevidence;
 
+import asyncawaitevidence.OverloadedHandle.OptionalSelfCallHolder;
 import asyncawaitevidence.OverloadedHandle.OverloadedElementHandle;
 import asyncawaitevidence.OverloadedHandle.OverloadedElementSnapshot;
 import asyncawaitevidence.OverloadedHandle.OverloadedEvalArgs;
 import asyncawaitevidence.OverloadedHandle.OverloadedHandleStub;
+import asyncawaitevidence.OverloadedHandle.SelfCallIncrement;
+import asyncawaitevidence.OverloadedHandle.SelfCallInvoker;
 import genes.js.Async.await;
 import js.html.Element;
 import js.lib.Error;
@@ -46,6 +49,7 @@ typedef AsyncEvidenceReport = {
   final awaitedEnumMatch: String;
   final awaitedEnumPayload: String;
   final awaitedCallee: Int;
+  final selfCallNullableAndAwaited: String;
   final awaitedOperands: String;
   final recoveredError: String;
   final voidCompleted: Bool;
@@ -411,6 +415,38 @@ class Main {
     return await(loadIncrement())(41);
   }
 
+  static function loadSelfCall(): Promise<SelfCallIncrement> {
+    return Promise.resolve(cast((value: Int) -> value + 1));
+  }
+
+  static function loadNullableSelfCall(): Promise<Null<SelfCallInvoker>> {
+    return Promise.resolve(cast((value: Int) -> value + 1));
+  }
+
+  static function callOptionalSelfCall(holder: OptionalSelfCallHolder): Int {
+    return holder.optCall.call(41);
+  }
+
+  /**
+   * Proves `@:selfCall` emits direct invocation for nullable, narrowed,
+   * optional-field, awaited, and awaited-nullable receivers (genes-o0hf).
+   */
+  @:async
+  static function selfCallNullableAndAwaitedAsync(): Promise<String> {
+    final nullableCall: Null<SelfCallIncrement> = cast((value: Int) -> value
+      + 1);
+    final nullableInvoke: Null<SelfCallInvoker> = cast((value: Int) -> value
+      + 1);
+    final unnarrowedCall = nullableCall.call(41);
+    final unnarrowedInvoke = nullableInvoke.invoke(41);
+    final narrowedCall = nullableCall != null ? nullableCall.call(41) : -1;
+    final optionalFieldCall = callOptionalSelfCall({optCall: nullableCall});
+    final awaitedCall = await(loadSelfCall()).call(41);
+    final awaitedNullableInvoke = await(loadNullableSelfCall()).invoke(41);
+    return
+      '$unnarrowedCall:$unnarrowedInvoke:$narrowedCall:$optionalFieldCall:$awaitedCall:$awaitedNullableInvoke';
+  }
+
   /** Controls: a method receiver, `.length`, and a condition. */
   @:async
   static function awaitedOperandsAsync(): Promise<String> {
@@ -488,6 +524,7 @@ class Main {
     final payloadFound = @:await awaitedEnumPayloadAsync(Found(7));
     final payloadMissing = @:await awaitedEnumPayloadAsync(Missing);
     final awaitedCallee = @:await awaitedCalleeAsync();
+    final selfCallNullableAndAwaited = @:await selfCallNullableAndAwaitedAsync();
     final awaitedOperands = @:await awaitedOperandsAsync();
     final recoveredError = @:await recoverAsyncError();
     @:await voidAsync(voidState);
@@ -521,6 +558,7 @@ class Main {
       awaitedEnumMatch: '$matchAllowed|$matchDenied',
       awaitedEnumPayload: '$payloadFound|$payloadMissing',
       awaitedCallee: awaitedCallee,
+      selfCallNullableAndAwaited: selfCallNullableAndAwaited,
       awaitedOperands: awaitedOperands,
       recoveredError: recoveredError,
       voidCompleted: voidState[0],

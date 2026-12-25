@@ -1086,10 +1086,7 @@ class ExprEmitter extends Emitter {
         name: ''
       }, _.get().name => fname)):
         write(runtimeDirectBinding(fname));
-      case TField(x,
-        FInstance(_, _,
-          _.get() => f) | FStatic(_, _.get() => f) | FAnon(_.get() => f))
-        if (f.meta.has(':selfCall')):
+      case TField(x, f) if (isSelfCallField(f)):
         emitValue(x);
       case TField(x, f):
         function skip(e: TypedExpr): TypedExpr

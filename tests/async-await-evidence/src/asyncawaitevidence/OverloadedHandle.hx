@@ -64,3 +64,22 @@ class OverloadedHandleStub {
     return Promise.resolve({text: "produced", active: true});
   }
 }
+
+/** Extern callable using `@:selfCall` named `call` (genes-o0hf). */
+@:ts.type("((value: number) => number)")
+extern class SelfCallIncrement {
+  @:selfCall
+  public function call(value: Int): Int;
+}
+
+/** Extern callable using `@:selfCall` with a non-Function.prototype name (genes-o0hf). */
+@:ts.type("((value: number) => number)")
+extern class SelfCallInvoker {
+  @:selfCall
+  public function invoke(value: Int): Int;
+}
+
+/** Record with an optional `@:selfCall` callable field (genes-o0hf). */
+typedef OptionalSelfCallHolder = {
+  final ?optCall: SelfCallIncrement;
+}
