@@ -1114,7 +1114,7 @@ class TsModuleEmitter extends JsModuleEmitter {
    */
   function isNonNullAssertedSelfCall(value: TypedExpr): Bool {
     return switch value.expr {
-      case TMeta(_, inner):
+      case TMeta(_, inner) | TBlock([inner]):
         isNonNullAssertedSelfCall(inner);
       case TCast(inner, null) if (!shouldPreserveImplicitCast(value)):
         isNonNullAssertedSelfCall(inner);
@@ -1124,6 +1124,10 @@ class TsModuleEmitter extends JsModuleEmitter {
     };
   }
 
+  /**
+   * Emits a postfix operand, skipping extra outer parentheses when `value` is
+   * already a non-null-asserted `@:selfCall` (`(x!)` or `((await load())!)`).
+   */
   override function emitPostfixOperand(value: TypedExpr): Void {
     if (isNonNullAssertedSelfCall(value)) {
       emitValue(value);
@@ -4222,11 +4226,13 @@ class TsModuleEmitter extends JsModuleEmitter {
         // `@:selfCall` compiles to a direct invocation of the receiver, never a
         // `.field` property read. Preserve TS non-null assertions for nullable
         // receivers (`(x!)(args)` / `((await load())!)(args)`) without printing
-        // the erased method name (genes-o0hf).
+        // the erased method name, and delegate non-nullable / static cases to
+        // `super.emitExpr(e)` so field-level `@:jsRequire` and direct module
+        // bindings keep their `ExprEmitter` lowering (genes-o0hf).
         if (typeAllowsNull(x.t) && !isNarrowedNonNull(x)) {
           emitChainedAccessReceiver(x, true);
         } else {
-          emitValue(x);
+          super.emitExpr(e);
         }
       case TField(_, f)
         if (!inAssignTarget && isOptionalField(f) && isNarrowedOptionalField(e)):
