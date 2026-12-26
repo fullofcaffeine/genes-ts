@@ -13,6 +13,12 @@ declare module "override-host" {
     nullableHref?: `/x/${string}` | null | undefined;
   }
   export function send(options: Options): string;
+  export class Client {
+    constructor(path: string, mode?: "layout" | "page");
+  }
+  export function localMode(path: string, mode?: "layout" | "page"): string;
+  export function required(mode: "lax" | "strict"): string;
+  export function optional(path: string, mode?: "lax" | "strict"): string;
   export function either(value: boolean | "lax" | "strict"): string;
   export function profile(name: "hours" | "days"): string;
   export function profile(options: { stale: number }): string;

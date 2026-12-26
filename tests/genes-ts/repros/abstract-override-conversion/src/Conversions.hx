@@ -39,6 +39,16 @@ class Casts {
   public static function typed(value: String): Href
     return (cast value : Href);
 
+  public static function commented(value: String): Href
+    return (/* A comment can be before the cast. */ cast value : Href);
+
+  /** A cast at the call is the remedy for a cast in an inline function. */
+  public static function inlineCall(id: String): Href
+    return (cast Routes.of(id) : Href);
+
+  public static function fromMacro(value: String): Href
+    return CastMacros.ownPosition(value);
+
   public static function call(value: String): Href
     return cast(value + "/end");
 

@@ -16,6 +16,10 @@ class WrongValues {
   @:keep static function unproved(value: String): Href
     return new Href(value);
 
+  /** The local for the value must keep its type, or it would be `any`. */
+  @:keep static function dynamicValue(value: Dynamic): Href
+    return new Href(value);
+
   @:keep static function generic(): Path<Href>
     return Path.of("/y/4");
 

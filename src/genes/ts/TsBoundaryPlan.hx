@@ -14,6 +14,7 @@ import haxe.macro.Expr.Position;
 import haxe.macro.Type;
 import haxe.macro.TypeTools;
 
+using StringTools;
 using haxe.macro.TypedExprTools;
 
 /**
@@ -844,8 +845,11 @@ private class TsBoundaryPlanBuilder {
   /** The expression of the field that is walked now. */
   var currentFieldExpression: Null<TypedExpr> = null;
 
-  /** The casts that are the whole value of a field in an object literal. */
-  final fieldCasts = new ObjectMap<TypedExpr, Bool>();
+  /**
+   * The casts that are the whole value of a field in an object literal or of an
+   * optional argument. Their assertion adds `null` only for a nullable value.
+   */
+  final presentCasts = new ObjectMap<TypedExpr, Bool>();
 
   /** See `TsBoundaryPlan.infersLocalType`. */
   final inferredLocalIds: Map<Int, Bool> = [];
@@ -1282,6 +1286,8 @@ private class TsBoundaryPlanBuilder {
               index, noOptUntil,
               instantiateCapturedArgSourceType(ownerAppliedSource,
                 argExpected));
+            if (formal != null && index < formal.length && formal[index].opt)
+              markPresentCasts(argument);
             visit(argument, argExpected, currentReturn, sourceReturn,
               argSourceExpected, argumentHandled);
           }
@@ -1303,6 +1309,8 @@ private class TsBoundaryPlanBuilder {
           final argSourceExpected = normalizeFormalArgSourceType(formal,
             index,
             instantiateCapturedArgSourceType(ownerAppliedSource, argExpected));
+          if (formal != null && index < formal.length && formal[index].opt)
+            markPresentCasts(arguments[index]);
           visit(arguments[index], argExpected, currentReturn, sourceReturn,
             argSourceExpected, argumentHandled);
         }
@@ -1419,7 +1427,7 @@ private class TsBoundaryPlanBuilder {
               lookupCapturedAnonFieldSource(ownerFieldsMap, field.name,
                 effOwner, nextPath);
             };
-            markFieldCasts(field.expr);
+            markPresentCasts(field.expr);
             visit(field.expr, expectedField, currentReturn, sourceReturn,
               sourceField, false, false, effOwner, nextPath);
           }
@@ -2018,7 +2026,8 @@ private class TsBoundaryPlanBuilder {
       final target = formal[index].t;
       if (compareBoundaryTypes(target, source.t) == NullabilityOnly
         && !isTypeScriptAcceptedTopLevelWidening(target, source.t)
-        && !isKnownNonNull(arguments[index])) {
+        && !isKnownNonNull(arguments[index])
+        && !isPresentOverrideEntry(arguments[index], source, target)) {
         if (bridges == null)
           bridges = [];
         bridges.push(new TsCallArgumentBridge(index, source, target));
@@ -2327,13 +2336,25 @@ private class TsBoundaryPlanBuilder {
     };
   }
 
-  function markFieldCasts(value: TypedExpr): Void {
+  /**
+   * Tells if a value that cannot be null enters a type with `@:ts.type` through
+   * a cast node. Then only the node decides if an assertion is necessary. The
+   * representation differs from the nullable argument type by `Null` alone, but
+   * that does not ask for an assertion.
+   */
+  static function isPresentOverrideEntry(argument: TypedExpr,
+      source: TypedExpr, target: Type): Bool {
+    return explicitErasedCast(argument) != null
+      && !NullishContract.allowsNull(source.t) && hasOverrideEntry(target);
+  }
+
+  function markPresentCasts(value: TypedExpr): Void {
     switch value.expr {
       case TCast(inner, null):
-        fieldCasts.set(value, true);
-        markFieldCasts(inner);
+        presentCasts.set(value, true);
+        markPresentCasts(inner);
       case TParenthesis(inner) | TMeta(_, inner):
-        markFieldCasts(inner);
+        markPresentCasts(inner);
       default:
     }
   }
@@ -2438,9 +2459,10 @@ private class TsBoundaryPlanBuilder {
     }
     if (leavesOverrideCheckToTypeScript(expression, source, target))
       return false;
-    // Haxe types an optional field as `Null<T>`, but TypeScript can declare it
+    // Haxe types an optional place as `Null<T>`, but TypeScript can declare it
     // as `T | undefined`. An assertion of a present value must not add `null`.
-    if (fieldCasts.exists(expression) && !NullishContract.allowsNull(source.t))
+    if (presentCasts.exists(expression)
+      && !NullishContract.allowsNull(source.t))
       target = stripAllHaxeNull(target);
 
     final capturedSourceTarget = fromSourceExpected
@@ -2490,14 +2512,14 @@ private class TsBoundaryPlanBuilder {
       && isHaxeStringType(presentSource))
       return true;
     if (!isAcceptedWithoutCast(presentTarget, presentSource)
-      || isAuthoredCast(expression))
+      || isAuthoredCast(expression, source))
       return false;
     return switch source.expr {
       case TLocal(_) | TField(_, _) | TArray(_, _) | TCall(_, _)
         if (inAbstractImplementation && currentFieldName == '_new'):
         false;
       case TLocal(local):
-        if (isPrimitiveType(presentSource) && isReadOnce(local))
+        if (isPrimitiveType(presentSource) && carriesLiteralOnce(local))
           inferredLocalIds.set(local.id, true);
         true;
       default:
@@ -2514,22 +2536,38 @@ private class TsBoundaryPlanBuilder {
     }}
 
   /**
-   * Tells if the walked field reads this local one time. A second read, such as
-   * a comparison, needs the declared type.
+   * Tells if this local only carries a literal, or a choice between literals,
+   * to one place. A second read, such as a comparison, needs the declared type.
+   * A `Dynamic` value needs it too: without the type, TypeScript infers `any`
+   * and checks nothing.
    */
-  function isReadOnce(local: TVar): Bool {
+  function carriesLiteralOnce(local: TVar): Bool {
     if (currentFieldExpression == null)
       return false;
     var reads = 0;
-    function count(expression: TypedExpr): Void
+    var isLiteral = false;
+    function visitUse(expression: TypedExpr): Void
       switch expression.expr {
         case TLocal(other) if (other.id == local.id):
           reads++;
+        case TVar(other, value) if (value != null && other.id == local.id):
+          isLiteral = isLiteralChoice(value);
+          visitUse(value);
         default:
-          expression.iter(count);
+          expression.iter(visitUse);
       }
-    count(currentFieldExpression);
-    return reads == 1;
+    visitUse(currentFieldExpression);
+    return isLiteral && reads == 1;
+  }
+
+  static function isLiteralChoice(value: TypedExpr): Bool {
+    final source = erasedCastSource(value);
+    return switch source.expr {
+      case TConst(TString(_) | TInt(_) | TFloat(_) | TBool(_)): true;
+      case TUnop(OpNeg, false, inner): isLiteralChoice(inner);
+      case TIf(_, first, second): second != null && isLiteralChoice(first) && isLiteralChoice(second);
+      default: false;
+    }
   }
 
   /**
@@ -2606,18 +2644,33 @@ private class TsBoundaryPlanBuilder {
   }
 
   /**
-   * Tells if the source text of this node starts with the word `cast`.
+   * Tells if the author wrote `cast` for this node, in the field that is
+   * printed.
    *
    * Why: the typed tree has the same node for `cast value` and for a conversion
    * that Haxe inserts. Only the position differs. Haxe gives an inserted
    * conversion the position of the value, and it gives each node of an inlined
    * body the position of the call.
    *
+   * With `-D keep-inline-positions`, a node of an inlined body keeps its own
+   * position. A `cast` there is outside the printed field, so it does not
+   * count. A `cast` that a macro wrote is outside the field too, and it counts
+   * only without that define.
+   *
    * How: a position counts characters. Text that cannot be read counts as an
    * authored cast, because then the assertion keeps the output valid.
    */
-  function isAuthoredCast(expression: TypedExpr): Bool {
+  function isAuthoredCast(expression: TypedExpr, value: TypedExpr): Bool {
     final position = Context.getPosInfos(expression.pos);
+    final valuePosition = Context.getPosInfos(value.pos);
+    // The value of an authored cast comes after the word `cast`. A result of an
+    // inlined call has the position of the whole call.
+    if (valuePosition.file == position.file
+      && valuePosition.min == position.min)
+      return false;
+    if (Context.defined('keep-inline-positions')
+      && !isInsideCurrentField(position))
+      return false;
     if (castSourceFile != position.file) {
       castSourceFile = position.file;
       castSourceText = try sys.io.File.getContent(position.file)
@@ -2625,7 +2678,49 @@ private class TsBoundaryPlanBuilder {
     }
     final text = castSourceText;
     return text == null
-      || ~/^[(\s]*cast\b/.match(text.substring(position.min, position.max));
+      || startsWithCast(text.substring(position.min, position.max));
+  }
+
+  /**
+   * Tells if the whole text is one `cast`, which can be in parentheses.
+   * Example: `(cast value : Href)`. In `(cast value : Route).href()` the cast
+   * is only the receiver of a call, so the answer is no.
+   */
+  static function startsWithCast(text: String): Bool {
+    final token = ~/^(?:\s+|\/\/[^\n]*|\/\*(?:(?!\*\/)[\s\S])*\*\/|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\w+|[\s\S])/;
+    var rest = text;
+    var depth = 0;
+    var foundCast = false;
+    while (rest.length > 0 && token.match(rest)) {
+      final part = token.matched(0);
+      rest = token.matchedRight();
+      if (part.isSpace(0) || part.startsWith('//') || part.startsWith('/*'))
+        continue;
+      if (foundCast && depth == 0)
+        return false;
+      switch part {
+        case '(':
+          depth++;
+        case ')':
+          depth--;
+        case 'cast' if (!foundCast):
+          foundCast = true;
+          if (depth == 0)
+            return true;
+        default:
+          if (!foundCast)
+            return false;
+      }
+    }
+    return foundCast;
+  }
+
+  function isInsideCurrentField(position: {file: String, min: Int, max: Int}): Bool {
+    if (currentFieldExpression == null)
+      return false;
+    final field = Context.getPosInfos(currentFieldExpression.pos);
+    return position.file == field.file && position.min >= field.min
+      && position.max <= field.max;
   }
 
   static inline function exprConsumesExpected(expression: TypedExpr): Bool {
@@ -6321,7 +6416,8 @@ private class TsBoundaryPlanBuilder {
       final source = erasedCastSource(arguments[index]);
       if (compareBoundaryTypes(formal[index].t, source.t) == NullabilityOnly
         && !isTypeScriptAcceptedTopLevelWidening(formal[index].t, source.t)
-        && !isKnownNonNull(arguments[index])) {
+        && !isKnownNonNull(arguments[index])
+        && !isPresentOverrideEntry(arguments[index], source, formal[index].t)) {
         bridges.push(new TsCallArgumentBridge(index, source, formal[index].t));
       }
     }

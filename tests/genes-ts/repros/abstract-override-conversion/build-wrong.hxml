@@ -1,6 +1,7 @@
 -lib genes-ts
 -cp tests/genes-ts/repros/abstract-override-conversion/src
 -main WrongValues
+HiddenCasts
 -dce full
 -D genes.ts
 -js tests/genes-ts/repros/abstract-override-conversion/out/wrong/index.ts

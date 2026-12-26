@@ -87,4 +87,6 @@ extern class Host {
   static function profile(name: Profile): String;
   static function send(options: Options): String;
   static function either(value: EitherType<Bool, SameSite>): String;
+  static function required(mode: SameSite): String;
+  static function optional(path: String, ?mode: SameSite): String;
 }
