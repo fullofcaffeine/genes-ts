@@ -438,6 +438,8 @@ type Group = {
   readonly programRoots?: ReadonlyArray<string>;
   /** Give `programRoots` before `--macro genes.Generator.use()` instead of after the class paths. */
   readonly rootsBeforeGenes?: boolean;
+  /** Pass a relative `-cp src` instead of an absolute `-cp <workspace>/src`. */
+  readonly relativeClassPath?: boolean;
   /**
    * Extra Haxe arguments given before `--macro genes.Generator.use()`: an
    * after-typing callback registered here runs after the passes of Genes.
@@ -1982,6 +1984,67 @@ function earlyInitMacroGroups(): ReadonlyArray<Group> {
             ok(!reason.includes("whole-second file-time check missed"),
               `${label}: import.hx-triggered kept-stale refusal must not blame a missed save on Fresh.hx (${reason})`);
           }
+        },
+        {
+          id: "no edit after import.hx refusal settles with zero retyped modules",
+          apply: () => {},
+          fullTypedAgain: 0
+        }
+      ]
+    },
+    {
+      // genes-t1oy R1 P1-1: relative `-cp src` stores module files in
+      // `typedDigests` under relative paths (`src/mr/Fresh.hx`) while
+      // `importFilesOf` stores `import.hx` under an absolute path. Editing
+      // `mr/import.hx` with mtime kept must still invalidate `mr/Fresh.hx`
+      // (`ImportHxChanged`), refuse the kept module once with a truthful
+      // non-content reason, and match cold when resent.
+      name: "kept-stale-import-hx-relative-cp",
+      relativeClassPath: true,
+      files: {
+        "mr/Main.hx": mainWith(["trace(Fresh.run());"]),
+        "mr/TagA.hx": "package mr;\n\nclass TagA {\n  public static function label(): String {\n    return 'alpha';\n  }\n}\n",
+        "mr/TagB.hx": "package mr;\n\nclass TagB {\n  public static function label(): String {\n    return 'bravo';\n  }\n}\n",
+        "mr/import.hx": "import mr.TagA as Tag;\n",
+        "mr/Fresh.hx": "package mr;\n\nclass Fresh {\n  public static function run(): String {\n    return Tag.label();\n  }\n}\n",
+        "mr/EarlyBuild.hx": earlyBuildMacro
+      },
+      extraArgs: ["--macro", "addGlobalMetadata('', '@:build(mr.EarlyBuild.build())')"],
+      noInvalidate: true,
+      steps: [
+        {
+          id: "import.hx retargeted with its modification time kept under relative -cp src",
+          apply: () => editSameSecond("import.hx",
+            "import mr.TagA as Tag;\n", "import mr.TagB as Tag;\n"),
+          initRefusal: "full",
+          checkInitRefusal: (reason, label) => {
+            ok(reason.includes("could not prove"),
+              `${label}: relative-cp import.hx refusal must explain non-content cause (${reason})`);
+            ok(!reason.includes("these files changed since Haxe last read them"),
+              `${label}: relative-cp import.hx refusal must not claim Fresh.hx changed (${reason})`);
+            ok(!reason.includes("whole-second file-time check missed"),
+              `${label}: relative-cp import.hx refusal must not blame a missed save on Fresh.hx (${reason})`);
+          }
+        },
+        {
+          id: "first-seen TagB stays unproven once under global build, then resend proves it",
+          apply: () => {},
+          initRefusal: "full",
+          checkInitRefusal: (reason, label) => {
+            ok(reason.includes("mr.TagB"),
+              `${label}: unproven first-seen refusal should name mr.TagB (${reason})`);
+            ok(reason.includes("could not prove"),
+              `${label}: unproven first-seen refusal must explain unproven cause (${reason})`);
+            ok(!reason.includes("these files changed since Haxe last read them"),
+              `${label}: unproven first-seen refusal must not claim TagB.hx changed (${reason})`);
+            ok(!reason.includes("whole-second file-time check missed"),
+              `${label}: unproven first-seen refusal must not blame a missed save on TagB.hx (${reason})`);
+          }
+        },
+        {
+          id: "no edit after relative-cp import.hx and first-seen TagB settles with zero retyped modules",
+          apply: () => {},
+          fullTypedAgain: 0
         }
       ]
     }
@@ -6872,6 +6935,7 @@ let groupMain = "mr.Main";
 /** `Group.programRoots` of the running group; a step may change it (a changed include argument). */
 let groupProgramRoots: ReadonlyArray<string> = [];
 let groupRootsBeforeGenes = false;
+let groupRelativeClassPath = false;
 
 /** The number of accepted previews whose tree check passed. */
 let treeChecks = 0;
@@ -6909,7 +6973,7 @@ function commonArguments(program = false): string[] {
     ...groupArgsBeforeGenes,
     ...(program && groupRootsBeforeGenes ? groupProgramRoots : []),
     "--macro", "genes.Generator.use()",
-    "-cp", path.join(workspace, "src"),
+    "-cp", groupRelativeClassPath ? "src" : path.join(workspace, "src"),
     "-D", "js-es=6",
     "-dce", groupDce,
     "-debug",
@@ -7294,6 +7358,7 @@ function prepare(group: Group): void {
   groupArgsBeforeGenes = group.argsBeforeGenes ?? [];
   groupProgramRoots = group.programRoots ?? [];
   groupRootsBeforeGenes = group.rootsBeforeGenes === true;
+  groupRelativeClassPath = group.relativeClassPath === true;
   invalidateSaved = group.noInvalidate !== true;
   saved.clear();
 }

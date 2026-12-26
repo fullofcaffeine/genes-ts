@@ -1750,7 +1750,15 @@ modification time:
   the `GENES-MODULE-REQUEST-003` message reports that Genes could not prove
   Haxe's cached typing matches disk instead of falsely claiming `mr/Fresh.hx`
   changed or that Haxe's file-time check missed a save, and the single resend
-  converges.
+  converges;
+- `kept-stale-import-hx-relative-cp` (genes-t1oy): the same macro under a
+  relative `-cp src`, where `mr/Fresh.hx` observes an `import.hx` alias and
+  `mr/import.hx` is retargeted from `mr.TagA` to `mr.TagB` with mtime kept:
+  normalized absolute-path matching flags `ImportHxChanged`, refuses once with
+  a truthful non-content message and matches cold on resend; the next full
+  request refuses once for first-seen unproven `mr.TagB` (`Unproven`, again
+  with a truthful non-content message, matching `stat-first-seen`), and the
+  following no-edit full request settles with zero retyped modules.
 
 On Genes before the fix, the full request after each of these saves
 (except in `early-init-not-typing`) differs from cold in `mr/Fresh.ts` (run

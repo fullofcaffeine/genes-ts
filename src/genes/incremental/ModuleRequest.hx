@@ -1671,12 +1671,12 @@ class ModuleRequest {
 
   /**
    * Runs before Haxe types the program (`Generator.use()` is an init
-   * macro): makes Haxe parse again each file whose content is not the
-   * content that Haxe last typed (`typedDigests`; in a full request, also a
-   * file with the same digest and another file status), each file of a
-   * module that an earlier module request typed alone (`typedAlone`), and,
-   * in a request that is not a module request, each file of a module that
-   * a published preview typed alone (`deferredFiles`, genes-f8vc.14.8).
+   * macro): makes Haxe parse again each file whose content or file status is
+   * not the content that Haxe last typed (`typedDigests`, `sameSinceRead`),
+   * each file of a module that an earlier module request typed alone
+   * (`typedAlone`), and, in a request that is not a module request, each file
+   * of a module that a published preview typed alone (`deferredFiles`,
+   * genes-f8vc.14.8).
    *
    * Why: Haxe's compilation server compares file times in whole seconds.
    * Two saves of one file in the same second look like one, and the second
@@ -1832,6 +1832,8 @@ class ModuleRequest {
             markStale(file, Unproven);
           else if (typed.digest != now.digest)
             markStale(file, ContentChanged);
+          else if (!sameSinceRead(typed, now))
+            markStale(file, StatusChanged);
           if (typed == null || !sameSinceRead(typed, now))
             changed.push({
               file: file,
@@ -1879,15 +1881,24 @@ class ModuleRequest {
             for (other in unsettledOther)
               preDigests.set(other, readSource(other));
           }
-          for (other in alone)
-            if (!preDigests.exists(other))
-              preDigests.set(other, readSource(other));
         }
+        for (other in alone)
+          if (!preDigests.exists(other))
+            preDigests.set(other, readSource(other));
         if (changed.length + alone.length > 0 || cacheFactsLost) {
           final early = typingMacrosBeforeGenes();
           if (early.length > 0) {
             for (item in changed)
               noteTyped(item.file, item.content);
+            for (other in alone) {
+              final snap = preDigests.get(other);
+              if (snap != null) {
+                final prior = typedDigests.get(other);
+                final noted = prior != null
+                  && isLostFactsDigest(prior.digest) ? lostFactsNotedContent(snap) : snap;
+                noteTyped(other, noted);
+              }
+            }
             var allContentChanged = !cacheFactsLost && alone.length == 0
               && changed.length > 0;
             for (item in changed)
@@ -1959,12 +1970,18 @@ class ModuleRequest {
               continue;
             markStale(file, cause);
             // A changed `import.hx` changes how every module of its folder
-            // and the folders below is typed.
+            // and the folders below is typed. `importFilesOf` stores absolute
+            // paths while `-cp` may give relative paths in `typedDigests`, so
+            // compare both via normalized absolute paths (genes-t1oy).
             if (Path.withoutDirectory(file) == 'import.hx') {
-              final folder = Path.directory(file) + '/';
-              for (other => _ in typedDigests)
-                if (other != file && StringTools.startsWith(other, folder))
+              final absFile = PathUtil.normalize(FileSystem.absolutePath(file));
+              final folder = Path.directory(absFile);
+              final rootDir = folder.length == 0 ? '/' : folder;
+              for (other => _ in typedDigests) {
+                final absOther = PathUtil.normalize(FileSystem.absolutePath(other));
+                if (absOther != absFile && PathUtil.isWithin(rootDir, absOther))
                   markStale(other, ImportHxChanged);
+              }
             }
           }
           final differs = changed.length + alone.length > 0 || cacheFactsLost;
@@ -2007,7 +2024,10 @@ class ModuleRequest {
     // the non-target files we make Haxe parse again as `unknown-lost-facts`:
     // if this request fails with a type error before `afterSave`, the next
     // request still knows Haxe may hold that failed parse (genes-6n6g).
-    final noted = earlyRefusal == null ? [] : [for (item in changed) Path.normalize(item.file)];
+    final noted = earlyRefusal == null ? [] : [for (item in changed) Path.normalize(item.file)].concat([
+      for (other in alone)
+        if (preDigests.exists(other)) Path.normalize(other)
+    ]);
     unproveParsed([
       for (file in stale)
         if (noted.indexOf(Path.normalize(file)) < 0) file
@@ -2950,10 +2970,15 @@ class ModuleRequest {
    * whose content or status changed during the request (a save landed while
    * Haxe typed), or whose status was not kept (`readSource`), is unknown: a
    * module request refuses an unknown file, and the next full request makes
-   * Haxe parse it again. A file that `beginRequest` did not read (a new
-   * module, or a library module that the program uses for the first time)
-   * is unknown too: Haxe may have parsed it outside the reads of Genes. A
-   * file that is missing before and after stays `missing`.
+   * Haxe parse it again. A file that `beginRequest` did not read is kept
+   * proven only on POSIX (`statusRuleApplies`) when it was not invalidated in
+   * this request and `typedDigests` already holds a proven, settled status
+   * (`olderThanGrain`) that still matches disk now (for example `StdTypes.hx`
+   * retyped during a refused module request under a global build macro,
+   * genes-t1oy); any other unread file (a new module, a library module used
+   * for the first time, or an unsettled file) is unknown because Haxe may
+   * have parsed it outside the reads of Genes. A file that is missing before
+   * and after stays `missing`.
    */
   static function provenSource(file: String): SourceContent {
     final norm = Path.normalize(file);
@@ -3367,9 +3392,13 @@ class ModuleRequest {
     switch descriptor.kind {
       case Module(module) if (isDoomedModuleRequest(descriptor, module)):
         final retyped = GenerationChangeSet.retypedModules();
-        if (retyped.length > 0) {
+        final kept = invalidatedFiles.keys()
+          .hasNext() ? GenerationChangeSet.keptModules() : [];
+        if (retyped.length > 0 || kept.length > 0) {
           final wanted = new Map<String, Bool>();
           for (name in retyped)
+            wanted.set(name, true);
+          for (name in kept)
             wanted.set(name, true);
           for (type in types) {
             final name = moduleOf(type);
@@ -3380,12 +3409,18 @@ class ModuleRequest {
                 moduleFiles.set(name, Context.getPosInfos(pos).file);
             }
           }
+          if (kept.length > 0) {
+            final keptStale = keptStaleModules();
+            if (keptStale.length > 0)
+              noteKeptStaleProven(keptStale);
+          }
           for (name in retyped) {
             final file = moduleFiles.get(name);
             if (file != null)
               noteTyped(file, provenSource(file));
           }
-          retypeLater(retyped, descriptor.path);
+          if (retyped.length > 0)
+            retypeLater(retyped, descriptor.path);
         }
         return;
       default:
