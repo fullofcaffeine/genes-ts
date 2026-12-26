@@ -72,6 +72,12 @@ typedef RequiredAriaSpread = {
   @:native("data-extra") final dataExtra: String;
 }
 
+/** No name in common with `OptionalProps`, whose fields are all optional. */
+typedef OnlyDataSpread = {
+  @:native("data-only") final dataOnly: String;
+  @:native("aria-label") final ariaLabel: String;
+}
+
 /** The component takes a ref, and `forwardRef` keeps it out of the props. */
 typedef ForwardedProps = {
   final label: String;
@@ -121,6 +127,7 @@ class HyphenatedPropsMain {
       label: "S", dataId: 7, ariaHidden: true
     };
     final required: RequiredAriaSpread = {ariaLabel: "R", dataExtra: "e"};
+    final onlyData: OnlyDataSpread = {dataOnly: "d", ariaLabel: "O"};
     final absent: Undefinable<String> = Undefinable.absent();
 
     trace(haxe.Json.stringify({
@@ -147,6 +154,7 @@ class HyphenatedPropsMain {
       classComponent: render(<ClassCard label="K" data-card="c" />),
       suspense: render(<Suspense name="s" data-boundary="b"><b>ready</b></Suspense>),
       spread: render(<Plain {...attributes} aria-label="after" />),
+      weakSpread: render(<Optional {...onlyData} />),
       declaredBySpread: render(<Declared {...required} data-count={8} />),
       absent: render(<Plain label="L" aria-label={absent} />),
       ordered: render(<Plain data-first={step("first")} label={step("label")}

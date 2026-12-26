@@ -172,8 +172,9 @@ private typedef JsxFunctionArgument = {
  * while `nestedChildrenSupplyRequiredProperty` says that authored nested HXX
  * content is the value of a required `children` property.
  * `undeclaredAttributes` holds, in source order, each `aria-*` or `data-*` name
- * that the tag of a component sets and its property contract does not declare.
- * It leaves out names from a spread, and it is empty for other tags.
+ * that the tag of a component sets, also with a spread, and its property
+ * contract does not declare. The names of one spread are sorted. The list is
+ * empty for other tags.
  *
  * How: `JsxPlan` stores these immutable facts beside the tag's typed
  * expression. The TypeScript createElement printer can then choose legal
@@ -189,7 +190,7 @@ typedef JsxValidationResult = {
 private typedef JsxCheckedProps = {
   final nestedChildrenSupplyRequiredProperty: Bool;
 
-  /** Named properties that only a prefix contract accepted, in source order. */
+  /** Names that only a prefix contract accepted, as `undeclaredAttributes`. */
   final prefixedNames: Array<String>;
 }
 
@@ -404,6 +405,7 @@ class JsxTypeChecker {
           }
         case SpreadProp(expression, _):
           final spread = spreadSchema(expression.t, expression.pos);
+          final prefixedSpreadNames: Array<String> = [];
           for (name => actual in spread.fields) {
             if (provided.exists(name))
               fail('GTS-HXX-PROP-003',
@@ -461,8 +463,13 @@ class JsxTypeChecker {
                   + typeName(actual.type)
                   + '`',
                   expression.pos, false, prefix.allowsUndefined);
+              prefixedSpreadNames.push(name);
             }
           }
+          // A map has no source order, and the names reach the output.
+          prefixedSpreadNames.sort(Reflect.compare);
+          for (name in prefixedSpreadNames)
+            prefixedNames.push(name);
       }
     }
 

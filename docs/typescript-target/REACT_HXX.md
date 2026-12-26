@@ -856,8 +856,8 @@ reads the value itself.
 
 The output keeps the name, value, and order. TSX and JSX print the attribute as
 written. Classic JavaScript puts it in the props object. Typed `createElement`
-output (`.ts`) also names it in the type argument, because TypeScript has no
-exception for hyphenated names in a props object:
+output (`.ts`) also names it in the type argument, also when a spread supplies
+it, because TypeScript has no exception for hyphenated names in a props object:
 
 ```ts
 React.createElement<

@@ -1342,6 +1342,7 @@ for (const [moduleName, expected] of [
     suspense: "<b>ready</b>",
     spread: "<p>label=S:string|data-id=7:number|aria-hidden=true:boolean"
       + "|aria-label=after:string</p>",
+    weakSpread: "<p>data-only=d:string|aria-label=O:string</p>",
     declaredBySpread:
       '<p title="R">aria-label=R:string|data-extra=e:string|data-count=8:number</p>',
     absent: "<p>label=L:string|aria-label=undefined:undefined</p>",
@@ -1402,8 +1403,12 @@ for (const [moduleName, expected] of [
     ".createElement<GenericProps<number> & " + optionalNames('"data-kind"')
     + ">(HyphenatedPropsMain.Generic, "
   ), "typed createElement keeps the inferred props of a generic component");
-  ok(tsSource.includes(".createElement(HyphenatedPropsMain.Declared, ({...required"),
-    "names that only a spread supplies need no type argument");
+  // TypeScript rejects a spread that shares no name with all-optional props.
+  ok(tsSource.includes(
+    "typeof HyphenatedPropsMain.Optional> & "
+    + optionalNames('"aria-label" | "data-only"')
+    + ">(HyphenatedPropsMain.Optional, ({...onlyData"
+  ), "typed createElement names the undeclared attributes of a spread");
   runGeneratedTypeScriptMatrix(
     "tests/genes-ts/snapshot/react/tsconfig.hyphenated-props-ts.json");
   assertAttributes("typed createElement", `${outputRoot}/ts/dist/index.js`);

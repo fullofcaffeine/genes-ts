@@ -1438,7 +1438,8 @@ class TsModuleEmitter extends JsModuleEmitter {
    *
    * Why: without an explicit argument, TypeScript infers the props type from
    * the component alone. It then rejects the extra names in the property
-   * object, although it accepts them in JSX syntax.
+   * object, although it accepts them in JSX syntax. It also rejects a spread
+   * that shares no name with a component whose props are all optional.
    *
    * What: `createElement<P & Partial<Record<"aria-label", ...>>>(Button, ...)`.
    * This is a check and not a cast: TypeScript still proves that the component
