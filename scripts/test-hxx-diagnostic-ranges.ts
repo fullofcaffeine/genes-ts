@@ -208,6 +208,22 @@ const cases: ReadonlyArray<DiagnosticRangeCase> = [
     rangeMarker: 'autoFocus="yes"'
   },
   {
+    name: "component attribute with an undeclared aria name",
+    define: "hxx_negative_hyphenated_value",
+    diagnostic: "GTS-HXX-PROP-002",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/Negative.hx",
+    lineMarker: 'final value = <Button label="Save" aria-label={wrong} />;',
+    rangeMarker: "wrong"
+  },
+  {
+    name: "component attribute of another hyphenated family",
+    define: "hxx_negative_hyphenated_other_family",
+    diagnostic: "GTS-HXX-PROP-001",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/Negative.hx",
+    lineMarker: 'final value = <Button label="Save" x-label="wrong" />;',
+    rangeMarker: 'x-label="wrong"'
+  },
+  {
     name: "spread expression",
     define: "hxx_negative_spread_wrong",
     diagnostic: "GTS-HXX-SPREAD-002",

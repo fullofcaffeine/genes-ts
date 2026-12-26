@@ -404,10 +404,29 @@ async function assertHaxeHxxNegatives(rangeDiagnostics: ReadonlyMap<string, stri
     ["hxx_negative_form_action_structural_facade", "GTS-HXX-PROP-002"],
     ["hxx_negative_form_action_wrong_host", "GTS-HXX-PROP-002"],
     ["hxx_negative_component_missing", "GTS-HXX-PROP-004"],
-    ["hxx_negative_component_extra", "GTS-HXX-PROP-001"],
+    ["hxx_negative_component_extra", "GTS-HXX-PROP-001", undefined,
+      "component `Button` does not declare the property `extra`"],
     ["hxx_negative_component_wrong", "GTS-HXX-PROP-002"],
     ["hxx_negative_component_duplicate", "GTS-HXX-PROP-003"],
+    // `42` is a valid value for an undeclared `aria-*` name, so this error
+    // proves that the declared field wins.
     ["hxx_negative_native_component_wrong", "GTS-HXX-PROP-002"],
+    ["hxx_negative_hyphenated_value", "GTS-HXX-PROP-002", undefined,
+      "component `Button` prefixed property `aria-label`"],
+    ["hxx_negative_hyphenated_null", "GTS-HXX-PROP-002"],
+    ["hxx_negative_hyphenated_nullable", "GTS-HXX-PROP-002"],
+    ["hxx_negative_hyphenated_optional_spread", "GTS-HXX-SPREAD-002", undefined,
+      "`data-id`"],
+    ["hxx_negative_hyphenated_callback", "GTS-HXX-PROP-002"],
+    ["hxx_negative_hyphenated_other_family", "GTS-HXX-PROP-001", undefined,
+      "component `Button` does not declare the property `x-label`"],
+    ["hxx_negative_hyphenated_camel_case", "GTS-HXX-PROP-001"],
+    ["hxx_negative_hyphenated_twice", "GTS-HXX-PROP-003"],
+    ["hxx_negative_hyphenated_declared_twice", "GTS-HXX-PROP-003"],
+    ["hxx_negative_hyphenated_declared_missing", "GTS-HXX-PROP-004", undefined,
+      "`aria-controls`"],
+    ["hxx_negative_hyphenated_spread", "GTS-HXX-SPREAD-002", undefined,
+      "`data-rows`"],
     ["hxx_negative_unexpected_child", "GTS-HXX-CHILD-001"],
     ["hxx_negative_wrong_child", "GTS-HXX-CHILD-003"],
     ["hxx_negative_missing_child", "GTS-HXX-CHILD-002"],
@@ -825,6 +844,105 @@ async function assertHaxeHxxNegatives(rangeDiagnostics: ReadonlyMap<string, stri
     ok(output.includes(`Negative.hx:${valueLine}:`), `${define}:\n${output}`);
   }
 
+  // A component takes the types of undeclared `aria-*` and `data-*` names from
+  // the configured providers. `DataNumberElements` types only `data-`, as Int.
+  const bothProviders = "genes.react.IntrinsicElements,DataNumberElements";
+  for (const [define, providers, diagnostic, valueSource] of [
+    ["hxx_positive_hyphenated_all_providers", bothProviders, null, ""],
+    [
+      "hxx_negative_hyphenated_all_providers",
+      bothProviders,
+      "GTS-HXX-PROP-002",
+      'final value = <Button label="Save" data-count="1" />;'
+    ],
+    [
+      "hxx_negative_hyphenated_no_contract",
+      "DataNumberElements",
+      "GTS-HXX-PROP-001",
+      'final value = <ExactElementComponent aria-label="untyped" />;'
+    ],
+    [
+      "hxx_negative_hyphenated_provider_prefix",
+      bothProviders,
+      "GTS-HXX-PROP-001",
+      'final value = <Button label="Save" qa-id="1" />;'
+    ]
+  ] as const) {
+    const result = spawnSync(
+      "haxe",
+      [
+        "tests/genes-ts/snapshot/react/build-negative.hxml",
+        "-D",
+        define,
+        "-D",
+        `genes.react.jsx_intrinsic_providers=${providers}`
+      ],
+      { cwd: repoRoot, encoding: "utf8" }
+    );
+    const output = `${result.stdout}${result.stderr}`;
+    if (diagnostic === null) {
+      strictEqual(result.status, 0, `${define}:\n${output}`);
+      continue;
+    }
+    const valueLine = negativeSource.findIndex((line) =>
+      line.includes(valueSource)
+    ) + 1;
+    ok(valueLine > 0, `${define} has no HXX value`);
+    strictEqual(result.status === 0, false, `${define} unexpectedly compiled`);
+    ok(output.includes(`[${diagnostic}]`), `${define}:\n${output}`);
+    ok(output.includes(`Negative.hx:${valueLine}:`), `${define}:\n${output}`);
+  }
+
+  // Full dead-code elimination removes the unread fields of an interface. The
+  // declared type must still decide, as it does without that removal.
+  const unreadRoot = "tests/genes-ts/snapshot/react/unread-props";
+  const unreadSource = readFileSync(
+    path.join(repoRoot, unreadRoot, "UnreadPropsMain.hx"), "utf8"
+  ).split(/\r?\n/);
+  for (const [profile, profileArguments] of [
+    ["classic/index.js", ["-D", "genes.react.inline_markup", "-D", "js-es=6"]],
+    ["tsx/index.tsx",
+      ["-D", "genes.ts", "-D", "genes.ts.jsx_import_source=react"]]
+  ] as const)
+    for (const dce of ["full", "no"])
+      for (const [define, diagnostic, message, valueSource] of [
+        ["unread_own_wrong", "GTS-HXX-PROP-002",
+          "property `data-count` expects `Int`", 'data-count="wrong"'],
+        ["unread_inherited_wrong", "GTS-HXX-PROP-002",
+          "property `aria-level` expects `Int`", 'aria-level="wrong"'],
+        ["unread_required_missing", "GTS-HXX-PROP-004",
+          "missing required property `data-count`", "aria-level={1} />"],
+        ["unread_spread_wrong", "GTS-HXX-SPREAD-002",
+          "spread property `data-count` expects `Int`", 'aria-level={1} {...spread}'],
+        ["unread_spread_undeclared", "GTS-HXX-SPREAD-002",
+          "spread property `data-rows`", '<PlainMeter label="a" {...spread}'],
+        [null, "", "", ""]
+      ] as const) {
+        const name = `${define ?? "unread_valid"} ${profile} -dce ${dce}`;
+        // Without elimination, TypeScript output of the Haxe standard library
+        // fails for a reason of its own, so only JavaScript has this case.
+        if (define === null && dce === "no" && profile.startsWith("tsx"))
+          continue;
+        const result = spawnSync("haxe", [
+          "-lib", "genes-ts", "-cp", unreadRoot, "--main", "UnreadPropsMain",
+          "-js", `tests/genes-ts/snapshot/react/out/unread-props/${profile}`,
+          ...profileArguments, "-dce", dce,
+          ...(define === null ? [] : ["-D", define])
+        ], { cwd: repoRoot, encoding: "utf8" });
+        const output = `${result.stdout}${result.stderr}`;
+        if (define === null) {
+          strictEqual(result.status, 0, `${name}:\n${output}`);
+          continue;
+        }
+        const valueLine =
+          unreadSource.findIndex((line) => line.includes(valueSource)) + 1;
+        ok(valueLine > 0, `${name} has no HXX value`);
+        strictEqual(result.status === 0, false, `${name} unexpectedly compiled`);
+        ok(output.includes(`[${diagnostic}]`) && output.includes(message)
+          && output.includes(`UnreadPropsMain.hx:${valueLine}:`),
+        `${name}:\n${output}`);
+      }
+
   const sharedWeakProvider = readFileSync(
     path.join(
       repoRoot,
@@ -1028,6 +1146,8 @@ rmrf("tests/genes-ts/snapshot/react/out/packed-consumer");
 rmrf("tests/genes-ts/snapshot/react/out/context-first-dom");
 rmrf("tests/genes-ts/snapshot/react/out/module-tags");
 rmrf("tests/genes-ts/snapshot/react/out/module-tags-classic");
+rmrf("tests/genes-ts/snapshot/react/out/hyphenated-props");
+rmrf("tests/genes-ts/snapshot/react/out/unread-props");
 
 // Both assertion sets inspect the same cold failure where their complete
 // compiler arguments agree. No source/configuration mutation occurs between
@@ -1191,6 +1311,116 @@ for (const [moduleName, expected] of [
   deepStrictEqual(moduleTagsTranscript(capture("node",
     ["tests/genes-ts/snapshot/react/out/module-tags-classic/index.js"])),
   expectedModuleTags, "classic module tags");
+}
+
+// A component tag accepts `aria-*` and `data-*` names that the component does
+// not declare, as TypeScript does. Each component reports the names, values,
+// and value types that it received, so equal text from the four profiles
+// proves that no profile drops, renames, or converts an attribute.
+{
+  const expectedAttributes = {
+    text: "<p>label=L:string|aria-label=Close:string|data-test-id=t:string</p>",
+    values: "<p>label=L:string|data-int=1:number|data-float=1.5:number"
+      + "|data-bool=false:boolean|aria-busy=true:boolean</p>",
+    noProps: "<hr/>",
+    optional: "<p>aria-label=A:string</p>",
+    declared: '<p title="D">aria-label=D:string|data-count=3:number'
+      + "|aria-describedby=other:string</p>",
+    generic: '<p title="n:4">value=4:number|data-kind=open:string</p>',
+    concrete: '<p title="n:5">value=5:number|aria-label=C:string</p>',
+    genericDeclared:
+      '<p title="n:6">data-value=6:number|data-kind=declared:string</p>',
+    elementChild: '<div title="data-slot=one:string"><b>x</b></div>',
+    nodeChild:
+      '<div title="label=N:string|aria-live=polite:string">text<i>y</i></div>',
+    inherited: '<p title="I2">label=I:string|level=2:number|unread=true:boolean'
+      + "|data-unread=3:number|data-level=2:string</p>",
+    wrapped: "<p>label=W:string|aria-label=wrapped:string</p>",
+    memoized: "<p>label=M:string|aria-label=memo:string</p>",
+    forwarded: '<p title="ref">label=F:string|data-forward=f:string</p>',
+    classComponent: "<p>label=K:string|data-card=c:string</p>",
+    suspense: "<b>ready</b>",
+    spread: "<p>label=S:string|data-id=7:number|aria-hidden=true:boolean"
+      + "|aria-label=after:string</p>",
+    weakSpread: "<p>data-only=d:string|aria-label=O:string</p>",
+    declaredBySpread:
+      '<p title="R">aria-label=R:string|data-extra=e:string|data-count=8:number</p>',
+    absent: "<p>label=L:string|aria-label=undefined:undefined</p>",
+    ordered: "<p>data-first=first:string|label=label:string|aria-label=last:string</p>",
+    order: "first>label>last"
+  };
+  const fixtureRoot = "tests/genes-ts/snapshot/react/hyphenated-props/fixtures";
+  const outputRoot = "tests/genes-ts/snapshot/react/out/hyphenated-props";
+  const buildProfile = (
+    profile: string, sourceDir: string, runtimeDir: string,
+    runtimeExtension: "ts" | "js"
+  ): void => {
+    run("haxe",
+      [`tests/genes-ts/snapshot/react/build-hyphenated-props-${profile}.hxml`]);
+    mkdirSync(path.join(repoRoot, runtimeDir), { recursive: true });
+    const runtime = `observed-components.${runtimeExtension}`;
+    cpSync(path.join(repoRoot, fixtureRoot, runtime),
+      path.join(repoRoot, runtimeDir, runtime));
+    if (runtimeExtension === "ts")
+      assertNoUnsafeTypes({
+        repoRoot,
+        generatedDir: sourceDir,
+        fileExts: [".ts", ".tsx"],
+        ignoreTopLevelDirs: ["genes", "haxe"]
+      });
+  };
+  const assertAttributes = (profile: string, entry: string): void => {
+    const line = capture("node", [entry]).trim().split(/\r?\n/).at(-1) ?? "";
+    deepStrictEqual(JSON.parse(line.slice(line.indexOf("{"))),
+      expectedAttributes, `${profile} aria-* and data-* attributes`);
+  };
+
+  const tsxDir = `${outputRoot}/tsx/src-gen`;
+  buildProfile("tsx", tsxDir, tsxDir, "ts");
+  const tsxSource = readFileSync(
+    path.join(repoRoot, tsxDir, "HyphenatedPropsMain.tsx"), "utf8");
+  ok(tsxSource.includes(
+    '<HyphenatedPropsMain.Plain label="L" aria-label="Close" data-test-id="t" />'
+  ), "TSX keeps the authored attributes");
+  runGeneratedTypeScriptMatrix(
+    "tests/genes-ts/snapshot/react/tsconfig.hyphenated-props-tsx.json");
+  assertAttributes("TSX", `${outputRoot}/tsx/dist/index.js`);
+
+  // `createElement` checks its property object, so the props type argument
+  // lists the undeclared names. Declared names stay out of that list.
+  const tsDir = `${outputRoot}/ts/src-gen`;
+  buildProfile("ts", tsDir, tsDir, "ts");
+  const tsSource = readFileSync(
+    path.join(repoRoot, tsDir, "HyphenatedPropsMain.ts"), "utf8");
+  const optionalNames = (names: string): string =>
+    `Partial<Record<${names}, string | number | boolean | null | undefined>>`;
+  ok(tsSource.includes(
+    ".createElement<React__genes_jsx.ComponentPropsWithRef<"
+    + "typeof HyphenatedPropsMain.Declared> & "
+    + optionalNames('"aria-describedby"') + ">(HyphenatedPropsMain.Declared, "
+  ), "typed createElement names only the attributes that are not declared");
+  ok(tsSource.includes(
+    ".createElement<GenericProps<number> & " + optionalNames('"data-kind"')
+    + ">(HyphenatedPropsMain.Generic, "
+  ), "typed createElement keeps the inferred props of a generic component");
+  // TypeScript rejects a spread that shares no name with all-optional props.
+  ok(tsSource.includes(
+    "typeof HyphenatedPropsMain.Optional> & "
+    + optionalNames('"aria-label" | "data-only"')
+    + ">(HyphenatedPropsMain.Optional, ({...onlyData"
+  ), "typed createElement names the undeclared attributes of a spread");
+  runGeneratedTypeScriptMatrix(
+    "tests/genes-ts/snapshot/react/tsconfig.hyphenated-props-ts.json");
+  assertAttributes("typed createElement", `${outputRoot}/ts/dist/index.js`);
+
+  buildProfile("jsx", `${outputRoot}/jsx/src-gen`, `${outputRoot}/jsx/dist`, "js");
+  runTypeScript("apiBridge", [
+    "-p", "tests/genes-ts/snapshot/react/tsconfig.hyphenated-props-jsx.json"
+  ]);
+  assertAttributes("JSX", `${outputRoot}/jsx/dist/index.js`);
+
+  buildProfile("classic", `${outputRoot}/classic`, `${outputRoot}/classic`, "js");
+  assertAttributes("classic JavaScript", `${outputRoot}/classic/index.js`);
 }
 
 run("haxe", ["tests/genes-ts/snapshot/react/build-tsx.hxml"]);

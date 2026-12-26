@@ -1308,12 +1308,14 @@ class TsModuleEmitter extends JsModuleEmitter {
     // overrides an earlier optional spread value.
     final childrenBelongInProps = jsxPlan != null
       && jsxPlan.nestedChildrenSupplyRequiredProperty(tag);
+    final undeclared = jsxPlan == null ? [] : jsxPlan.undeclaredAttributes(tag);
     write(runtime);
     write('.createElement');
-    if (functionPropsType != null) {
+    if (functionPropsType != null || undeclared.length > 0) {
       write('<');
-      // The JSX plan retains this exact Haxe specialization before DCE.
-      TypeEmitter.emitCapturedSourceType(this, functionPropsType);
+      emitComponentPropsType(runtime, tag, functionPropsType);
+      if (undeclared.length > 0)
+        emitUndeclaredAttributesType(undeclared);
       write('>');
     }
     write('(');
@@ -1393,6 +1395,27 @@ class TsModuleEmitter extends JsModuleEmitter {
       return;
     write(' satisfies ');
     write('(');
+    emitComponentPropsType(runtime, tag, functionPropsType);
+    // React's `key` belongs to Attributes rather than a component's ordinary
+    // property object. HXX validates it separately and createElement accepts
+    // the same intersection, matching JSX syntax without widening other props.
+    write(' & ');
+    write(runtime);
+    write('.Attributes');
+    // In TSX, TypeScript allows `data-*` / `aria-*` attributes by default.
+    // In low-level `createElement(...)` mode, we add explicit mapped types so
+    // real-world attributes don't get blocked by excess property checks. For a
+    // component that does not declare them, `createElement` itself needs the
+    // names too; see `emitUndeclaredAttributesType`.
+    write(' & { [K in `data-$${string}`]?: string | number | boolean | null | undefined }');
+    write(' & { [K in `aria-$${string}`]?: string | number | boolean | null | undefined }');
+    write(')');
+    write(')');
+  }
+
+  /** Prints the props type of a tag, without the attributes that React adds. */
+  function emitComponentPropsType(runtime: String, tag: JsxTagIntent,
+      functionPropsType: Null<Type>): Void {
     if (functionPropsType == null) {
       write(runtime);
       // React treats `ref` as a checked property of intrinsic elements and,
@@ -1407,19 +1430,31 @@ class TsModuleEmitter extends JsModuleEmitter {
       // The JSX plan retains this exact Haxe specialization before DCE.
       TypeEmitter.emitCapturedSourceType(this, functionPropsType);
     }
-    // React's `key` belongs to Attributes rather than a component's ordinary
-    // property object. HXX validates it separately and createElement accepts
-    // the same intersection, matching JSX syntax without widening other props.
-    write(' & ');
-    write(runtime);
-    write('.Attributes');
-    // In TSX, TypeScript allows `data-*` / `aria-*` attributes by default.
-    // In low-level `createElement(...)` mode, we add explicit mapped types so
-    // real-world attributes don't get blocked by excess property checks.
-    write(' & { [K in `data-$${string}`]?: string | number | boolean | null | undefined }');
-    write(' & { [K in `aria-$${string}`]?: string | number | boolean | null | undefined }');
-    write(')');
-    write(')');
+  }
+
+  /**
+   * Adds `aria-*` and `data-*` names that the component does not declare to the
+   * props type argument of `createElement`.
+   *
+   * Why: without an explicit argument, TypeScript infers the props type from
+   * the component alone. It then rejects the extra names in the property
+   * object, although it accepts them in JSX syntax. It also rejects a spread
+   * that shares no name with a component whose props are all optional.
+   *
+   * What: `createElement<P & Partial<Record<"aria-label", ...>>>(Button, ...)`.
+   * This is a check and not a cast: TypeScript still proves that the component
+   * accepts the wider props type. That holds because each added name is
+   * optional.
+   *
+   * How: the names are listed one by one, so the argument allows only names
+   * that the tag sets. The value type is the one that the `satisfies` check
+   * after the property object uses for these two families.
+   */
+  function emitUndeclaredAttributesType(names: Array<String>): Void {
+    write(' & Partial<Record<');
+    for (name in join(names, write.bind(' | ')))
+      emitString(name);
+    write(', string | number | boolean | null | undefined>>');
   }
 
   /**

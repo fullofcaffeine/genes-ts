@@ -10,6 +10,7 @@ import haxe.macro.TypedExprTools;
 import sys.FileSystem;
 import sys.io.File;
 import genes.AfterTypingPasses.AfterTypingClass;
+import genes.PublicSurface;
 import genes.incremental.GenerationCache.CachedModule;
 import genes.incremental.HaxeArguments.HaxeArgument;
 import genes.incremental.IncrementalRequest;
@@ -3069,11 +3070,17 @@ class ModuleRequest {
    * reads only the surfaces of its own classes and of their parents and
    * interfaces, which the walk still captures. The audit passed for a kept
    * class in an earlier request.
+   *
+   * An interface keeps the `publicSurface` pass. The HXX checker reads the
+   * props interface of a component of any module, and a capture on first use
+   * comes after dead-code elimination, which removes unread fields.
    */
   public static function skipsClassPass(pass: String,
       current: AfterTypingClass, types: Array<ModuleType>): Bool {
     final module = target();
     if (module == null || SKIPPED_PASSES.indexOf(pass) < 0)
+      return false;
+    if (current.type.isInterface && pass == PublicSurface.PASS)
       return false;
     final stamp = current.stamp;
     if (stamp == null || stamp.arrival != Kept || current.type.module == module)

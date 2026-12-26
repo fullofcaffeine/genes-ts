@@ -821,6 +821,71 @@ nested value last in the checked property object; classic `createElement`
 passes it after the property object. All three forms therefore give `Card` the
 same final child.
 
+### `aria-*` and `data-*` attributes on a component
+
+TypeScript accepts a hyphenated attribute on a component tag also when the
+component does not declare it. HXX accepts the two standard families, `aria-*`
+and `data-*`:
+
+```haxe
+typedef BadgeProps = { final label: String; }
+
+final badge = <Badge label="New" aria-label="New item" data-test-id="badge" />;
+```
+
+The rules are:
+
+1. A declared field wins. If `BadgeProps` has a field whose name, or whose
+   `@:native` name, is `aria-label`, then its type decides. A required field
+   must still be present, and it cannot be provided twice.
+2. Otherwise the name must start with `aria-` or `data-`. The value must have
+   the type that the same name has on an intrinsic tag. With the bundled
+   provider that is `String`, `Int`, `Float`, or `Bool`. TypeScript does not
+   check the value; HXX does, so an object, a callback, or `null` fails with
+   `GTS-HXX-PROP-002`. So does a value of type `Null<T>`; use a value that is
+   never `null`, or `genes.ts.Undefinable<T>` for one that can be absent. A
+   spread follows the same rules, with `GTS-HXX-SPREAD-002`. There, an
+   `@:optional` field has the type `Null<T>`, so HXX rejects it.
+3. Every other undeclared name is an error, also another hyphenated name such
+   as `x-label`, and also the camelCase name `ariaLabel`.
+
+The component receives the attribute in its props object, but its props type
+does not name it. The component must pass the attribute on, for example with a
+spread, or the attribute has no effect. Declare a field when the component
+reads the value itself.
+
+The output keeps the name, value, and order. TSX and JSX print the attribute as
+written. Classic JavaScript puts it in the props object. Typed `createElement`
+output (`.ts`) also names it in the type argument, also when a spread supplies
+it, because TypeScript has no exception for hyphenated names in a props object:
+
+```ts
+React.createElement<
+  React.ComponentPropsWithRef<typeof Badge>
+    & Partial<Record<"aria-label" | "data-test-id",
+        string | number | boolean | null | undefined>>
+>(Badge, {label: "New", "aria-label": "New item", "data-test-id": "badge"}
+  /* satisfies ... */)
+```
+
+This is not a cast: TypeScript still checks that `Badge` accepts these props.
+
+The value types come from the provider fields with
+`@:genes.jsxAttributePrefix("aria-...")` and
+`@:genes.jsxAttributePrefix("data-...")`. A component belongs to no provider, so
+with more than one provider the value must fit each matching field. If no
+configured provider has a matching field, HXX has no type for the value, and the
+component must declare the name.
+
+The declared type decides in every `-dce` mode. With `-dce full`, Haxe removes
+the interface fields that no code reads, but HXX checks the fields that the
+source declares. This is true for inherited fields and spread values too.
+
+`yarn test:genes-ts:tsx` compiles
+`tests/genes-ts/snapshot/react/hyphenated-props` in all four profiles, checks the
+TypeScript output in strict mode, and compares the props that each component
+receives.
+
 ### Choose `Element` or `Node` based on the real child contract
 
 `genes.react.Element` and `genes.react.Node` answer different questions:

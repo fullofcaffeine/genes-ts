@@ -750,6 +750,23 @@ class PublicSurface {
     });
   }
 
+  /**
+   * Installs the capture for JavaScript output without declarations.
+   *
+   * Only the HXX checker reads surfaces there, for the props interfaces of
+   * components. So this captures interfaces alone, and it retains no member.
+   */
+  public static function installInterfaces(): Void {
+    if (installed)
+      return;
+    installed = true;
+    surfaces = new Map();
+    AfterTypingPasses.add(PASS, current -> {
+      if (current.type.isInterface)
+        captureAfterTyping(current);
+    });
+  }
+
   /** Returns the captured class/interface surface, with a post-DCE fallback. */
   public static function forClass(cl: ClassType): PublicSurface {
     final key = fullName(cl);
