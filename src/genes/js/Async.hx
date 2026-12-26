@@ -1044,11 +1044,56 @@ class Async {
           arg.type != null ? arg.type : (macro : Dynamic)
     ], newReturnType);
 
+    final emptyPos = emptyPosition();
     final out = if (Context.defined(genes.CompilerInternal.GENERATOR_ACTIVE_DEFINE))
-      macro genes.internal.NativeAsyncMarker.functionValue($fnExprOut) else
-      macro js.Syntax.code('async {0}', $fnExprOut);
+      {
+      expr: ECall(markerExpr(emptyPos, 'functionValue'), [fnExprOut]),
+      pos: pos
+    } else macro js.Syntax.code('async {0}', $fnExprOut);
     out.pos = pos;
     return {expr: ECheckType(out, fnType), pos: pos};
+  }
+
+  /**
+   * Returns a sentinel position outside every source file (`file: "?"`,
+   * `min: -1`, `max: -1`) so purely synthetic wrapper nodes
+   * (`NativeAsyncMarker.*`, `js.Syntax.code('undefined')`, `null`, and the
+   * expected-type carrier) never match `DisplayPosition.enclosed_in` (which is
+   * inclusive, `min <= cursor <= max`) during editor `display/definition`,
+   * `display/typeDefinition`, and `display/hover` requests (genes-562s.21).
+   */
+  static function emptyPosition(): Position {
+    return Context.makePosition({
+      file: '?',
+      min: -1,
+      max: -1
+    });
+  }
+
+  /** Builds `genes.internal.NativeAsyncMarker.<field>` with `markerPos` on every node. */
+  static function markerExpr(markerPos: Position, field: String): Expr {
+    final genesIdent: Expr = {expr: EConst(CIdent('genes')), pos: markerPos};
+    final internalField: Expr = {
+      expr: EField(genesIdent, 'internal'),
+      pos: markerPos
+    };
+    final markerType: Expr = {
+      expr: EField(internalField, 'NativeAsyncMarker'),
+      pos: markerPos
+    };
+    return {expr: EField(markerType, field), pos: markerPos};
+  }
+
+  /** Builds `js.Syntax.code('undefined')` with `markerPos` on every synthetic node. */
+  static function undefinedExpr(markerPos: Position): Expr {
+    final jsIdent: Expr = {expr: EConst(CIdent('js')), pos: markerPos};
+    final syntaxField: Expr = {expr: EField(jsIdent, 'Syntax'), pos: markerPos};
+    final codeField: Expr = {expr: EField(syntaxField, 'code'), pos: markerPos};
+    return {
+      expr: ECall(codeField,
+        [{expr: EConst(CString('undefined', SingleQuotes)), pos: markerPos}]),
+      pos: markerPos
+    };
   }
 
   /**
@@ -1061,6 +1106,12 @@ class Async {
    * What/How: one exact `NativeAsyncMarker.returnValue` call surrounds each
    * source return when Genes is active. `NativeAsyncPlan` admits it only in the
    * innermost native async function, and both emitters print its payload.
+   * Synthetic wrapper nodes (`NativeAsyncMarker.returnValue`, `null`,
+   * `js.Syntax.code('undefined')`, and the `ECheckType` expected carrier) use
+   * `emptyPosition()` and the outer call uses `v.pos` (or `emptyPosition()`
+   * for bare `return;`) so display requests on `return f(x)` reach `f(x)`
+   * while cursors on `|return` or `re|turn` do not hit internal marker nodes
+   * (genes-562s.21).
    * Returns inside nested synchronous functions are deliberately untouched.
    * Stock Haxe keeps the established targetless-cast fallback because its JS
    * generator must carry anonymous async functions without the Genes plan.
@@ -1075,18 +1126,22 @@ class Async {
         // Do not rewrite returns inside nested function bodies.
         expr;
       case EReturn(v):
-        final value = v != null ? v : (macro js.Syntax.code('undefined'));
+        final emptyPos = emptyPosition();
+        final value = v != null ? v : undefinedExpr(emptyPos);
+        final nullExpr: Expr = {expr: EConst(CIdent('null')), pos: emptyPos};
         final expected: Expr = {
-          expr: ECheckType(macro null, expectedPromise),
-          pos: expr.pos
+          expr: ECheckType(nullExpr, expectedPromise),
+          pos: emptyPos
         };
-        final bridgedValue = if (Context.defined(genes.CompilerInternal.GENERATOR_ACTIVE_DEFINE))
-          macro genes.internal.NativeAsyncMarker.returnValue($expected,
-            $value) else {
+        final bridgedPos = v != null ? v.pos : emptyPos;
+        final bridgedValue: Expr = if (Context.defined(genes.CompilerInternal.GENERATOR_ACTIVE_DEFINE))
+          {
+          expr: ECall(markerExpr(emptyPos, 'returnValue'), [expected, value]),
+          pos: bridgedPos
+        } else {
           expr: ECast(value, null),
-          pos: expr.pos
+          pos: bridgedPos
         };
-        bridgedValue.pos = expr.pos;
         {expr: EReturn(bridgedValue), pos: expr.pos};
       default:
         NamePositions.map(expr,
@@ -1104,18 +1159,22 @@ class Async {
    */
   static function ensureVoidPromiseReturn(expr: Expr,
       expectedPromise: ComplexType, pos: Position): Expr {
-    final undefinedValue = macro js.Syntax.code('undefined');
+    final emptyPos = emptyPosition();
+    final undefinedValue = undefinedExpr(emptyPos);
+    final nullExpr: Expr = {expr: EConst(CIdent('null')), pos: emptyPos};
     final expected: Expr = {
-      expr: ECheckType(macro null, expectedPromise),
-      pos: pos
+      expr: ECheckType(nullExpr, expectedPromise),
+      pos: emptyPos
     };
-    final bridgedValue = if (Context.defined(genes.CompilerInternal.GENERATOR_ACTIVE_DEFINE))
-      macro genes.internal.NativeAsyncMarker.returnValue($expected,
-        $undefinedValue) else {
+    final bridgedValue: Expr = if (Context.defined(genes.CompilerInternal.GENERATOR_ACTIVE_DEFINE))
+      {
+      expr: ECall(markerExpr(emptyPos, 'returnValue'),
+        [expected, undefinedValue]),
+      pos: emptyPos
+    } else {
       expr: ECast(undefinedValue, null),
-      pos: pos
+      pos: emptyPos
     };
-    bridgedValue.pos = pos;
     final retExpr: Expr = {
       expr: EReturn(bridgedValue),
       pos: pos
