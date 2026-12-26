@@ -1477,6 +1477,11 @@ class ExprEmitter extends Emitter {
         'marker requires a one-line string literal that holds text and cannot end the block comment, '
         + 'and one value; use genes.LeadingComment.value.',
         callee.pos);
+    if (localBindingPlan != null
+      && localBindingPlan.isRelocatedLeadingComment(callee)) {
+      emitValue(marker.value);
+      return true;
+    }
     emitPos(callee.pos);
     write('/* ' + marker.text + ' */ ');
     // A call that prints as raw syntax, such as native `await x`, is not primary either.
@@ -1488,6 +1493,30 @@ class ExprEmitter extends Emitter {
     if (group)
       write(')');
     return true;
+  }
+
+  /**
+   * Emits any leading comments relocated from a `LeadingCommentMarker.__emit`
+   * call onto a compiler-hoisted temporary's initializer (`genes-7zgc`).
+   */
+  function emitLeadingCommentsForVar(v: TVar, init: TypedExpr,
+      emitInit: Void->Void): Void {
+    final comments = localBindingPlan == null ? null : localBindingPlan.hoistedLeadingCommentsFor(v);
+    if (comments == null || comments.length == 0) {
+      emitInit();
+      return;
+    }
+    for (comment in comments) {
+      emitPos(comment.pos);
+      write('/* ' + comment.text + ' */ ');
+    }
+    final group = !isPrimaryForLeadingComment(init)
+      || rawSyntaxReceiverNeedsParens(init);
+    if (group)
+      write('(');
+    emitInit();
+    if (group)
+      write(')');
   }
 
   /**
@@ -2409,7 +2438,8 @@ class ExprEmitter extends Emitter {
       case null:
       case e:
         write(' = ');
-        emitValueWithExpectedType(v.t, e);
+        emitLeadingCommentsForVar(v, e,
+          () -> emitValueWithExpectedType(v.t, e));
     }
   }
 

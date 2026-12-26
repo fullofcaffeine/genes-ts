@@ -2936,15 +2936,18 @@ class TsModuleEmitter extends JsModuleEmitter {
     switch (eo) {
       case null:
       case {expr: TConst(TNull)}:
-        if (typeAllowsNull(emittedType)) {
-          write(' = null');
-        } else {
-          // A non-nullable local initialized with `null` is an intentional
-          // Haxe pattern for later assignment, commonly used for mutually
-          // recursive callbacks. TypeScript's non-null assertion keeps the
-          // runtime value as plain `null` without routing through Register.
-          write(' = null!');
-        }
+        write(' = ');
+        emitLeadingCommentsForVar(v, eo, () -> {
+          if (typeAllowsNull(emittedType)) {
+            write('null');
+          } else {
+            // A non-nullable local initialized with `null` is an intentional
+            // Haxe pattern for later assignment, commonly used for mutually
+            // recursive callbacks. TypeScript's non-null assertion keeps the
+            // runtime value as plain `null` without routing through Register.
+            write('null!');
+          }
+        });
       case e:
         write(' = ');
         final runtimeGuardBridge = boundaryPlan == null ? null : boundaryPlan.runtimeGuardBridge(e);
@@ -2959,17 +2962,23 @@ class TsModuleEmitter extends JsModuleEmitter {
           write('.unsafeCast<');
           TypeEmitter.emitType(this, runtimeGuardBridge.target);
           write('>(');
-          emitValueWithExpectedType(null, runtimeGuardBridge.source);
+          emitLeadingCommentsForVar(v, runtimeGuardBridge.source,
+            () -> emitValueWithExpectedType(null, runtimeGuardBridge.source));
           write(')');
         } else if (valueBridge != null) {
           write(runtimeTypeAccessor(TypeUtil.registerType));
           write('.unsafeCast<');
           TypeEmitter.emitType(this, valueBridge.target);
           write('>(');
-          emitValueWithExpectedType(null, valueBridge.source);
+          emitLeadingCommentsForVar(v, valueBridge.source,
+            () -> emitValueWithExpectedType(null, valueBridge.source));
           write(')');
-        } else if (!emitGenericLocalValue(v, e)) {
-          emitValueWithExpectedType(emittedType, e);
+        } else {
+          emitLeadingCommentsForVar(v, e, () -> {
+            if (!emitGenericLocalValue(v, e)) {
+              emitValueWithExpectedType(emittedType, e);
+            }
+          });
         }
     }
   }
