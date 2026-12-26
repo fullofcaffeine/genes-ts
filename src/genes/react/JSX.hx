@@ -181,7 +181,7 @@ private class Parser {
       && display.encloses(el.tagPos);
     final completingTag = cursorInTag && display.completion;
     final component = if (intrinsic) null else HxxComponentTag.resolve(el.tag,
-      el.tagPos, !completingTag);
+      el.tagPos, !completingTag, cursorInTag);
     final tagExpr: Expr = if (component == null) withPosition(macro $v{el.tag},
       el.tagPos) else markDisplay(component.expr);
     final componentType = component == null ? null : component.type;

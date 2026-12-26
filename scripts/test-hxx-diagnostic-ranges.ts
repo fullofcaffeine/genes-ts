@@ -32,6 +32,7 @@ type DiagnosticRangeCase = {
   readonly lineMarker: string;
   readonly rangeMarker: string;
   readonly extraArgs?: ReadonlyArray<string>;
+  readonly expectedFragments?: ReadonlyArray<string>;
 };
 
 type ReportedRange = {
@@ -106,6 +107,146 @@ const cases: ReadonlyArray<DiagnosticRangeCase> = [
     lineMarker: "return <Knob turns={2} />;",
     rangeMarker: "Knob",
     extraArgs: ["moduletag.KnobErrors"]
+  },
+  // genes-562s.13: capitalized tags that resolve to an enum abstract string
+  // value, a constant String, or an imported static String field must fail
+  // with GTS-HXX-TAG-007 at the tag instead of silently emitting an HTML tag.
+  {
+    name: "imported enum abstract value shadows component tag",
+    define: "hxx_negative_enum_tag_imported",
+    diagnostic: "GTS-HXX-TAG-007",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/enumtag/EnumTagErrors.hx",
+    lineMarker: 'return <Link href="/enum">Go</Link>;',
+    rangeMarker: "Link",
+    extraArgs: ["enumtag.EnumTagErrors"],
+    expectedFragments: [
+      '"link"',
+      "enumtag.ButtonVariant",
+      "enumtag.Button",
+      "import.hx"
+    ]
+  },
+  {
+    name: "import.hx enum abstract value shadows module component import",
+    define: "hxx_negative_enum_tag_import_hx",
+    diagnostic: "GTS-HXX-TAG-007",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/enumtag/shared/SharedImportView.hx",
+    lineMarker: 'return <Link href="/x">Go</Link>;',
+    rangeMarker: "Link",
+    extraArgs: ["enumtag.shared.SharedImportView"],
+    expectedFragments: [
+      '"link"',
+      "enumtag.ButtonVariant",
+      "enumtag.Button",
+      "import.hx"
+    ]
+  },
+  {
+    name: "enum abstract without implicit to-String shadows capitalized tag",
+    define: "hxx_negative_enum_tag_no_to_string",
+    diagnostic: "GTS-HXX-TAG-007",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/enumtag/EnumTagErrors.hx",
+    lineMarker: "return <Search />;",
+    rangeMarker: "Search",
+    extraArgs: ["enumtag.EnumTagErrors"],
+    expectedFragments: [
+      '"search"',
+      "enumtag.IconName",
+      "enumtag.Button"
+    ]
+  },
+  {
+    name: "dotted enum abstract value used as capitalized tag",
+    define: "hxx_negative_enum_tag_dotted",
+    diagnostic: "GTS-HXX-TAG-007",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/enumtag/EnumTagErrors.hx",
+    lineMarker: 'return <ButtonVariant.Link href="/dotted">Go</ButtonVariant.Link>;',
+    rangeMarker: "ButtonVariant.Link",
+    extraArgs: ["enumtag.EnumTagErrors"],
+    expectedFragments: [
+      '"link"',
+      "enumtag.ButtonVariant"
+    ]
+  },
+  {
+    name: "imported inline String constant shadows component tag",
+    define: "hxx_negative_string_const_tag",
+    diagnostic: "GTS-HXX-TAG-007",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/enumtag/EnumTagErrors.hx",
+    lineMarker: 'return <Link href="/const">Go</Link>;',
+    rangeMarker: "Link",
+    extraArgs: ["enumtag.EnumTagErrors"],
+    expectedFragments: [
+      '"link"',
+      "import.hx"
+    ]
+  },
+  {
+    name: "imported static String field shadows component tag",
+    define: "hxx_negative_imported_string_field_tag",
+    diagnostic: "GTS-HXX-TAG-007",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/enumtag/EnumTagErrors.hx",
+    lineMarker: 'return <DynamicLink href="/field">Go</DynamicLink>;',
+    rangeMarker: "DynamicLink",
+    extraArgs: ["enumtag.EnumTagErrors"],
+    expectedFragments: [
+      "enumtag.Constants.DynamicLink",
+      "enumtag.Constants"
+    ]
+  },
+  {
+    name: "imported static getter String property shadows component tag",
+    define: "hxx_negative_imported_getter_string_tag",
+    diagnostic: "GTS-HXX-TAG-007",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/enumtag/EnumTagErrors.hx",
+    lineMarker: 'return <GetterLink href="/getter">Go</GetterLink>;',
+    rangeMarker: "GetterLink",
+    extraArgs: ["enumtag.EnumTagErrors"],
+    expectedFragments: [
+      "enumtag.Constants.GetterLink",
+      "enumtag.Constants"
+    ]
+  },
+  {
+    name: "imported module-level getter String property shadows component tag",
+    define: "hxx_negative_imported_module_getter_string_tag",
+    diagnostic: "GTS-HXX-TAG-007",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/enumtag/EnumTagErrors.hx",
+    lineMarker: 'return <ModGetterLink href="/mod-getter">Go</ModGetterLink>;',
+    rangeMarker: "ModGetterLink",
+    extraArgs: ["enumtag.EnumTagErrors"],
+    expectedFragments: [
+      "ModGetterLink",
+      "enumtag.ModuleGetter"
+    ]
+  },
+  {
+    name: "imported two-hop typedef alias to enum abstract shadows component tag",
+    define: "hxx_negative_enum_tag_two_hop_alias",
+    diagnostic: "GTS-HXX-TAG-007",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/enumtag/EnumTagErrors.hx",
+    lineMarker: 'return <AliasedLink href="/alias">Go</AliasedLink>;',
+    rangeMarker: "AliasedLink",
+    extraArgs: ["enumtag.EnumTagErrors"],
+    expectedFragments: [
+      "enumtag.AliasTheme.AliasedLink",
+      "enumtag.ButtonVariant",
+      "import enumtag.AliasTheme;"
+    ]
+  },
+  {
+    name: "non-extern jsxComponentProps enum abstract string constant is rejected",
+    define: "hxx_negative_non_extern_tagged_enum",
+    diagnostic: "GTS-HXX-TAG-007",
+    sourceFile: "tests/genes-ts/snapshot/react/negative/enumtag/EnumTagErrors.hx",
+    lineMarker: 'return <TaggedLink href="/tagged">Go</TaggedLink>;',
+    rangeMarker: "TaggedLink",
+    extraArgs: ["enumtag.EnumTagErrors"],
+    expectedFragments: [
+      '"link"',
+      "enumtag.NonExternTaggedEnum",
+      "enumtag.Button"
+    ]
   },
   {
     name: "property value",
@@ -406,6 +547,12 @@ export async function assertHxxDiagnosticRanges(): Promise<ReadonlyMap<string, s
     strictEqual(reported.line, expectedLine, `${rangeCase.name} line drifted`);
     strictEqual(reported.start, expectedStart, `${rangeCase.name} start drifted`);
     strictEqual(reported.end, expectedEnd, `${rangeCase.name} end drifted`);
+    for (const fragment of rangeCase.expectedFragments ?? []) {
+      ok(
+        output.includes(fragment),
+        `${rangeCase.name} diagnostic missed expected detail "${fragment}":\n${output}`
+      );
+    }
 
     const files = publishedFiles(caseOutputDir);
     strictEqual(
