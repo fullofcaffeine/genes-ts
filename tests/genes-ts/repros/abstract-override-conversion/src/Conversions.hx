@@ -1,0 +1,64 @@
+import Types;
+
+/** Conversions without `cast`: TypeScript accepts each printed value. */
+class Conversions {
+  public static final metadata: Metadata = {title: "Title", robots: "noindex"};
+
+  public static function constructed(): Href
+    return new Href("/x/1");
+
+  public static function choice(first: Bool): Href
+    return new Href(first ? "/x/1" : "/x/2");
+
+  public static function inlineMethod(): Href
+    return Href.checked("/x/3");
+
+  public static function converted(): Href
+    return true;
+
+  public static function generic(): Path<Href>
+    return Path.of(new Href("/x/4"));
+
+  public static function argument(): String
+    return take(Href.checked("/x/5"));
+
+  public static function level(): Level
+    return new Level(2);
+
+  static function take(value: Href): String
+    return value;
+}
+
+/** Conversions with `cast`: the author asks for no check. é 😀 */
+class Casts {
+  static var reads = 0;
+
+  public static function text(value: String): Href
+    return cast value;
+
+  public static function typed(value: String): Href
+    return (cast value : Href);
+
+  public static function call(value: String): Href
+    return cast(value + "/end");
+
+  public static function from(value: String): LooseHref
+    return cast value;
+
+  public static function argument(value: String): String
+    return Href.unchecked(value);
+
+  public static function unrelated(value: Other): Href
+    return cast value;
+
+  public static function once(): Href
+    return cast next();
+
+  public static function readCount(): Int
+    return reads;
+
+  static function next(): String {
+    reads++;
+    return "/x/" + reads;
+  }
+}

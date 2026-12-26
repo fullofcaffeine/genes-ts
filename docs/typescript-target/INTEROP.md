@@ -551,6 +551,29 @@ runtime representation must remain truthful. The todoapp's
 [`Express.hx`](../../examples/todoapp/src/todo/extern/Express.hx) demonstrates
 this narrow pattern with explanatory hxdoc.
 
+On an abstract, TypeScript checks the values that enter it. Genes does not read
+the override text, so it prints the plain value and strict TypeScript compares
+that value with the override:
+
+```haxe
+@:ts.type("`/x/${string}`")
+abstract Href(String) to String {
+  public inline function new(value: String)
+    this = value;
+}
+
+final good: Href = new Href("/x/1"); // prints "/x/1"
+final wrong: Href = new Href("/y/1"); // TypeScript reports TS2322
+final unproved: Href = cast path; // prints Register.unsafeCast<...>(path)
+```
+
+Write `cast` at the place of use when TypeScript cannot prove a correct value,
+for example a `String` that the program made at run time. The assertion then
+stays in the output and TypeScript does not check that value. A `cast` inside an
+inline method of the abstract does not turn off the check at the place of the
+call. See the
+[abstract override conversion repro](../../tests/genes-ts/repros/abstract-override-conversion/check.mjs).
+
 For a CommonJS `export =` constructor whose value does not occupy TypeScript's
 type namespace—or a package constructor whose `@:native` name is `String` or
 `RegExp`—use the explicit `@:ts.instanceType` extern contract described in

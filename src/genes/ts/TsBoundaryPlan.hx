@@ -419,6 +419,7 @@ class TsBoundaryPlan {
   final runtimeByteCacheReads: ObjectMap<TypedExpr, TsRuntimeByteCacheRead>;
   final runtimeByteCacheReadDecisions: Array<TsRuntimeByteCacheRead>;
   final retaggedLocalReads: ObjectMap<TypedExpr, Bool>;
+  final inferredLocalIds: Map<Int, Bool>;
   final elidedPromiseResolves: ObjectMap<TypedExpr, TsElidedPromiseResolve>;
   final valueBridges: Array<TsValueBridge>;
 
@@ -605,7 +606,7 @@ class TsBoundaryPlan {
       runtimeByteCacheReadDecisions: Array<TsRuntimeByteCacheRead>,
       retaggedLocalReads: ObjectMap<TypedExpr, Bool>,
       elidedPromiseResolves: ObjectMap<TypedExpr, TsElidedPromiseResolve>,
-      valueBridges: Array<TsValueBridge>) {
+      valueBridges: Array<TsValueBridge>, inferredLocalIds: Map<Int, Bool>) {
     this.enumCalls = enumCalls;
     this.enumDecisions = enumDecisions.copy();
     this.enumReferences = enumReferences;
@@ -628,6 +629,18 @@ class TsBoundaryPlan {
     this.retaggedLocalReads = retaggedLocalReads;
     this.elidedPromiseResolves = elidedPromiseResolves;
     this.valueBridges = valueBridges.copy();
+    this.inferredLocalIds = inferredLocalIds;
+  }
+
+  /**
+   * Whether an unchanged local must be declared without its type.
+   *
+   * Why: for `new Href("/x/1")` Haxe can make a temporary local of type
+   * `String`. With the annotation `string`, TypeScript forgets the literal and
+   * rejects the correct value where the local enters `Href`.
+   */
+  public function infersLocalType(local: TVar): Bool {
+    return inferredLocalIds.exists(local.id);
   }
 
   /** Returns the decision for this exact typed callee occurrence. */
@@ -824,6 +837,23 @@ private class TsBoundaryPlanBuilder {
   var currentOwnerModule: Null<String>;
   var currentOwnerName: Null<String>;
   var currentFieldName: Null<String>;
+
+  /** True while the walked code belongs to an abstract. */
+  var inAbstractImplementation = false;
+
+  /** The expression of the field that is walked now. */
+  var currentFieldExpression: Null<TypedExpr> = null;
+
+  /** The casts that are the whole value of a field in an object literal. */
+  final fieldCasts = new ObjectMap<TypedExpr, Bool>();
+
+  /** See `TsBoundaryPlan.infersLocalType`. */
+  final inferredLocalIds: Map<Int, Bool> = [];
+
+  /** The last source file that `isAuthoredCast` read, and its text. */
+  var castSourceFile: Null<String> = null;
+
+  var castSourceText: Null<String> = null;
   var currentMethodFunction: Null<TypedExpr> = null;
   var currentFunctionHasControlFlow: Bool = true;
   var currentFunctionParamIds: Null<Map<Int, Bool>> = null;
@@ -1056,6 +1086,7 @@ private class TsBoundaryPlanBuilder {
         case MClass(classType, _, fields):
           currentOwnerModule = classType.module;
           currentOwnerName = classType.name;
+          inAbstractImplementation = classType.kind.match(KAbstractImpl(_));
           for (field in fields) {
             currentFieldName = field.name;
             final signature = SignatureCache.getSig(classType, field.isStatic,
@@ -1078,7 +1109,9 @@ private class TsBoundaryPlanBuilder {
               .emittedType;
             currentMethodFunction = field.expr != null
               && field.expr.expr.match(TFunction(_)) ? field.expr : null;
+            currentFieldExpression = field.expr;
             visit(field.expr, fieldExpected, null, null, fieldSourceExpected);
+            currentFieldExpression = null;
             currentMethodFunction = null;
           }
           currentFieldName = null;
@@ -1086,6 +1119,7 @@ private class TsBoundaryPlanBuilder {
             visit(classType.init, classType.init.t, null);
           currentOwnerModule = null;
           currentOwnerName = null;
+          inAbstractImplementation = false;
         case MMain(expression):
           currentOwnerModule = null;
           currentOwnerName = null;
@@ -1100,7 +1134,8 @@ private class TsBoundaryPlanBuilder {
       initializerBridges, assignmentBridges, uncheckedCastBridges,
       hostCallbackBridges, runtimeGuardBridges, runtimeGuardDecisions,
       runtimeByteCacheReads, runtimeByteCacheReadDecisions,
-      retaggedLocalReads, elidedPromiseResolves, valueBridges);
+      retaggedLocalReads, elidedPromiseResolves, valueBridges,
+      inferredLocalIds);
   }
 
   /**
@@ -1384,6 +1419,7 @@ private class TsBoundaryPlanBuilder {
               lookupCapturedAnonFieldSource(ownerFieldsMap, field.name,
                 effOwner, nextPath);
             };
+            markFieldCasts(field.expr);
             visit(field.expr, expectedField, currentReturn, sourceReturn,
               sourceField, false, false, effOwner, nextPath);
           }
@@ -2291,6 +2327,17 @@ private class TsBoundaryPlanBuilder {
     };
   }
 
+  function markFieldCasts(value: TypedExpr): Void {
+    switch value.expr {
+      case TCast(inner, null):
+        fieldCasts.set(value, true);
+        markFieldCasts(inner);
+      case TParenthesis(inner) | TMeta(_, inner):
+        markFieldCasts(inner);
+      default:
+    }
+  }
+
   static function explicitErasedCast(expression: TypedExpr): Null<TypedExpr> {
     return switch expression.expr {
       case TCast(_, null): expression;
@@ -2361,7 +2408,7 @@ private class TsBoundaryPlanBuilder {
       return false;
 
     var fromSourceExpected = false;
-    final target = if (sourceExpected != null && !isAnyTarget(sourceExpected)) {
+    var target = if (sourceExpected != null && !isAnyTarget(sourceExpected)) {
       fromSourceExpected = true;
       sourceExpected;
     } else if (!isAnyTarget(expression.t)
@@ -2389,6 +2436,12 @@ private class TsBoundaryPlanBuilder {
           source.expr.match(TObjectDecl(_)), 0, objectDeclFields(source)))
         return false;
     }
+    if (leavesOverrideCheckToTypeScript(expression, source, target))
+      return false;
+    // Haxe types an optional field as `Null<T>`, but TypeScript can declare it
+    // as `T | undefined`. An assertion of a present value must not add `null`.
+    if (fieldCasts.exists(expression) && !NullishContract.allowsNull(source.t))
+      target = stripAllHaxeNull(target);
 
     final capturedSourceTarget = fromSourceExpected
       || containsCapturedClosedEnumAbstract(target);
@@ -2397,6 +2450,182 @@ private class TsBoundaryPlanBuilder {
     uncheckedCastBridges.set(expression, bridge);
     valueBridges.push(bridge);
     return true;
+  }
+
+  /**
+   * Returns true when a value that enters a type with `@:ts.type` must be
+   * printed without an assertion, so that TypeScript checks it.
+   *
+   * Why: Genes cannot read the text of an override, so the value looks
+   * unrelated to the abstract. An assertion there hides a wrong value from
+   * TypeScript, and an override such as `string` widens a literal that a host
+   * function needs. Example: `new Href("/x/1")`, where `Href` is an abstract
+   * over `String` with a template string type, prints `"/x/1"`.
+   *
+   * What: Haxe already accepted the value as the representation of the
+   * abstract, by one of its `from` types, or as a member of an `EitherType`.
+   * The assertion stays when
+   *
+   * - the author wrote `cast` at this place. This is an explicit unchecked
+   *   cast. A `cast` inside an inline method does not count at the place of
+   *   the call, because there TypeScript can check the argument;
+   * - this is the printed constructor of the abstract, and the value is not
+   *   written there. Example: `this = v` with `v: string`. The author has no
+   *   cast to write there, and no caller can make this body valid;
+   * - TypeScript cannot accept the value for a reason that Haxe allows: it can
+   *   be null or undefined, or its type is `unknown`.
+   */
+  function leavesOverrideCheckToTypeScript(expression: TypedExpr,
+      source: TypedExpr, target: Type): Bool {
+    final presentTarget = stripAllHaxeNull(target);
+    final presentSource = stripAllHaxeNull(source.t);
+    if (!hasOverrideEntry(presentTarget))
+      return false;
+    if (isUnknownType(presentSource)
+      || NullishContract.forType(presentSource).explicitUndefined
+      || (NullishContract.allowsNull(source.t)
+        && !NullishContract.allowsNull(target) && !isKnownNonNull(source)))
+      return false;
+    if (baseTypeOverrideOf(presentTarget) == 'string'
+      && isHaxeStringType(presentSource))
+      return true;
+    if (!isAcceptedWithoutCast(presentTarget, presentSource)
+      || isAuthoredCast(expression))
+      return false;
+    return switch source.expr {
+      case TLocal(_) | TField(_, _) | TArray(_, _) | TCall(_, _)
+        if (inAbstractImplementation && currentFieldName == '_new'):
+        false;
+      case TLocal(local):
+        if (isPrimitiveType(presentSource) && isReadOnce(local))
+          inferredLocalIds.set(local.id, true);
+        true;
+      default:
+        true;
+    }
+  }
+
+  static function isPrimitiveType(type: Type): Bool {
+    return isHaxeStringType(type) || switch resolve(type) {
+      case TAbstract(reference, []): reference.get()
+          .module == 'StdTypes' && ['Int', 'Float', 'Bool'].contains(reference.get()
+          .name);
+      default: false;
+    }}
+
+  /**
+   * Tells if the walked field reads this local one time. A second read, such as
+   * a comparison, needs the declared type.
+   */
+  function isReadOnce(local: TVar): Bool {
+    if (currentFieldExpression == null)
+      return false;
+    var reads = 0;
+    function count(expression: TypedExpr): Void
+      switch expression.expr {
+        case TLocal(other) if (other.id == local.id):
+          reads++;
+        default:
+          expression.iter(count);
+      }
+    count(currentFieldExpression);
+    return reads == 1;
+  }
+
+  /**
+   * Tells if a value can enter `target` through a type with `@:ts.type`: the
+   * type itself, the type that an alias names, or a member of an `EitherType`.
+   */
+  static function hasOverrideEntry(target: Type, depth = 0): Bool {
+    final shell = depth > MAX_TYPE_DEPTH ? null : resolveBoundaryShell(stripAllHaxeNull(target));
+    return switch shell {
+      case null: false;
+      case TAbstract(_, _) | TType(_, _) if (hasTypeOverrideShell(shell)):
+        true;
+      case TType(reference, applied):
+        hasOverrideEntry(typedefBody(reference.get(), applied), depth + 1);
+      default: final members = unionMembersOf(shell); members != null && Lambda.exists(members,
+          member -> hasOverrideEntry(member, depth
+          + 1));
+    }
+  }
+
+  /**
+   * Tells if Haxe accepts `source` for `target`, as the representation of an
+   * abstract, by one of its `from` types, or by a normal conversion.
+   */
+  static function isAcceptedWithoutCast(target: Type, source: Type,
+      depth = 0): Bool {
+    final shell = depth > MAX_TYPE_DEPTH ? null : resolveBoundaryShell(stripAllHaxeNull(target));
+    return switch shell {
+      case null: false;
+      case TType(reference, applied):
+        isAcceptedWithoutCast(typedefBody(reference.get(), applied), source,
+          depth + 1);
+      case TAbstract(reference, applied):
+        final members = unionMembersOf(shell);
+        members != null ? Lambda.exists(members,
+          member -> isAcceptedWithoutCast(member, source,
+            depth + 1)) : entersAbstract(reference.get(), applied, source);
+      default:
+        TypeTools.unify(source, shell);
+    }
+  }
+
+  static function typedefBody(definition: DefType, applied: Array<Type>): Type
+    return TypeTools.applyTypeParameters(definition.type, definition.params,
+      applied);
+
+  static function entersAbstract(abstractType: AbstractType,
+      parameters: Array<Type>, source: Type): Bool {
+    inline function apply(type: Type): Type
+      return TypeTools.applyTypeParameters(type, abstractType.params,
+        parameters);
+    final accepted = [apply(abstractType.type)];
+    for (conversion in abstractType.from)
+      if (conversion.field == null)
+        accepted.push(apply(conversion.t));
+    // An abstract over the same representation is accepted too, as in a method
+    // that turns a route URL into its path.
+    var candidate = source;
+    for (_ in 0...8) {
+      for (type in accepted)
+        if (TypeTools.unify(candidate, type))
+          return true;
+      switch resolveProjectionShell(candidate) {
+        case TAbstract(reference, applied)
+          if (!reference.get().meta.has(':coreType')):
+          final inner = reference.get();
+          candidate = TypeTools.applyTypeParameters(inner.type, inner.params,
+            applied);
+        default:
+          return false;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Tells if the source text of this node starts with the word `cast`.
+   *
+   * Why: the typed tree has the same node for `cast value` and for a conversion
+   * that Haxe inserts. Only the position differs. Haxe gives an inserted
+   * conversion the position of the value, and it gives each node of an inlined
+   * body the position of the call.
+   *
+   * How: a position counts characters. Text that cannot be read counts as an
+   * authored cast, because then the assertion keeps the output valid.
+   */
+  function isAuthoredCast(expression: TypedExpr): Bool {
+    final position = Context.getPosInfos(expression.pos);
+    if (castSourceFile != position.file) {
+      castSourceFile = position.file;
+      castSourceText = try sys.io.File.getContent(position.file)
+      catch (_:haxe.Exception) null;
+    }
+    final text = castSourceText;
+    return text == null
+      || ~/^[(\s]*cast\b/.match(text.substring(position.min, position.max));
   }
 
   static inline function exprConsumesExpected(expression: TypedExpr): Bool {

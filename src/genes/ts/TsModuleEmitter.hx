@@ -2946,8 +2946,12 @@ class TsModuleEmitter extends JsModuleEmitter {
     // result instead of reintroducing Haxe's erased backing type. A reassigned
     // local keeps its declared annotation: otherwise TypeScript would freeze
     // the first narrow result and reject a later assignment Haxe accepted.
-    final inferExplicitCallType = eo != null && isImmutableLocal
-      && ExplicitTypeArguments.infersPreciseLocalType(eo);
+    // The boundary plan asks for the same when a temporary carries a literal
+    // into an abstract whose TypeScript type only accepts that literal.
+    final inferInitializerType = eo != null
+      && isImmutableLocal
+      && (ExplicitTypeArguments.infersPreciseLocalType(eo)
+        || (boundaryPlan != null && boundaryPlan.infersLocalType(v)));
     final emittedType = narrowedInit ? stripNull(declaredType) : declaredType;
     // Only an unchanged local may inherit the closed state domain. A mutable
     // String local must still accept later values outside that enum.
@@ -2956,12 +2960,12 @@ class TsModuleEmitter extends JsModuleEmitter {
       && reactStateProjectionPlan != null ? reactStateProjectionPlan.currentValueType(eo) : null;
     final projectedStateDomain = projectedStateValue == null ? null : SignatureCache.enumAbstractLiteralUnionTsType(projectedStateValue,
       true);
-    final emittedTypeOverride = (narrowedInit || inferExplicitCallType) ? null : (projectedStateDomain ?? localTsTypeOverride(eo));
+    final emittedTypeOverride = (narrowedInit || inferInitializerType) ? null : (projectedStateDomain ?? localTsTypeOverride(eo));
     rememberEmittedLocalType(v, emittedType, emittedTypeOverride,
       capturedLocalSourceType != null);
     write('' + localDeclaration(v, eo != null) + ' ');
     emitLocalVar(v);
-    if (!inferExplicitCallType) {
+    if (!inferInitializerType) {
       write(': ');
       if (!emitGenericLocalType(v, emittedType,
         capturedLocalSourceType != null))
