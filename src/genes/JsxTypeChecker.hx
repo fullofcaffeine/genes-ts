@@ -171,6 +171,9 @@ private typedef JsxFunctionArgument = {
  * What: `componentPropsType` retains an inferred generic component contract,
  * while `nestedChildrenSupplyRequiredProperty` says that authored nested HXX
  * content is the value of a required `children` property.
+ * `undeclaredAttributes` holds, in source order, each `aria-*` or `data-*` name
+ * that the tag of a component sets and its property contract does not declare.
+ * It leaves out names from a spread, and it is empty for other tags.
  *
  * How: `JsxPlan` stores these immutable facts beside the tag's typed
  * expression. The TypeScript createElement printer can then choose legal
@@ -179,6 +182,15 @@ private typedef JsxFunctionArgument = {
 typedef JsxValidationResult = {
   final componentPropsType: Null<Type>;
   final nestedChildrenSupplyRequiredProperty: Bool;
+  final undeclaredAttributes: Array<String>;
+}
+
+/** What the check of one tag's properties found. */
+private typedef JsxCheckedProps = {
+  final nestedChildrenSupplyRequiredProperty: Bool;
+
+  /** Named properties that only a prefix contract accepted, in source order. */
+  final prefixedNames: Array<String>;
 }
 
 /**
@@ -241,6 +253,20 @@ class JsxTypeChecker {
   final intrinsics: Map<String, JsxIntrinsicContract> = [];
 
   /**
+   * The `aria-` and `data-` prefix contracts of every intrinsic provider.
+   *
+   * Why: TypeScript accepts a hyphenated attribute that a component does not
+   * declare, and it does not check the value. HXX accepts only these two
+   * families and does check the value, with the type that a provider gives the
+   * same name on an intrinsic tag.
+   *
+   * How: a component tag belongs to no provider. When two providers type the
+   * same prefix, a value must therefore fit both. When no provider declares a
+   * prefix, a component must declare the name itself.
+   */
+  final componentPrefixes: Array<JsxPrefixContract> = [];
+
+  /**
    * Schemas that earlier checkers of this generation already validated, or
    * `null` when the caller did not supply a catalog.
    */
@@ -284,23 +310,24 @@ class JsxTypeChecker {
                 'Unknown intrinsic tag `<$name>`. ' +
                 'Add it to a typed intrinsic provider or correct the tag name',
                 expression.pos);
-            final nestedChildrenSupplyRequiredProperty = validateProps('<$name>',
-              contract.schema, contract.prefixes, props, children,
-              [], expression.pos);
+            final checked = validateProps('<$name>', contract.schema,
+              contract.prefixes, props, children, [], expression.pos);
             {
               componentPropsType: null,
-              nestedChildrenSupplyRequiredProperty: nestedChildrenSupplyRequiredProperty
+              nestedChildrenSupplyRequiredProperty: checked.nestedChildrenSupplyRequiredProperty,
+              undeclaredAttributes: []
             };
           case ComponentTag(expression):
             final contract = componentContract(expression);
-            final nestedChildrenSupplyRequiredProperty = validateProps('component `'
+            final checked = validateProps('component `'
               + componentName(expression)
               + '`',
-              contract.schema, [], props, children, contract.bindings,
-              expression.pos);
+              contract.schema, componentPrefixes, props, children,
+              contract.bindings, expression.pos);
             {
               componentPropsType: specializedComponentPropsType(contract),
-              nestedChildrenSupplyRequiredProperty: nestedChildrenSupplyRequiredProperty
+              nestedChildrenSupplyRequiredProperty: checked.nestedChildrenSupplyRequiredProperty,
+              undeclaredAttributes: checked.prefixedNames
             };
           case DynamicIntrinsicTag(_):
             // The low-level internal marker retains runtime-string support for
@@ -308,14 +335,16 @@ class JsxTypeChecker {
             validateDynamicMarker(props, children);
             {
               componentPropsType: null,
-              nestedChildrenSupplyRequiredProperty: false
+              nestedChildrenSupplyRequiredProperty: false,
+              undeclaredAttributes: []
             };
         }
       case FragmentIntent(children, _):
         validateRenderableChildren('fragment', children);
         {
           componentPropsType: null,
-          nestedChildrenSupplyRequiredProperty: false
+          nestedChildrenSupplyRequiredProperty: false,
+          undeclaredAttributes: []
         };
     };
   }
@@ -323,8 +352,9 @@ class JsxTypeChecker {
   function validateProps(label: String, schema: JsxPropSchema,
       acceptedPrefixes: Array<JsxPrefixContract>, props: Array<JsxPropIntent>,
       children: Array<JsxChildIntent>, bindings: Map<String, Type>,
-      tagPos: Position): Bool {
+      tagPos: Position): JsxCheckedProps {
     final provided: Map<String, Bool> = [];
+    final prefixedNames: Array<String> = [];
     var childrenPresence = Absent;
 
     for (prop in props) {
@@ -357,18 +387,20 @@ class JsxTypeChecker {
               isNullLiteral(value), field.optional && (field.allowsUndefined
                 || schema.optionalValuesAllowUndefined));
           } else {
-            final prefix = matchingPrefix(name, acceptedPrefixes);
-            if (prefix == null)
+            final prefixes = matchingPrefixes(name, acceptedPrefixes);
+            if (prefixes.length == 0)
               fail('GTS-HXX-PROP-001',
-                '$label does not declare a `$name` ' + 'property', value.pos);
-            requireAssignable(value.t, prefix.type, bindings,
-              'GTS-HXX-PROP-002',
-              '$label prefixed property `$name` expects `'
-              + typeName(prefix.type)
-              + '` but received `'
-              + typeName(value.t)
-              + '`',
-              value.pos, isNullLiteral(value), prefix.allowsUndefined);
+                '$label does not declare the property `$name`', value.pos);
+            for (prefix in prefixes)
+              requireAssignable(value.t, prefix.type, bindings,
+                'GTS-HXX-PROP-002',
+                '$label prefixed property `$name` expects `'
+                + typeName(prefix.type)
+                + '` but received `'
+                + typeName(value.t)
+                + '`',
+                value.pos, isNullLiteral(value), prefix.allowsUndefined);
+            prefixedNames.push(name);
           }
         case SpreadProp(expression, _):
           final spread = spreadSchema(expression.t, expression.pos);
@@ -415,19 +447,20 @@ class JsxTypeChecker {
                     || schema.optionalValuesAllowUndefined));
               }
             } else {
-              final prefix = matchingPrefix(name, acceptedPrefixes);
-              if (prefix == null)
+              final prefixes = matchingPrefixes(name, acceptedPrefixes);
+              if (prefixes.length == 0)
                 fail('GTS-HXX-SPREAD-003',
                   '$label spread contains unknown ' + 'property `$name`',
                   expression.pos);
-              requireAssignable(actual.type, prefix.type, bindings,
-                'GTS-HXX-SPREAD-002',
-                '$label spread property `$name` expects `'
-                + typeName(prefix.type)
-                + '` but received `'
-                + typeName(actual.type)
-                + '`',
-                expression.pos, false, prefix.allowsUndefined);
+              for (prefix in prefixes)
+                requireAssignable(actual.type, prefix.type, bindings,
+                  'GTS-HXX-SPREAD-002',
+                  '$label spread property `$name` expects `'
+                  + typeName(prefix.type)
+                  + '` but received `'
+                  + typeName(actual.type)
+                  + '`',
+                  expression.pos, false, prefix.allowsUndefined);
             }
           }
       }
@@ -451,10 +484,12 @@ class JsxTypeChecker {
           '$label is missing required property `$name`', tagPos);
     }
 
-    return childField != null
-      && !childField.optional
-      && childrenPresence != Definite
-      && children.length > 0;
+    return {
+      nestedChildrenSupplyRequiredProperty: childField != null
+      && !childField.optional && childrenPresence != Definite
+      && children.length > 0,
+      prefixedNames: prefixedNames
+    };
   }
 
   static function combineChildrenPresence(current: JsxChildrenPresence,
@@ -1271,6 +1306,9 @@ class JsxTypeChecker {
           allowsUndefined: optionalValuesAllowUndefined
         };
         localPrefixes.push(contract);
+        if (StringTools.startsWith(prefix, 'aria-')
+          || StringTools.startsWith(prefix, 'data-'))
+          componentPrefixes.push(contract);
       }
     }
     final declaredSchemas: Array<JsxDeclaredSchema> = [];
@@ -1401,12 +1439,16 @@ class JsxTypeChecker {
     }
   }
 
-  static function matchingPrefix(name: String,
-      accepted: Array<JsxPrefixContract>): Null<JsxPrefixContract> {
-    for (contract in accepted)
-      if (StringTools.startsWith(name, contract.prefix))
-        return contract;
-    return null;
+  /**
+   * Returns every contract whose prefix starts `name`.
+   *
+   * The prefixes of one provider cannot overlap, so an intrinsic tag gets one
+   * contract at most. A component tag can get one from each provider.
+   */
+  static function matchingPrefixes(name: String,
+      accepted: Array<JsxPrefixContract>): Array<JsxPrefixContract> {
+    return accepted.filter(contract -> StringTools.startsWith(name,
+      contract.prefix));
   }
 
   /**

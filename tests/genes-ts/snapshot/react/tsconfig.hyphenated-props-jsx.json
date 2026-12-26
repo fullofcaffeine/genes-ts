@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "jsx": "react-jsx",
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "rootDir": "out/hyphenated-props/jsx/src-gen",
+    "outDir": "out/hyphenated-props/jsx/dist",
+    "rewriteRelativeImportExtensions": true,
+    "skipLibCheck": true
+  },
+  "include": ["out/hyphenated-props/jsx/src-gen/**/*.jsx"]
+}
