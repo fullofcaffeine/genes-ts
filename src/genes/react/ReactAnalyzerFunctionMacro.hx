@@ -39,6 +39,20 @@ private function hasAccess(field: Field, access: Access): Bool {
   return field.access != null && field.access.contains(access);
 }
 
+private function emptyPosition(): Position {
+  return Context.makePosition({min: -1, max: -1, file: "?"});
+}
+
+private function hasSourcePosition(position: Position): Bool {
+  final infos = Context.getPosInfos(position);
+  return infos.min >= 0 && infos.file != "?";
+}
+
+private function diagnosticPosition(fieldPosition: Position,
+    type: ClassType): Position {
+  return hasSourcePosition(fieldPosition) ? fieldPosition : type.pos;
+}
+
 /**
  * Makes a reviewed React body visible to ordinary JavaScript analyzers.
  *
@@ -47,20 +61,30 @@ private function hasAccess(field: Field, access: Access): Bool {
  * the Haxe field as the same callable value. The reviewed React marker
  * supplies the React-significant name without introducing host-framework
  * knowledge.
+ *
+ * The derived metadata entry and its string literal use Haxe's empty position
+ * (`{min: -1, max: -1, file: "?"}`), matching compiler-added metadata so a
+ * warm compilation server never matches the synthetic string literal when an
+ * editor requests hover, completion, or definition inside the function body
+ * (genes-qfj0). Diagnostics about the request (`GTS-REACT-ANALYZER-006` here,
+ * and `ModuleFunctionPlan` via `DirectModuleBinding.requestPosition`) still
+ * point at the field's source position.
  */
-private function markModuleFunction(field: Field, emittedName: String,
-    position: Position): Void {
+private function markModuleFunction(type: ClassType, field: Field,
+    emittedName: String, position: Position): Void {
   final metadata = field.meta == null ? [] : field.meta;
   if (metadata.exists(entry -> entry.name == MODULE_FUNCTION_METADATA)) {
     fail("GTS-REACT-ANALYZER-006",
       '' + field.name +
       ' must not combine a reviewed React marker with @:genes.moduleFunction; genes.react derives the analyzer-visible function name.',
-      position);
+      diagnosticPosition(position, type));
   }
+  final derivedPos = emptyPosition();
   metadata.push({
     name: MODULE_FUNCTION_METADATA,
-    params: [{expr: EConst(CString(emittedName, DoubleQuotes)), pos: position}],
-    pos: position
+    params: [{expr: EConst(CString(emittedName,
+      DoubleQuotes)), pos: derivedPos}],
+    pos: derivedPos
   });
   field.meta = metadata;
 }
@@ -86,9 +110,9 @@ private function markHaxeHooks(type: ClassType, fields: Array<Field>): Void {
             + field.name
             +
             ' must be a module-level function or public static method so its checked body can be emitted as an analyzer-visible module function.',
-            field.pos);
+            diagnosticPosition(field.pos, type));
         }
-        markModuleFunction(field, field.name, field.pos);
+        markModuleFunction(type, field, field.name, field.pos);
       case _:
     }
   }
@@ -116,9 +140,9 @@ private function markReactComponents(type: ClassType,
             + field.name
             +
             ' must be a module-level function or public static method so its checked body can be emitted as an analyzer-visible module function.',
-            field.pos);
+            diagnosticPosition(field.pos, type));
         }
-        markModuleFunction(field, field.name, field.pos);
+        markModuleFunction(type, field, field.name, field.pos);
       case _:
     }
   }
