@@ -616,7 +616,7 @@ Each holder has one check (genes-f8vc.9.27):
 | The type parameters that a local function declares (`TVar.extra`) | `@:ts.type("string")` on `lv` in `function inner<L:{lv: Int}>(x: L)` (S3) | Recorded answer `bodyParams` |
 | The structures of the declared type of a local variable or argument | `@:ts.type("string")` on `bv` in `var box: Null<{bv: Int}>` | Recorded answer `bodyType` |
 | The extern flag | `exclude()` on an enum | Fingerprints and the target facts of the stored walk (S2) |
-| The metadata of a local variable itself (`TVar.meta`) | `@:ts.type("string")` on the argument `v` of `consume(v: {cq: Int})`, or a macro-added `@:ts.type`/`@:genes.type` on a local that guards conditional-initializer or type-narrowing analysis (`TsModuleEmitter.emitVar`, `TsNarrowingPlan`) | Not checked by a rule: limit below; the rolling replay audit finds it by bytes when it prints the module again (section 12, the `L3` shadow rows) |
+| The metadata of a local variable itself (`TVar.meta`) | `@:ts.type("string")` on the argument `v` of `consume(v: {cq: Int})`, or a macro-added `@:ts.type`/`@:genes.type` on a local that guards conditional-initializer, boundary-elision, or type-narrowing analysis (`TsModuleEmitter.emitVar`, `TsBoundaryPlan.hasDirectUnknownTsType`, `TsNarrowingPlan`) | Not checked by a rule: limit below; the rolling replay audit finds it by bytes when it prints the module again (section 12, the `L3` shadow rows) |
 
 How the recorded answers work, with the same mechanism as the feature
 flags and the facts of anonymous-structure fields:
@@ -653,8 +653,9 @@ Limits:
   copy, made when a typed body is decoded (`ClassField.expr()`). A check
   would have to decode every body of every clean module in each request,
   which costs about as much as the walk that replay saves. The printers and
-  narrowing planner read it only for `@:ts.type` and `@:genes.type` overrides
-  (`TsModuleEmitter`, `TsNarrowingPlan`, and `DefinitionEmitter`); the
+  planners read it only for `@:ts.type` and `@:genes.type` overrides
+  (`TsModuleEmitter`, `TsBoundaryPlan`, `TsNarrowingPlan`, and
+  `DefinitionEmitter`); the
   dependency walk reads it for every local and argument. The review of genes-ts #258 reproduced a
   stale replay with `@:ts.type("string")` written on such an argument after
   typing, and found no real writer: the after-typing callbacks of Caffeine

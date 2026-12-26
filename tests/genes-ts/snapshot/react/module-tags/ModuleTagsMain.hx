@@ -17,7 +17,10 @@ class ModuleTagsMain {
       packageFieldInChild: render(shelf.Shelf.packageFieldInChild("x")),
       local: render(shelf.Shelf.local()),
       imported: render(shelf.Imported.imported()),
-      componentType: render(shelf.Shelf.componentType())
+      componentType: render(shelf.Shelf.componentType()),
+      localDynamicTag: render(shelf.Shelf.localDynamicTag()),
+      aliasedOverEnum: render(shelf.AliasedOverEnum.aliasedOverEnum()),
+      narrowImportOverEnum: render(shelf.NarrowImportControl.narrowImportOverEnum())
     }));
   }
 }
