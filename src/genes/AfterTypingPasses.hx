@@ -245,7 +245,8 @@ typedef AfterTypingDeclarations = {
  * Module requests (G3): in a request with `"kind": "module"`, a class that
  * Haxe kept and that lies outside the requested module and its parent
  * classes and interfaces skips the `publicSurface` and `reactAudit` passes
- * and the member-list clock (`ModuleRequest.skipsClassPass`). Only the
+ * and the member-list clock (`ModuleRequest.skipsClassPass`). An interface
+ * keeps the `publicSurface` pass. Only the
  * incremental path takes this branch.
  *
  * Lifetime: the lists are ordinary statics, not `@:persistent`. Haxe replaces

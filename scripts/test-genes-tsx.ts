@@ -414,6 +414,9 @@ async function assertHaxeHxxNegatives(rangeDiagnostics: ReadonlyMap<string, stri
     ["hxx_negative_hyphenated_value", "GTS-HXX-PROP-002", undefined,
       "component `Button` prefixed property `aria-label`"],
     ["hxx_negative_hyphenated_null", "GTS-HXX-PROP-002"],
+    ["hxx_negative_hyphenated_nullable", "GTS-HXX-PROP-002"],
+    ["hxx_negative_hyphenated_optional_spread", "GTS-HXX-SPREAD-002", undefined,
+      "`data-id`"],
     ["hxx_negative_hyphenated_callback", "GTS-HXX-PROP-002"],
     ["hxx_negative_hyphenated_other_family", "GTS-HXX-PROP-001", undefined,
       "component `Button` does not declare the property `x-label`"],
@@ -890,6 +893,56 @@ async function assertHaxeHxxNegatives(rangeDiagnostics: ReadonlyMap<string, stri
     ok(output.includes(`Negative.hx:${valueLine}:`), `${define}:\n${output}`);
   }
 
+  // Full dead-code elimination removes the unread fields of an interface. The
+  // declared type must still decide, as it does without that removal.
+  const unreadRoot = "tests/genes-ts/snapshot/react/unread-props";
+  const unreadSource = readFileSync(
+    path.join(repoRoot, unreadRoot, "UnreadPropsMain.hx"), "utf8"
+  ).split(/\r?\n/);
+  for (const [profile, profileArguments] of [
+    ["classic/index.js", ["-D", "genes.react.inline_markup", "-D", "js-es=6"]],
+    ["tsx/index.tsx",
+      ["-D", "genes.ts", "-D", "genes.ts.jsx_import_source=react"]]
+  ] as const)
+    for (const dce of ["full", "no"])
+      for (const [define, diagnostic, message, valueSource] of [
+        ["unread_own_wrong", "GTS-HXX-PROP-002",
+          "property `data-count` expects `Int`", 'data-count="wrong"'],
+        ["unread_inherited_wrong", "GTS-HXX-PROP-002",
+          "property `aria-level` expects `Int`", 'aria-level="wrong"'],
+        ["unread_required_missing", "GTS-HXX-PROP-004",
+          "missing required property `data-count`", "aria-level={1} />"],
+        ["unread_spread_wrong", "GTS-HXX-SPREAD-002",
+          "spread property `data-count` expects `Int`", 'aria-level={1} {...spread}'],
+        ["unread_spread_undeclared", "GTS-HXX-SPREAD-002",
+          "spread property `data-rows`", '<PlainMeter label="a" {...spread}'],
+        [null, "", "", ""]
+      ] as const) {
+        const name = `${define ?? "unread_valid"} ${profile} -dce ${dce}`;
+        // Without elimination, TypeScript output of the Haxe standard library
+        // fails for a reason of its own, so only JavaScript has this case.
+        if (define === null && dce === "no" && profile.startsWith("tsx"))
+          continue;
+        const result = spawnSync("haxe", [
+          "-lib", "genes-ts", "-cp", unreadRoot, "--main", "UnreadPropsMain",
+          "-js", `tests/genes-ts/snapshot/react/out/unread-props/${profile}`,
+          ...profileArguments, "-dce", dce,
+          ...(define === null ? [] : ["-D", define])
+        ], { cwd: repoRoot, encoding: "utf8" });
+        const output = `${result.stdout}${result.stderr}`;
+        if (define === null) {
+          strictEqual(result.status, 0, `${name}:\n${output}`);
+          continue;
+        }
+        const valueLine =
+          unreadSource.findIndex((line) => line.includes(valueSource)) + 1;
+        ok(valueLine > 0, `${name} has no HXX value`);
+        strictEqual(result.status === 0, false, `${name} unexpectedly compiled`);
+        ok(output.includes(`[${diagnostic}]`) && output.includes(message)
+          && output.includes(`UnreadPropsMain.hx:${valueLine}:`),
+        `${name}:\n${output}`);
+      }
+
   const sharedWeakProvider = readFileSync(
     path.join(
       repoRoot,
@@ -1094,6 +1147,7 @@ rmrf("tests/genes-ts/snapshot/react/out/context-first-dom");
 rmrf("tests/genes-ts/snapshot/react/out/module-tags");
 rmrf("tests/genes-ts/snapshot/react/out/module-tags-classic");
 rmrf("tests/genes-ts/snapshot/react/out/hyphenated-props");
+rmrf("tests/genes-ts/snapshot/react/out/unread-props");
 
 // Both assertion sets inspect the same cold failure where their complete
 // compiler arguments agree. No source/configuration mutation occurs between
@@ -1279,8 +1333,11 @@ for (const [moduleName, expected] of [
     elementChild: '<div title="data-slot=one:string"><b>x</b></div>',
     nodeChild:
       '<div title="label=N:string|aria-live=polite:string">text<i>y</i></div>',
-    inherited: '<p title="I2">label=I:string|level=2:number|data-level=2:string</p>',
+    inherited: '<p title="I2">label=I:string|level=2:number|unread=true:boolean'
+      + "|data-unread=3:number|data-level=2:string</p>",
     wrapped: "<p>label=W:string|aria-label=wrapped:string</p>",
+    memoized: "<p>label=M:string|aria-label=memo:string</p>",
+    forwarded: '<p title="ref">label=F:string|data-forward=f:string</p>',
     classComponent: "<p>label=K:string|data-card=c:string</p>",
     suspense: "<b>ready</b>",
     spread: "<p>label=S:string|data-id=7:number|aria-hidden=true:boolean"

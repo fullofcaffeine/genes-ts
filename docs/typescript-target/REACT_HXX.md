@@ -833,9 +833,7 @@ typedef BadgeProps = { final label: String; }
 final badge = <Badge label="New" aria-label="New item" data-test-id="badge" />;
 ```
 
-Before, this tag failed with `GTS-HXX-PROP-001`, and each component needed a
-field such as `@:native("aria-label") final ariaLabel: String` for every such
-attribute. The rules are:
+The rules are:
 
 1. A declared field wins. If `BadgeProps` has a field whose name, or whose
    `@:native` name, is `aria-label`, then its type decides. A required field
@@ -844,7 +842,10 @@ attribute. The rules are:
    the type that the same name has on an intrinsic tag. With the bundled
    provider that is `String`, `Int`, `Float`, or `Bool`. TypeScript does not
    check the value; HXX does, so an object, a callback, or `null` fails with
-   `GTS-HXX-PROP-002`. A spread follows the same rules.
+   `GTS-HXX-PROP-002`. So does a value of type `Null<T>`; use a value that is
+   never `null`, or `genes.ts.Undefinable<T>` for one that can be absent. A
+   spread follows the same rules, with `GTS-HXX-SPREAD-002`. There, an
+   `@:optional` field has the type `Null<T>`, so HXX rejects it.
 3. Every other undeclared name is an error, also another hyphenated name such
    as `x-label`, and also the camelCase name `ariaLabel`.
 
@@ -861,8 +862,10 @@ exception for hyphenated names in a props object:
 ```ts
 React.createElement<
   React.ComponentPropsWithRef<typeof Badge>
-    & Partial<Record<"aria-label", string | number | boolean | null | undefined>>
->(Badge, {label: "New", "aria-label": "New item"} /* satisfies ... */)
+    & Partial<Record<"aria-label" | "data-test-id",
+        string | number | boolean | null | undefined>>
+>(Badge, {label: "New", "aria-label": "New item", "data-test-id": "badge"}
+  /* satisfies ... */)
 ```
 
 This is not a cast: TypeScript still checks that `Badge` accepts these props.
@@ -874,10 +877,9 @@ with more than one provider the value must fit each matching field. If no
 configured provider has a matching field, HXX has no type for the value, and the
 component must declare the name.
 
-One limit exists with `-dce full`. Haxe removes a field that the program does
-not read from an ordinary (not `extern`) interface before HXX checks the tags.
-HXX then does not see that field as declared. Typedefs and extern interfaces
-keep their fields.
+The declared type decides in every `-dce` mode. With `-dce full`, Haxe removes
+the interface fields that no code reads, but HXX checks the fields that the
+source declares. This is true for inherited fields and spread values too.
 
 `yarn test:genes-ts:tsx` compiles
 `tests/genes-ts/snapshot/react/hyphenated-props` in all four profiles, checks the

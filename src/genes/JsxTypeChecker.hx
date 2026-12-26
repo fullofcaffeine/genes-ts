@@ -821,7 +821,7 @@ class JsxTypeChecker {
     final resolved = resolveAliases(type);
     return switch resolved {
       case TAnonymous(anonymous):
-        fieldsFromClassFields(anonymous.get().fields, [], []);
+        fieldsFromClassFields(anonymous.get().fields);
       case TInst(classRef, parameters):
         final classType = classRef.get();
         switch classType.kind {
@@ -864,7 +864,17 @@ class JsxTypeChecker {
     }
   }
 
-  /** Collects public property fields, including inherited interfaces. */
+  /**
+   * Collects public property fields, including inherited interfaces.
+   *
+   * Why: `-dce full` removes each interface field that no code reads, and
+   * `ClassType.fields` then lacks it. A wrong value for a declared `aria-*` or
+   * `data-*` field would pass as an undeclared one, and a tag that sets another
+   * unread field would fail.
+   *
+   * How: `PublicSurface` holds the fields that the source declares, from before
+   * that removal. TypeScript interfaces are printed from the same record.
+   */
   function fieldsFromClass(classType: ClassType, parameters: Array<Type>,
       depth: Int): Map<String, JsxPropField> {
     if (depth > 64)
@@ -893,38 +903,41 @@ class JsxTypeChecker {
       for (name => field in inherited)
         out.set(name, field);
     }
-    final own = fieldsFromClassFields(classType.fields.get(),
-      classType.params, parameters);
-    for (name => field in own)
-      out.set(name, field);
+    for (member in PublicSurface.forClass(classType).declaredInstanceMembers)
+      addPropField(out, member.name, member.type, member.meta, member.pos,
+        classType.params, parameters);
     return out;
   }
 
-  function fieldsFromClassFields(fields: Array<ClassField>,
-      parameters: Array<TypeParameter>,
-      concrete: Array<Type>): Map<String, JsxPropField> {
+  static function fieldsFromClassFields(fields: Array<ClassField>): Map<String,
+    JsxPropField> {
     final out: Map<String, JsxPropField> = [];
-    for (field in fields) {
-      if (!field.isPublic)
-        continue;
-      final nullish = NullishContract.forField(field);
-      final declaredType = parameters.length == 0 ? field.type : TypeTools.applyTypeParameters(field.type,
-        parameters, concrete);
-      final presentType = parameters.length == 0 ? nullish.valueType : TypeTools.applyTypeParameters(nullish.valueType,
-        parameters, concrete);
-      final emittedName = TypeUtil.classFieldName(field);
-      out.set(emittedName, {
-        name: emittedName,
-        haxeName: field.name,
-        type: declaredType,
-        presentType: presentType,
-        optional: hasMeta(field.meta, 'optional'),
-        allowsUndefined: hasMeta(field.meta, 'ts.optional')
-        || nullish.explicitUndefined,
-        pos: field.pos
-      });
-    }
+    for (field in fields)
+      if (field.isPublic)
+        addPropField(out, field.name, field.type, field.meta, field.pos, [],
+          []);
     return out;
+  }
+
+  /** Adds one declared field to `out`, by the name that it has in the output. */
+  static function addPropField(out: Map<String, JsxPropField>,
+      haxeName: String, type: Type, meta: MetaAccess, pos: Position,
+      parameters: Array<TypeParameter>, concrete: Array<Type>): Void {
+    final nullish = NullishContract.forProperty(type, meta);
+    final native = TypeUtil.nativeName(meta);
+    final emittedName = native != null ? native : haxeName;
+    out.set(emittedName, {
+      name: emittedName,
+      haxeName: haxeName,
+      type: parameters.length == 0 ? type : TypeTools.applyTypeParameters(type,
+        parameters, concrete),
+      presentType: parameters.length == 0 ? nullish.valueType : TypeTools.applyTypeParameters(nullish.valueType,
+        parameters, concrete),
+      optional: hasMeta(meta, 'optional'),
+      allowsUndefined: hasMeta(meta, 'ts.optional')
+      || nullish.explicitUndefined,
+      pos: pos
+    });
   }
 
   function requireAssignable(actual: Type, expected: Type,

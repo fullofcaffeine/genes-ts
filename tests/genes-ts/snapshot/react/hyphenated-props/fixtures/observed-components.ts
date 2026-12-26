@@ -1,4 +1,6 @@
-import { Component, createElement, type ReactElement } from "react";
+import {
+  Component, createElement, forwardRef, memo, type ReactElement
+} from "react";
 
 /** Reports each prop, except functions and children, as `name=value:type`. */
 export function describe(props: object): string {
@@ -23,3 +25,10 @@ export class ClassCard extends Component<PlainProps> {
     return createElement("p", null, describe(this.props));
   }
 }
+
+/** The runtime of the `Memoized` import. */
+export const Memoized = memo(Wrapped);
+
+/** The runtime of the `Forwarded` import. It also reports that a ref came. */
+export const Forwarded = forwardRef<HTMLElement, PlainProps>((props, ref) =>
+  createElement("p", { title: ref === null ? "no ref" : "ref" }, describe(props)));

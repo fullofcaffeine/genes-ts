@@ -1,6 +1,8 @@
 import genes.react.ComponentType;
+import genes.react.DomElement;
 import genes.react.Element;
 import genes.react.Node;
+import genes.react.ReactRef;
 import genes.react.Suspense;
 import genes.ts.Imports;
 import genes.ts.Undefinable;
@@ -46,9 +48,16 @@ interface InheritedBase {
   var label: String;
 }
 
-/** An inherited property contract, as extern component libraries use it. */
+/**
+ * An inherited property contract, as extern component libraries use it.
+ *
+ * The component does not read the last two fields, so `-dce full` removes them.
+ * HXX must still see them, also in the props type of typed `createElement`.
+ */
 interface InheritedProps extends InheritedBase {
   var level: Int;
+  var unread: Bool;
+  @:native("data-unread") var dataUnread: Int;
 }
 
 /** Attributes that a caller keeps in one object and spreads on a tag. */
@@ -61,6 +70,12 @@ typedef SpreadAttributes = {
 typedef RequiredAriaSpread = {
   @:native("aria-label") final ariaLabel: String;
   @:native("data-extra") final dataExtra: String;
+}
+
+/** The component takes a ref, and `forwardRef` keeps it out of the props. */
+typedef ForwardedProps = {
+  final label: String;
+  @:optional final ref: ReactRef<DomElement>;
 }
 
 /** The test's JavaScript runtime. `describe` reports the props it receives. */
@@ -96,6 +111,11 @@ class HyphenatedPropsMain {
       "renderToStaticMarkup");
     final Wrapped: ComponentType<PlainProps> = Imports.namedImport(
       "./observed-components.js", "Wrapped");
+    final Memoized: ComponentType<PlainProps> = Imports.namedImport(
+      "./observed-components.js", "Memoized");
+    final Forwarded: ComponentType<ForwardedProps> = Imports.namedImport(
+      "./observed-components.js", "Forwarded");
+    final onMount = (_: Null<DomElement>) -> {};
     final Concrete: GenericProps<Int>->Element = Generic;
     final attributes: SpreadAttributes = {
       label: "S", dataId: 7, ariaHidden: true
@@ -119,8 +139,11 @@ class HyphenatedPropsMain {
         render={value -> 'n:$value'} data-kind="declared" />),
       elementChild: render(<ElementChild data-slot="one"><b>x</b></ElementChild>),
       nodeChild: render(<NodeChild label="N" aria-live="polite">text<i>y</i></NodeChild>),
-      inherited: render(<Inherited label="I" level={2} data-level="2" />),
+      inherited: render(<Inherited label="I" level={2} unread={true}
+        data-unread={3} data-level="2" />),
       wrapped: render(<Wrapped label="W" key="k" aria-label="wrapped" />),
+      memoized: render(<Memoized label="M" aria-label="memo" />),
+      forwarded: render(<Forwarded label="F" ref={onMount} data-forward="f" />),
       classComponent: render(<ClassCard label="K" data-card="c" />),
       suspense: render(<Suspense name="s" data-boundary="b"><b>ready</b></Suspense>),
       spread: render(<Plain {...attributes} aria-label="after" />),

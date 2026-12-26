@@ -31,6 +31,13 @@ typedef WrongDataSpreadProps = {
   final dataRows: Array<String>;
 }
 
+/** Without `@:ts.optional`, Haxe gives the absent field the type `Null<T>`. */
+typedef OptionalDataSpreadProps = {
+  @:optional
+  @:native("data-id")
+  final dataId: String;
+}
+
 typedef TextChildProps = {
   final children: String;
 }
@@ -435,6 +442,12 @@ class Negative {
     #elseif hxx_negative_hyphenated_null
     // The same rule as for `<button aria-label={null}>`.
     final value = <Button label="Save" aria-label={null} />;
+    #elseif hxx_negative_hyphenated_nullable
+    final maybe: Null<String> = null;
+    final value = <Button label="Save" aria-label={maybe} />;
+    #elseif hxx_negative_hyphenated_optional_spread
+    final props: OptionalDataSpreadProps = {};
+    final value = <Button label="Save" {...props} />;
     #elseif hxx_negative_hyphenated_callback
     final value = <Button label="Save" data-run={requiresValue} />;
     #elseif hxx_negative_hyphenated_other_family
