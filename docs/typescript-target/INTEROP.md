@@ -584,11 +584,16 @@ not see these forms, and TypeScript checks the plain value:
 
 - a `cast` in the body of any inline function or method, in the abstract or in
   another class;
+- a `cast` in the value of a `static inline final` field;
 - a `cast` that a macro writes with the position of the call or of its argument
   (`macro @:pos(value.pos) cast $value`). With `-D keep-inline-positions`, this
   applies to each `cast` that a macro writes.
 
-There are two remedies when TypeScript rejects such a value: remove `inline`
+There is one exception with `-D keep-inline-positions`: a `cast` in a local
+`inline function` counts for each call in the same method, and TypeScript does
+not check those values.
+
+There are two remedies when TypeScript rejects a correct value of these forms: remove `inline`
 from the function, or write the cast at the call:
 
 ```haxe

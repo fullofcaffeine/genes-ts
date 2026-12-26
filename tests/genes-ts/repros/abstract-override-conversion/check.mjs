@@ -34,6 +34,12 @@ assert.deepEqual(
     "text",
     "typed",
     "commented",
+    "typeChecked",
+    "typeCheckedText",
+    "typeCheckedGeneric",
+    "typeCheckedTwice",
+    "doubleParentheses",
+    "choice",
     "inlineCall",
     "fromMacro",
     "call",
@@ -89,36 +95,40 @@ const expectedErrors = {
     ["inlineMethod", "TS2322"],
     ["castReceiver", "TS2322"],
     ["checkedCast", "TS2322"],
+    ["checkedCastInParentheses", "TS2322"],
+    ["checkedChoice", "TS2322"],
+    ["castToFromType", "TS2322"],
     ["valuePosition", "TS2322"],
     ["callPosition", "TS2322"]
   ]
 };
-const checkErrors = (lane) => {
+const checkErrors = (lane, expected = expectedErrors, tree = "wrong") => {
   const result = spawnSync(
     process.execPath,
     [
       "scripts/run-typescript.mjs",
       lane,
       "-p",
-      `${relative}/tsconfig.wrong.json`,
+      `${relative}/${tree === "wrong" ? "tsconfig.wrong" : "tsconfig"}.json`,
+      "--noEmit",
       "--pretty",
       "false"
     ],
     { cwd: root, encoding: "utf8" }
   );
   const output = `${result.stdout}${result.stderr}`;
-  const errors = { "WrongValues.ts": [], "HiddenCasts.ts": [] };
+  const errors = Object.fromEntries(Object.keys(expected).map((name) => [name, []]));
   for (const [, file, line, code] of output.matchAll(
     /^(\S+)\((\d+),\d+\): error (TS\d+)/gm
   )) {
     const name = path.basename(file);
     assert.ok(name in errors, output);
-    const source = read(`wrong/${name}`);
+    const source = read(`${tree}/${name}`);
     const offset = source.split("\n").slice(0, Number(line)).join("\n").length;
     errors[name].push([methodAt(source, offset), code]);
   }
   assert.notEqual(result.status, 0, output);
-  assert.deepEqual(errors, expectedErrors, `${lane}:\n${output}`);
+  assert.deepEqual(errors, expected, `${lane}:\n${output}`);
 };
 run("haxe", [
   `${relative}/build-wrong.hxml`,
@@ -126,6 +136,13 @@ run("haxe", [
   "keep-inline-positions"
 ]);
 checkErrors("current");
+// In correct code, the define only hides the cast that a macro wrote.
+run("haxe", [`${relative}/build.hxml`, "-D", "keep-inline-positions"]);
+checkErrors(
+  "current",
+  { "Conversions.ts": [["fromMacro", "TS2375"]] },
+  "typescript"
+);
 run("haxe", [`${relative}/build-wrong.hxml`]);
 for (const lane of ["legacyFloor", "apiBridge", "current"]) checkErrors(lane);
 
@@ -140,7 +157,7 @@ assert.equal(observed.reads, 1, "A cast must evaluate its value once");
 assert.equal(observed.same, true);
 assert.deepEqual(observed.values, [
   "/x/1", "/x/2", "/x/3", "/x/yes", "/x/4", "/x/5", "/x/home",
-  "a", "b", "f", "/x/g", "h", "c/end", "d", "e", "/x/1"
+  "a", "b", "f", "i", "jx", "k", "l", "n", "m", "/x/g", "h", "c/end", "d", "e", "/x/1"
 ]);
 console.log(
   "Abstract override conversions: plain values, author casts, rejected wrong values and both runtimes passed."

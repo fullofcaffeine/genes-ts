@@ -22,6 +22,16 @@ class HiddenCasts {
   @:keep static function checkedCast(value: Dynamic): WrongFlag
     return cast(value, Bool);
 
+  @:keep static function checkedCastInParentheses(value: Dynamic): WrongFlag
+    return (cast(value, Bool));
+
+  @:keep static function checkedChoice(first: Bool, value: Dynamic): WrongFlag
+    return cast(first ? value : null, Bool);
+
+  /** The cast gives a `Bool`. Haxe then converts it. */
+  @:keep static function castToFromType(value: Int): WrongFlag
+    return (cast value : Bool);
+
   @:keep static function valuePosition(value: String): Href
     return CastMacros.valuePosition(value);
 

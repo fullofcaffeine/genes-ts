@@ -2662,12 +2662,6 @@ private class TsBoundaryPlanBuilder {
    */
   function isAuthoredCast(expression: TypedExpr, value: TypedExpr): Bool {
     final position = Context.getPosInfos(expression.pos);
-    final valuePosition = Context.getPosInfos(value.pos);
-    // The value of an authored cast comes after the word `cast`. A result of an
-    // inlined call has the position of the whole call.
-    if (valuePosition.file == position.file
-      && valuePosition.min == position.min)
-      return false;
     if (Context.defined('keep-inline-positions')
       && !isInsideCurrentField(position))
       return false;
@@ -2676,43 +2670,80 @@ private class TsBoundaryPlanBuilder {
       castSourceText = try sys.io.File.getContent(position.file)
       catch (_:haxe.Exception) null;
     }
-    final text = castSourceText;
-    return text == null
-      || startsWithCast(text.substring(position.min, position.max));
+    if (castSourceText == null)
+      return true;
+    final text = castSourceText.substring(position.min, position.max);
+    final valuePosition = Context.getPosInfos(value.pos);
+    return
+      isWholeCast(text, valuePosition.file == position.file && valuePosition.min == position.min);
   }
 
   /**
-   * Tells if the whole text is one `cast`, which can be in parentheses.
-   * Example: `(cast value : Href)`. In `(cast value : Route).href()` the cast
-   * is only the receiver of a call, so the answer is no.
+   * Tells if the whole text is one unchecked `cast`, which can be in
+   * parentheses. Example: `(cast value : Href)`. These texts are different:
+   *
+   * - `(cast value : Route).href()`: the cast is only the receiver of a call;
+   * - `cast(value, Bool)`: Haxe checks this cast at run time. A conversion of
+   *   its result is not a cast.
+   * - `(cast value : Bool)` before an inline `@:from` method. The conversion is
+   *   not a cast. Its value starts together with the parentheses
+   *   (`sameStart`). In `(cast value : Href)` the value starts later.
    */
-  static function startsWithCast(text: String): Bool {
-    final token = ~/^(?:\s+|\/\/[^\n]*|\/\*(?:(?!\*\/)[\s\S])*\*\/|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\w+|[\s\S])/;
-    var rest = text;
+  static function isWholeCast(text: String, sameStart: Bool): Bool {
+    if (sameStart && text.fastCodeAt(0) == '('.code)
+      return false;
     var depth = 0;
-    var foundCast = false;
+    var castDepth = -1;
+    // The comma of `cast(value, Bool)` is directly in the parentheses, and no
+    // type check (`:`) comes before it. A `?` takes the next `:`.
+    var choices = 0;
+    var hasTypeCheck = false;
+    var previous = '';
+    var argumentDepth = -1;
+    for (part in sourceTokens(text)) {
+      if (depth < castDepth && part != ')')
+        return false;
+      switch part {
+        case '(' | '[' | '{':
+          depth++;
+          if (previous == 'cast' && castDepth == depth - 1 && part == '(')
+            argumentDepth = depth;
+        case ')' | ']' | '}':
+          depth--;
+          if (depth < argumentDepth)
+            argumentDepth = -1;
+        case 'cast' if (castDepth < 0):
+          castDepth = depth;
+        case '?' if (depth == argumentDepth):
+          choices++;
+        case ':' if (depth == argumentDepth):
+          if (choices > 0)
+            choices--
+          else
+            hasTypeCheck = true;
+        case ',' if (sameStart && depth == argumentDepth && !hasTypeCheck):
+          return false;
+        default:
+          if (castDepth < 0)
+            return false;
+      }
+      previous = part;
+    }
+    return castDepth >= 0;
+  }
+
+  /** The tokens of Haxe source text, without spaces and comments. */
+  static function sourceTokens(text: String): Array<String> {
+    final token = ~/^(?:\s+|\/\/[^\n]*|\/\*(?:(?!\*\/)[\s\S])*\*\/|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\w+|\?[?.]|[\s\S])/;
+    final tokens = [];
+    var rest = text;
     while (rest.length > 0 && token.match(rest)) {
       final part = token.matched(0);
       rest = token.matchedRight();
-      if (part.isSpace(0) || part.startsWith('//') || part.startsWith('/*'))
-        continue;
-      if (foundCast && depth == 0)
-        return false;
-      switch part {
-        case '(':
-          depth++;
-        case ')':
-          depth--;
-        case 'cast' if (!foundCast):
-          foundCast = true;
-          if (depth == 0)
-            return true;
-        default:
-          if (!foundCast)
-            return false;
-      }
+      if (!part.isSpace(0) && !part.startsWith('//') && !part.startsWith('/*'))
+        tokens.push(part);
     }
-    return foundCast;
+    return tokens;
   }
 
   function isInsideCurrentField(position: {file: String, min: Int, max: Int}): Bool {
