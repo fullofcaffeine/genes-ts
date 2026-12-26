@@ -1677,8 +1677,9 @@ with `init-macro-before-genes`. Genes has made Haxe read the changed files
 again, so the driver sends the same request again, once, as a client must,
 and that request is checked as usual. A client reports a second refusal
 instead of sending the request again: it means that a file changed again in
-between, for example because an init macro or a tool writes a source file
-at every request, which makes every request refuse. No shipping client asks
+between (for example because an init macro or a tool writes a source file
+at every request, which makes every request refuse) or that Genes still could
+not prove Haxe's cached typing matches disk. No shipping client asks
 for module records yet. A step names the refusal that it expects
 (`initRefusal`); any other one fails the gate. In the first groups,
 `mr.Early` calls `Context.getType('mr.Fresh')` and no `server/invalidate` is
@@ -1734,7 +1735,22 @@ modification time:
 - `kept-stale-global-build-after-genes`: the same macro given after
   `genes.Generator.use()`, with a save that keeps the modification time and
   one in the same whole second: each full request is refused once the same
-  way, because this path does not depend on init macro order.
+  way, because this path does not depend on init macro order;
+- `kept-stale-global-build-module-then-full` (genes-t1oy): the same macro
+  given after `genes.Generator.use()`, a visible save of `mr/Fresh.hx`, a
+  refused module request for `mr.Fresh` (`other-modules-typed`, which also
+  retypes `StdTypes`), and then full requests with no edit: `provenSource`
+  preserves settled unchanged `StdTypes.hx` instead of downgrading it to
+  `unknown`, so none of the no-edit full requests stops with
+  `GENES-MODULE-REQUEST-003`;
+- `kept-stale-unproven-reason` (genes-t1oy): the same macro given after
+  `genes.Generator.use()`, with a same-bytes save-and-revert keeping mtime
+  (`StatusChanged`) and a same-mtime edit of `mr/import.hx`
+  (`ImportHxChanged`): `keptStaleModules` still refuses once for soundness,
+  the `GENES-MODULE-REQUEST-003` message reports that Genes could not prove
+  Haxe's cached typing matches disk instead of falsely claiming `mr/Fresh.hx`
+  changed or that Haxe's file-time check missed a save, and the single resend
+  converges.
 
 On Genes before the fix, the full request after each of these saves
 (except in `early-init-not-typing`) differs from cold in `mr/Fresh.ts` (run
