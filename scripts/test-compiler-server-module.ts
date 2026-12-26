@@ -346,6 +346,8 @@ type Step = {
    * such refusal fails the gate.
    */
   readonly initRefusal?: "module" | "full" | "both";
+  /** Optional check of the `GENES-MODULE-REQUEST-003` refusal reason on a refused full request. */
+  readonly checkInitRefusal?: (reason: string, label: string) => void;
   /**
    * An editor request that the same server answers before or after `apply`
    * (genes-lnrv): a diagnostics request that types the program and
@@ -1882,12 +1884,104 @@ function earlyInitMacroGroups(): ReadonlyArray<Group> {
         {
           id: "Fresh saved with its modification time kept",
           apply: () => editSameSecond("Fresh.hx", "return 'one';", "return 'two';"),
-          initRefusal: "full"
+          initRefusal: "full",
+          checkInitRefusal: (reason, label) => {
+            ok(reason.includes("these files changed since Haxe last read them"),
+              `${label}: content-changed kept-stale refusal should report changed files (${reason})`);
+            ok(reason.includes("whole-second file-time check missed"),
+              `${label}: content-changed kept-stale refusal should name the missed file-time check (${reason})`);
+          }
         },
         {
           id: "Fresh saved in the same whole second",
           apply: () => editInSameSecond("Fresh.hx", "return 'two';", "return 'six';"),
           initRefusal: "full"
+        }
+      ]
+    },
+    {
+      // genes-t1oy: global build macro given after `genes.Generator.use()`,
+      // a visible save of `mr/Fresh.hx`, a module request for `mr.Fresh`
+      // (refused `other-modules-typed`, which also retypes `StdTypes`), and
+      // then full requests with no edit. None of the full requests may stop
+      // with `GENES-MODULE-REQUEST-003` or claim `StdTypes.hx` changed.
+      name: "kept-stale-global-build-module-then-full",
+      files: {
+        "mr/Main.hx": mainWith(["trace(Fresh.run());"]),
+        "mr/Fresh.hx": freshWith("one"),
+        "mr/EarlyBuild.hx": earlyBuildMacro
+      },
+      extraArgs: ["--macro", "addGlobalMetadata('', '@:build(mr.EarlyBuild.build())')"],
+      noInvalidate: true,
+      steps: [
+        {
+          id: "visible save of Fresh, refused module request, then full request",
+          apply: () => edit("Fresh.hx", "return 'one';", "return 'two';"),
+          module: "mr.Fresh",
+          expect: "other-modules-typed"
+        },
+        {
+          id: "no edit: second full request after refused module request",
+          apply: () => {}
+        },
+        {
+          id: "no edit: third full request settles with zero retyped modules",
+          apply: () => {},
+          fullTypedAgain: 0
+        }
+      ]
+    },
+    {
+      // genes-t1oy: when a kept module's file is invalidated for a reason
+      // other than a content change (same-bytes save-and-revert moving ctime,
+      // or a sibling `import.hx` save with mtime kept), `keptStaleModules`
+      // still refuses once for soundness, its message does not falsely claim
+      // the file changed or that Haxe's file-time check missed a save, and
+      // the resend converges cleanly.
+      name: "kept-stale-unproven-reason",
+      files: {
+        "mr/Main.hx": mainWith(["trace(Fresh.run());"]),
+        "mr/Fresh.hx": freshWith("one"),
+        "mr/EarlyBuild.hx": earlyBuildMacro,
+        "mr/import.hx": "import haxe.ds.StringMap;\n"
+      },
+      extraArgs: ["--macro", "addGlobalMetadata('', '@:build(mr.EarlyBuild.build())')"],
+      noInvalidate: true,
+      steps: [
+        {
+          id: "Fresh saved and reverted with its modification time kept (status changed, same bytes)",
+          apply: () => {
+            editSameSecond("Fresh.hx", "return 'one';", "return 'two';");
+            editSameSecond("Fresh.hx", "return 'two';", "return 'one';");
+          },
+          initRefusal: "full",
+          checkInitRefusal: (reason, label) => {
+            ok(reason.includes("could not prove"),
+              `${label}: status-only kept-stale refusal must explain unproven/status cause (${reason})`);
+            ok(!reason.includes("these files changed since Haxe last read them"),
+              `${label}: status-only kept-stale refusal must not falsely claim file bytes changed (${reason})`);
+            ok(!reason.includes("whole-second file-time check missed"),
+              `${label}: status-only kept-stale refusal must not blame a missed save (${reason})`);
+          }
+        },
+        {
+          id: "no edit after status-only refusal settles with zero retyped modules",
+          apply: () => {},
+          fullTypedAgain: 0
+        },
+        {
+          id: "import.hx saved with its modification time kept (invalidates kept Fresh via import.hx)",
+          apply: () => editSameSecond("import.hx",
+            "import haxe.ds.StringMap;\n", "import haxe.ds.IntMap;\n   "),
+          initRefusal: "full",
+          checkInitRefusal: (reason, label) => {
+            ok(reason.includes("could not prove"),
+              `${label}: import.hx-triggered kept-stale refusal must explain non-content cause (${reason})`);
+            ok(!reason.includes("these files changed since Haxe last read them"),
+              `${label}: import.hx-triggered kept-stale refusal must not claim Fresh.hx changed (${reason})`);
+            ok(!reason.includes("whole-second file-time check missed"),
+              `${label}: import.hx-triggered kept-stale refusal must not blame a missed save on Fresh.hx (${reason})`);
+          }
         }
       ]
     }
@@ -7074,7 +7168,11 @@ let initRefusals = 0;
  */
 async function programRequest(server: OwnedHaxeCompilerServer,
     label: string, race?: string,
-    initRefusal = false): Promise<{ readonly ms: number, readonly refused: boolean }> {
+    initRefusal = false): Promise<{
+      readonly ms: number,
+      readonly refused: boolean,
+      readonly refusalReason: string | null
+    }> {
   await invalidate(server, label);
   if (race !== undefined)
     writeFileSync(raceFlag, race);
@@ -7087,6 +7185,7 @@ async function programRequest(server: OwnedHaxeCompilerServer,
     `Program ${label}`, timeoutMs, workspace);
   const refused = result.code !== 0
     && `${result.stdout}\n${result.stderr}`.includes(initMacroCode);
+  let refusalReason: string | null = null;
   ok(!refused || initRefusal,
     `${label}: the init macro rule refused the full request, which the step does not expect\n${describe(result)}`);
   if (refused) {
@@ -7094,8 +7193,9 @@ async function programRequest(server: OwnedHaxeCompilerServer,
       `${label}: a full request that the init macro rule refused changed the program tree`);
     const report = readRecordsReport();
     strictEqual(report.stored, false, `${label}: a refused full request stored module records`);
-    ok(String(report.reason).includes(initMacroCode),
-      `${label}: the records report must name ${initMacroCode} (${String(report.reason)})`);
+    refusalReason = String(report.reason);
+    ok(refusalReason.includes(initMacroCode),
+      `${label}: the records report must name ${initMacroCode} (${refusalReason})`);
     initRefusals++;
     result = await server.compile(incremental(programArguments(folder("program"))),
       `Program again ${label}`, timeoutMs, workspace);
@@ -7106,7 +7206,7 @@ async function programRequest(server: OwnedHaxeCompilerServer,
   ok(existsSync(records), `${label}: the full request stored no module records`);
   strictEqual(readRecordsReport().stored, true,
     `${label}: the full request did not store its module records`);
-  return { ms: elapsed, refused };
+  return { ms: elapsed, refused, refusalReason };
 }
 
 /**
@@ -7489,6 +7589,11 @@ async function runGroup(group: Group,
           + difference.join("\n"));
         ok(observe || program.refused || !fullRefusal,
           `${label}: the init macro rule did not refuse the full request`);
+        if (step.checkInitRefusal !== undefined && !observe) {
+          ok(program.refusalReason !== null,
+            `${label}: expected a GENES-MODULE-REQUEST-003 refusal reason to check`);
+          step.checkInitRefusal(program.refusalReason, label);
+        }
         base = hashTree(folder("program"));
         if (!observe) {
           // The program request stays the authority: its records replace the

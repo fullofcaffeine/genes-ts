@@ -32,6 +32,24 @@ typedef ImportHolder = {
   final label: String;
 }
 
+/** Why `beginRequest` made Haxe parse a file again in this request. */
+private enum InvalidationCause {
+  /** The file's bytes on disk differ from its proven typed digest (or appeared/disappeared). */
+  ContentChanged;
+
+  /** The file's digest matches its proven digest, but its file status (size, times, inode) changed. */
+  StatusChanged;
+
+  /** An earlier module request typed this module alone (`typedAlone` or `deferredFiles`). */
+  TypedAlone;
+
+  /** An `import.hx` in this file's folder (or a parent folder) changed or was unproven. */
+  ImportHxChanged;
+
+  /** Genes had no proven digest for what Haxe last typed (`unknown`, `ProgramRoots`, or `cacheFactsLost`). */
+  Unproven;
+}
+
 /**
  * The facts of one module that a module request compares with the last full
  * request. A full request with `"moduleRecords": true` keeps one record for
@@ -656,7 +674,9 @@ typedef ModuleRecordsReport = {
  * the cached `app.Config` object as a whole; it does not type it again
  * there, because no init macro or build macro has run yet. Its declarations
  * keep their stamps of the earlier request (`GenerationChangeSet`), so after
- * typing, a full request whose changed file has such a kept module
+ * typing, a full request whose invalidated file (changed, unproven, typed
+ * alone by an earlier module request, or in a changed `import.hx` folder) has
+ * such a kept module
  * (`keptStaleModules`) stops with `GENES-MODULE-REQUEST-003` before it
  * publishes or notes retyped-module digests (`noteDeclarationless` and
  * `noteKeptStaleProven` still record their cache facts before the stop). Making Haxe parse the file again also
@@ -675,8 +695,9 @@ typedef ModuleRecordsReport = {
  * `GENES-MODULE-REQUEST-003` or `init-macro-before-genes`, send the same
  * request again once, and if it is refused again, report the refusal
  * instead of looping. A second refusal means that a file changed again in
- * between; an init macro or a tool that writes a class-path `.hx` file at
- * every request makes every request refuse. The refusal does not depend on
+ * between (for example an init macro or a tool that writes a class-path `.hx`
+ * file at every request) or that Genes still could not prove Haxe's cached
+ * typing matches disk. The refusal does not depend on
  * what the macro really does, so a session with such a macro pays one extra
  * request after each change (a refused full request took about 0.3 to 0.55
  * s and the request sent again 0.75 to 1.1 s in a review run on a loaded
@@ -1516,15 +1537,6 @@ class ModuleRequest {
    */
   static var earlyRefusal: Null<String> = null;
 
-  /**
-   * The files that `beginRequest` made Haxe parse again in this request
-   * (`invalidate`): their content differs from what Haxe last typed, or an
-   * earlier module request typed their module alone. A module of one of them
-   * that arrives as an object of an earlier request was typed from old text
-   * (`keptStaleModules`). The keys are written by `Path.normalize`, so that
-   * the walk of an `include` line on the class path of the request's folder
-   * (`./mr/A.hx`) and Haxe's positions (`mr/A.hx`) name one file.
-   */
   /** True when the requested module holds a structure type with a private field (`afterSaveSteps`). */
   static var requestPrivateStructure = false;
 
@@ -1540,7 +1552,18 @@ class ModuleRequest {
 
   static var previousCacheEpoch = -1;
 
-  static var invalidatedFiles: Map<String, Bool> = new Map();
+  /**
+   * The files that `beginRequest` made Haxe parse again in this request
+   * (`invalidate`), mapped to why each file was invalidated
+   * (`InvalidationCause`: content changed, status changed, typed alone by an
+   * earlier module request, folder `import.hx` changed, or unproven digest). A
+   * module of one of them that arrives as an object of an earlier request was
+   * loaded before invalidation and is refused (`keptStaleModules`). The keys
+   * are written by `Path.normalize`, so that the walk of an `include` line on
+   * the class path of the request's folder (`./mr/A.hx`) and Haxe's positions
+   * (`mr/A.hx`) name one file.
+   */
+  static var invalidatedFiles: Map<String, InvalidationCause> = new Map();
 
   /**
    * Starts the file check of this request: forgets the facts of the last
@@ -1740,7 +1763,19 @@ class ModuleRequest {
       deferredFiles = [];
       cacheFactsChanged = true;
     }
-    final stale = alone.copy();
+    final stale: Array<String> = [];
+    final staleCauses = new Map<String, InvalidationCause>();
+    function markStale(file: String, cause: InvalidationCause): Void {
+      final norm = Path.normalize(file);
+      final existing = staleCauses.get(norm);
+      if (existing == null
+        || invalidationPriority(cause) < invalidationPriority(existing))
+        staleCauses.set(norm, cause);
+      if (stale.indexOf(file) < 0)
+        stale.push(file);
+    }
+    for (file in alone)
+      markStale(file, TypedAlone);
     // The files of the `include` lines before Haxe walks them (`ProgramRoots`,
     // genes-f8vc.14.12; only a full request with module records stores
     // roots): Haxe parses again each one whose typed content Genes has not
@@ -1753,8 +1788,8 @@ class ModuleRequest {
         for (key in [item.file, Path.normalize(item.file)])
           if (!preDigests.exists(key))
             preDigests.set(key, item.content);
-        if (item.again && stale.indexOf(item.file) < 0)
-          stale.push(item.file);
+        if (item.again)
+          markStale(item.file, Unproven);
       }
     if (cacheFactsLost) {
       // This process typed modules with these defines before, and Genes
@@ -1763,7 +1798,7 @@ class ModuleRequest {
       for (root in Context.getClassPath())
         scanSources(root.length == 0 ? '.' : root);
       for (file in preDigests.keys())
-        stale.push(file);
+        markStale(file, Unproven);
       cacheFactsChanged = true;
       Context.warning('[GENES-MODULE-REQUEST-004] Genes has no usable record '
         + 'of what this Haxe process typed with these defines ('
@@ -1779,7 +1814,11 @@ class ModuleRequest {
         Context.currentPos());
     }
     // Files that differ from what Haxe last read, with their content now.
-    final changed: Array<{file: String, content: SourceContent}> = [];
+    final changed: Array<{
+      file: String,
+      content: SourceContent,
+      contentChanged: Bool
+    }> = [];
     switch descriptor.kind {
       case Module(module):
         final file = try Context.resolvePath(module.split('.').join('/')
@@ -1789,10 +1828,17 @@ class ModuleRequest {
           final now = readSource(file);
           preDigests.set(file, now);
           final typed = typedDigests.get(file);
-          if (typed == null || typed.digest != now.digest)
-            stale.push(file);
+          if (typed == null || isUnknownDigest(typed.digest))
+            markStale(file, Unproven);
+          else if (typed.digest != now.digest)
+            markStale(file, ContentChanged);
           if (typed == null || !sameSinceRead(typed, now))
-            changed.push({file: file, content: now});
+            changed.push({
+              file: file,
+              content: now,
+              contentChanged: typed != null
+              && !isUnknownDigest(typed.digest) && typed.digest != now.digest
+            });
         }
         // Snapshot any other stored source whose file status changed (for
         // example a same-bytes save whose mtime moved, genes-f8vc.14.13)
@@ -1842,8 +1888,14 @@ class ModuleRequest {
           if (early.length > 0) {
             for (item in changed)
               noteTyped(item.file, item.content);
+            var allContentChanged = !cacheFactsLost && alone.length == 0
+              && changed.length > 0;
+            for (item in changed)
+              if (!item.contentChanged)
+                allContentChanged = false;
             earlyRefusal = earlyMacroReason(early,
-              [for (item in changed) item.file].concat(alone));
+              [for (item in changed) item.file].concat(alone),
+              allContentChanged);
           }
         }
       case Full:
@@ -1888,8 +1940,15 @@ class ModuleRequest {
             final now = readSource(file);
             preDigests.set(file, now);
             final same = sameSinceRead(effectiveTyped, now);
+            final cause = if (isUnknownDigest(effectiveTyped.digest))
+              Unproven; else if (effectiveTyped.digest != now.digest)
+              ContentChanged; else StatusChanged;
             if (!same)
-              changed.push({file: file, content: now});
+              changed.push({
+                file: file,
+                content: now,
+                contentChanged: cause == ContentChanged
+              });
             if (now.digest == effectiveTyped.digest
               || now.digest == MISSING_DIGEST)
               newer.push({file: file, content: now});
@@ -1898,14 +1957,14 @@ class ModuleRequest {
             // Haxe parse the other content (genes-f8vc.14.24).
             if (same)
               continue;
-            stale.push(file);
+            markStale(file, cause);
             // A changed `import.hx` changes how every module of its folder
             // and the folders below is typed.
             if (Path.withoutDirectory(file) == 'import.hx') {
               final folder = Path.directory(file) + '/';
               for (other => _ in typedDigests)
-                if (StringTools.startsWith(other, folder))
-                  stale.push(other);
+                if (other != file && StringTools.startsWith(other, folder))
+                  markStale(other, ImportHxChanged);
             }
           }
           final differs = changed.length + alone.length > 0 || cacheFactsLost;
@@ -1917,13 +1976,22 @@ class ModuleRequest {
                 && isLostFactsDigest(prior.digest) ? lostFactsNotedContent(item.content) : item.content;
               noteTyped(item.file, noted);
             }
-            invalidate(stale);
+            invalidate(stale, staleCauses);
             storeCacheFacts();
+            var allContentChanged = !cacheFactsLost && alone.length == 0
+              && changed.length > 0;
+            for (item in changed)
+              if (!item.contentChanged)
+                allContentChanged = false;
             final reason = earlyMacroReason(early,
-              [for (item in changed) item.file].concat(alone));
+              [for (item in changed) item.file].concat(alone),
+              allContentChanged);
             writeRecordsReport(descriptor, false, reason, 0, 0, started);
             Context.fatalError(reason, Context.currentPos());
           }
+          for (other in alone)
+            if (!preDigests.exists(other))
+              preDigests.set(other, readSource(other));
           for (item in newer) {
             final prior = typedDigests.get(item.file);
             final noted = prior != null
@@ -1944,7 +2012,7 @@ class ModuleRequest {
       for (file in stale)
         if (noted.indexOf(Path.normalize(file)) < 0) file
     ], cacheFactsLost);
-    invalidate(stale);
+    invalidate(stale, staleCauses);
     storeCacheFacts();
   }
 
@@ -2149,14 +2217,28 @@ class ModuleRequest {
     }
   }
 
+  /** Precedence order when one file has multiple invalidation causes: most specific first. */
+  static function invalidationPriority(cause: InvalidationCause): Int {
+    return switch cause {
+      case ContentChanged: 0;
+      case StatusChanged: 1;
+      case TypedAlone: 2;
+      case ImportHxChanged: 3;
+      case Unproven: 4;
+    }
+  }
+
   /**
    * Makes Haxe parse each of `files` again before it types them
-   * (`CompilationServer.invalidateFiles`), and notes them in
-   * `invalidatedFiles`.
+   * (`CompilationServer.invalidateFiles`), and notes each file's
+   * `InvalidationCause` in `invalidatedFiles`.
    */
-  static function invalidate(files: Array<String>): Void {
-    for (file in files)
-      invalidatedFiles.set(Path.normalize(file), true);
+  static function invalidate(files: Array<String>,
+      causes: Map<String, InvalidationCause>): Void {
+    for (file in files) {
+      final norm = Path.normalize(file);
+      invalidatedFiles.set(norm, causes.get(norm) ?? Unproven);
+    }
     if (files.length > 0)
       haxe.macro.CompilationServer.invalidateFiles([
         for (file in files)
@@ -2684,21 +2766,25 @@ class ModuleRequest {
   static inline final RESEND_ONCE = 'Genes made Haxe read them again: send '
     + 'the request again, once. If the request sent again is refused too, a '
     + 'file changed again in between (for example a tool or an init macro '
-    + 'that writes a source file at every request): report this refusal '
+    + 'that writes a source file at every request) or Genes still could not '
+    + 'prove that Haxe\'s cached typing matches disk: report this refusal '
     + 'instead of sending the request again.';
 
   /** The reason of a request that the init macro rule of `beginRequest` refuses. */
   static function earlyMacroReason(macros: Array<String>,
-      files: Array<String>): String {
+      files: Array<String>, allContentChanged: Bool): String {
     final named = [for (text in macros.slice(0, 3)) '`$text`'].join(', ');
+    final why = if (cacheFactsLost)
+      'Genes has no record of what Haxe last read (GENES-MODULE-REQUEST-004). '; else
+      if (allContentChanged) 'these files changed since Haxe last read them: '
+      + listOf(files)
+      + '. '; else
+        'these files changed or were not proven to match what Haxe last read: '
+      + listOf(files)
+      + '. ';
     return '[GENES-MODULE-REQUEST-003] An init macro given before '
       + '`--macro genes.Generator.use()` ($named) can make Haxe type a module '
-      + 'before Genes reads its file, and '
-      + (cacheFactsLost ? 'Genes has no record of what Haxe last read '
-        +
-        '(GENES-MODULE-REQUEST-004). ' : 'these files changed since Haxe last read them: '
-        + listOf(files)
-        + '. ')
+      + 'before Genes reads its file, and $why'
       + 'Haxe may have typed their old text, so '
       + 'Genes published nothing. $RESEND_ONCE Give '
       + '`--macro genes.Generator.use()` before such init macros to avoid '
@@ -2709,9 +2795,10 @@ class ModuleRequest {
    * Returns the modules of this request whose file `beginRequest` made Haxe
    * parse again (`invalidatedFiles`) but that have a declaration that Haxe
    * kept from an earlier request (`GenerationChangeSet.keptModules`), so
-   * Haxe typed them from old text. Example: `["mr.Fresh"]` when Haxe loaded
-   * `mr.Fresh` from its cache as a dependency of `String` before
-   * `mr/Fresh.hx`, saved with its modification time kept, was parsed again.
+   * Haxe loaded them before invalidation took effect. Example: `["mr.Fresh"]`
+   * when Haxe loaded `mr.Fresh` from its cache as a dependency of `String`
+   * before `mr/Fresh.hx`, saved with its modification time kept, was parsed
+   * again.
    */
   static function keptStaleModules(): Array<String> {
     if (!invalidatedFiles.keys().hasNext())
@@ -2726,14 +2813,37 @@ class ModuleRequest {
   /** The reason of a full request that stops because of `keptStaleModules`. */
   static function keptStaleReason(modules: Array<String>): String {
     final files = [for (module in modules) moduleFiles.get(module) ?? module];
-    final why = cacheFactsLost ? 'although Genes has no record of the text '
-      + 'that Haxe read for these files then (GENES-MODULE-REQUEST-004): '
+    var anyContentChanged = false;
+    var anyOtherCause = false;
+    for (module in modules) {
+      final norm = Path.normalize(moduleFiles.get(module) ?? '');
+      switch invalidatedFiles.get(norm) {
+        case ContentChanged:
+          anyContentChanged = true;
+        default:
+          anyOtherCause = true;
+      }
+    }
+    final why = if (cacheFactsLost) {'although Genes has no record of the text that Haxe read for these '
+      + 'files then (GENES-MODULE-REQUEST-004): '
       + listOf(files)
-      +
-      '. Genes made Haxe parse every source file again, but ' : 'although these files changed since Haxe last read them: '
+      + '. Genes made Haxe parse every source file again, but ';
+    } else if (anyContentChanged && !anyOtherCause) {
+      'although these files changed since Haxe last read them: ' +
+      listOf(files) +
+      '. Haxe\'s whole-second file-time check missed the save, and ';
+    } else
+      if (anyContentChanged) {'although these files changed or were not proven to match what Haxe '
+      + 'last read: '
       + listOf(files)
-      + '. Haxe\'s whole-second file-time check missed the '
-      + 'save, and ';
+      + '. Genes made Haxe parse them again, but ';
+    } else {'although Genes could not prove that Haxe\'s cached typing matches '
+      + 'these files (for example after an unproven digest, a file-status '
+      + 'change, a changed import.hx, or a module request that typed a '
+      + 'module alone): '
+      + listOf(files)
+      + '. Genes made Haxe parse them again, but ';
+    }
     return '[GENES-MODULE-REQUEST-003] Haxe used its typing of '
       + listOf(modules)
       + ' from an earlier request, $why'
@@ -2846,7 +2956,8 @@ class ModuleRequest {
    * file that is missing before and after stays `missing`.
    */
   static function provenSource(file: String): SourceContent {
-    final before = preDigests.get(file);
+    final norm = Path.normalize(file);
+    final before = preDigests.get(file) ?? preDigests.get(norm);
     if (before != null) {
       final nowMs = Sys.time() * 1000;
       if (before.digest == MISSING_DIGEST) {
@@ -2864,6 +2975,28 @@ class ModuleRequest {
           digestSeconds += haxe.Timer.stamp() - statStart;
           if (live != null && sameStatus(beforeStat, live))
             return {digest: before.digest, stat: live};
+        }
+      }
+    } else if (statusRuleApplies() && !invalidatedFiles.exists(norm)) {
+      // A module request only snapshots its target (and changed stored files
+      // under `-dce std`), yet Haxe can still retype another unchanged module
+      // (for example `StdTypes` when a global build macro makes it depend on
+      // the edited target, genes-t1oy). When `typedDigests` already holds a
+      // proven, settled status from before this request and disk status is
+      // unchanged now, the file held those exact bytes throughout typing.
+      // Any invalidated file is excluded both by `!invalidatedFiles.exists`
+      // and by `unproveParsed` before typing.
+      final typed = typedDigests.get(file) ?? typedDigests.get(norm);
+      if (typed != null && !isUnknownDigest(typed.digest)
+        && typed.digest != MISSING_DIGEST) {
+        final kept = typed.stat;
+        if (kept != null && olderThanGrain(kept, kept.readAt)) {
+          final nowMs = Sys.time() * 1000;
+          final statStart = haxe.Timer.stamp();
+          final live = statusOf(file, nowMs);
+          digestSeconds += haxe.Timer.stamp() - statStart;
+          if (live != null && sameStatus(kept, live))
+            return {digest: typed.digest, stat: live};
         }
       }
     }
