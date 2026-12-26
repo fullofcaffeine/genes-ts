@@ -551,6 +551,53 @@ runtime representation must remain truthful. The todoapp's
 [`Express.hx`](../../examples/todoapp/src/todo/extern/Express.hx) demonstrates
 this narrow pattern with explanatory hxdoc.
 
+On an abstract, TypeScript checks a value that enters without a `cast`. Genes
+does not read the override text, so it prints the plain value and strict
+TypeScript compares that value with the override:
+
+```haxe
+@:ts.type("`/x/${string}`")
+abstract Href(String) to String {
+  public inline function new(value: String)
+    this = value;
+}
+
+final good: Href = new Href("/x/1"); // prints "/x/1"
+final wrong: Href = new Href("/y/1"); // TypeScript reports TS2322
+final unproved: Href = cast path; // prints Register.unsafeCast<...>(path)
+```
+
+TypeScript does not check these values:
+
+- a value that a constructor gets when the constructor is not `inline`. The
+  parameter has the underlying type, for example `string`;
+- a `Null<T>` value that enters a type without `Null`. It gets an assertion;
+- a `Dynamic` value that is printed as `any` directly at the place of use.
+
+TypeScript rejects a correct value that it cannot prove. Examples are a joined
+string (`"/x/" + id`), the result of a call, a loop variable, and a local that
+the code reads two times. Write `cast` at the place of use for such a value.
+The assertion then stays in the output, and TypeScript does not check the value.
+
+Genes can only see a `cast` in the code that it prints at that place. It does
+not see these forms, and TypeScript checks the plain value:
+
+- a `cast` in the body of any inline function or method, in the abstract or in
+  another class;
+- a `cast` that a macro writes with the position of the call or of its argument
+  (`macro @:pos(value.pos) cast $value`). With `-D keep-inline-positions`, this
+  applies to each `cast` that a macro writes.
+
+There are two remedies when TypeScript rejects such a value: remove `inline`
+from the function, or write the cast at the call:
+
+```haxe
+final route: Href = (cast Routes.user(id) : Href);
+```
+
+See the
+[abstract override conversion repro](../../tests/genes-ts/repros/abstract-override-conversion/check.mjs).
+
 For a CommonJS `export =` constructor whose value does not occupy TypeScript's
 type namespace—or a package constructor whose `@:native` name is `String` or
 `RegExp`—use the explicit `@:ts.instanceType` extern contract described in
