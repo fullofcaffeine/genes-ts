@@ -32,6 +32,9 @@ class HiddenCasts {
   @:keep static function castToFromType(value: Int): WrongFlag
     return (cast value : Bool);
 
+  @:keep static function castToFromTypeTwice(value: Int): WrongFlag
+    return ((cast value : Bool) : WrongFlag);
+
   @:keep static function valuePosition(value: String): Href
     return CastMacros.valuePosition(value);
 

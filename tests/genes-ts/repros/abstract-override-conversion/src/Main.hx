@@ -19,6 +19,15 @@ class Main {
       Casts.typeCheckedGeneric("k"),
       Casts.typeCheckedTwice("l"),
       Casts.doubleParentheses("n"),
+      Casts.innerParentheses("o"),
+      Casts.regexParenthesis("p)"),
+      Casts.regexQuote("q\""),
+      Casts.regexComment("r//("),
+      Casts.stringOverride({
+        text: "s"
+      }),
+      Started.constructed,
+      Started.casted,
       Casts.choice(true, "m"),
       Casts.inlineCall("g"),
       Casts.fromMacro("h"),

@@ -6,6 +6,7 @@ import genes.ExternTypeContract;
 import genes.IdentifierPolicy;
 import genes.Module;
 import genes.NullishContract;
+import genes.TypedExprMap;
 import genes.LocalBindingPlan;
 import genes.util.TypeUtil;
 import haxe.ds.ObjectMap;
@@ -846,10 +847,18 @@ private class TsBoundaryPlanBuilder {
   var currentFieldExpression: Null<TypedExpr> = null;
 
   /**
+   * The locals of the last field that `carriesLiteralOnce` read. One walk
+   * answers for each local of that field.
+   */
+  var literalLocalsField: Null<TypedExpr> = null;
+
+  var literalLocals: Map<Int, Int> = [];
+
+  /**
    * The casts that are the whole value of a field in an object literal or of an
    * optional argument. Their assertion adds `null` only for a nullable value.
    */
-  final presentCasts = new ObjectMap<TypedExpr, Bool>();
+  final presentCasts = new TypedExprMap<Bool>();
 
   /** See `TsBoundaryPlan.infersLocalType`. */
   final inferredLocalIds: Map<Int, Bool> = [];
@@ -1119,8 +1128,11 @@ private class TsBoundaryPlanBuilder {
             currentMethodFunction = null;
           }
           currentFieldName = null;
-          if (classType.init != null)
+          if (classType.init != null) {
+            currentFieldExpression = classType.init;
             visit(classType.init, classType.init.t, null);
+            currentFieldExpression = null;
+          }
           currentOwnerModule = null;
           currentOwnerName = null;
           inAbstractImplementation = false;
@@ -2508,12 +2520,13 @@ private class TsBoundaryPlanBuilder {
       || (NullishContract.allowsNull(source.t)
         && !NullishContract.allowsNull(target) && !isKnownNonNull(source)))
       return false;
-    if (baseTypeOverrideOf(presentTarget) == 'string'
-      && isHaxeStringType(presentSource))
-      return true;
-    if (!isAcceptedWithoutCast(presentTarget, presentSource)
+    final isPlainString = baseTypeOverrideOf(presentTarget) == 'string'
+      && isHaxeStringType(presentSource);
+    if ((!isPlainString && !isAcceptedWithoutCast(presentTarget, presentSource))
       || isAuthoredCast(expression, source))
       return false;
+    if (isPlainString)
+      return true;
     return switch source.expr {
       case TLocal(_) | TField(_, _) | TArray(_, _) | TCall(_, _)
         if (inAbstractImplementation && currentFieldName == '_new'):
@@ -2544,20 +2557,28 @@ private class TsBoundaryPlanBuilder {
   function carriesLiteralOnce(local: TVar): Bool {
     if (currentFieldExpression == null)
       return false;
-    var reads = 0;
-    var isLiteral = false;
+    if (literalLocalsField != currentFieldExpression) {
+      literalLocalsField = currentFieldExpression;
+      literalLocals = literalLocalsOf(currentFieldExpression);
+    }
+    return literalLocals.get(local.id) == 1;
+  }
+
+  /** The number of reads of each local that starts with a literal. */
+  static function literalLocalsOf(field: TypedExpr): Map<Int, Int> {
+    final reads = new Map<Int, Int>();
     function visitUse(expression: TypedExpr): Void
       switch expression.expr {
-        case TLocal(other) if (other.id == local.id):
-          reads++;
-        case TVar(other, value) if (value != null && other.id == local.id):
-          isLiteral = isLiteralChoice(value);
+        case TLocal(local) if (reads.exists(local.id)):
+          reads.set(local.id, reads.get(local.id) + 1);
+        case TVar(local, value) if (value != null && isLiteralChoice(value)):
+          reads.set(local.id, 0);
           visitUse(value);
         default:
           expression.iter(visitUse);
       }
-    visitUse(currentFieldExpression);
-    return isLiteral && reads == 1;
+    visitUse(field);
+    return reads;
   }
 
   static function isLiteralChoice(value: TypedExpr): Bool {
@@ -2701,8 +2722,12 @@ private class TsBoundaryPlanBuilder {
     var previous = '';
     var argumentDepth = -1;
     for (part in sourceTokens(text)) {
-      if (depth < castDepth && part != ')')
-        return false;
+      if (depth < castDepth && part != ')') {
+        // In `((cast value) : Href)`, the type check belongs to the cast.
+        if (part != ':')
+          return false;
+        castDepth = depth;
+      }
       switch part {
         case '(' | '[' | '{':
           depth++;
@@ -2734,7 +2759,7 @@ private class TsBoundaryPlanBuilder {
 
   /** The tokens of Haxe source text, without spaces and comments. */
   static function sourceTokens(text: String): Array<String> {
-    final token = ~/^(?:\s+|\/\/[^\n]*|\/\*(?:(?!\*\/)[\s\S])*\*\/|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\w+|\?[?.]|[\s\S])/;
+    final token = ~/^(?:\s+|\/\/[^\n]*|\/\*(?:(?!\*\/)[\s\S])*\*\/|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|~\/(?:[^\\\/]|\\[\s\S])*\/|\w+|\?[?.]|[\s\S])/;
     final tokens = [];
     var rest = text;
     while (rest.length > 0 && token.match(rest)) {

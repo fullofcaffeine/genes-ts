@@ -58,6 +58,23 @@ class Casts {
   public static function doubleParentheses(value: String): Href
     return ((cast value : Href));
 
+  public static function innerParentheses(value: String): Href
+    return ((cast value) : Href);
+
+  /** The text of a regular expression can hold a parenthesis or a quote. */
+  public static function regexParenthesis(value: String): Href
+    return (cast ~/\)/.replace(value, "") : Href);
+
+  public static function regexQuote(value: String): Href
+    return (cast ~/"/.replace(value, "") : Href);
+
+  public static function regexComment(value: String): Href
+    return (cast ~/\/\/[(]/g.replace(value, "") : Href);
+
+  /** TypeScript sees `string | number`, which a `string` does not accept. */
+  public static function stringOverride(value: HostText): Profile
+    return cast value.text;
+
   public static function choice(first: Bool, value: String): Href
     return cast(first ? value : "other" : String);
 

@@ -73,6 +73,12 @@ typedef OptionFields = {
 @:ts.type("import('override-host').Options")
 abstract Options(OptionFields) from OptionFields {}
 
+/** A host value that Haxe only sees as a `String`. */
+typedef HostText = {
+  @:ts.type("string | number")
+  final text: String;
+}
+
 /** Any type that `Href` does not accept without a cast. */
 class Other {
   public final name: String;

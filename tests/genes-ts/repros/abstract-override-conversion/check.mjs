@@ -39,6 +39,10 @@ assert.deepEqual(
     "typeCheckedGeneric",
     "typeCheckedTwice",
     "doubleParentheses",
+    "innerParentheses",
+    ...Array(6).fill(0).map((_, index) =>
+      ["regexParenthesis", "regexQuote", "regexComment"][index >> 1]),
+    "stringOverride",
     "choice",
     "inlineCall",
     "fromMacro",
@@ -51,6 +55,13 @@ assert.deepEqual(
 );
 assert.match(conversions, /return "\/x\/3";/);
 assert.match(conversions, /Conversions\.metadata = \{"title": "Title", "robots": "noindex"\}/);
+assert.deepEqual(
+  read("typescript/Started.ts").match(/Started\.\w+ = .*/g),
+  [
+    "Started.constructed = this1;",
+    "Started.casted = Register.unsafeCast<`/x/${string}`>(\"authored\");"
+  ]
+);
 const hosted = read("typescript/Hosted.ts");
 assert.match(hosted, /profile\("hours"\)/);
 assert.deepEqual(
@@ -98,6 +109,7 @@ const expectedErrors = {
     ["checkedCastInParentheses", "TS2322"],
     ["checkedChoice", "TS2322"],
     ["castToFromType", "TS2322"],
+    ["castToFromTypeTwice", "TS2322"],
     ["valuePosition", "TS2322"],
     ["callPosition", "TS2322"]
   ]
@@ -157,7 +169,7 @@ assert.equal(observed.reads, 1, "A cast must evaluate its value once");
 assert.equal(observed.same, true);
 assert.deepEqual(observed.values, [
   "/x/1", "/x/2", "/x/3", "/x/yes", "/x/4", "/x/5", "/x/home",
-  "a", "b", "f", "i", "jx", "k", "l", "n", "m", "/x/g", "h", "c/end", "d", "e", "/x/1"
+  "a", "b", "f", "i", "jx", "k", "l", "n", "o", "p", "q", "r", "s", "/x/start", "authored", "m", "/x/g", "h", "c/end", "d", "e", "/x/1"
 ]);
 console.log(
   "Abstract override conversions: plain values, author casts, rejected wrong values and both runtimes passed."
