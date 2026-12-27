@@ -4,10 +4,14 @@ import {createHash} from "node:crypto";
 import {
   copyFileSync,
   existsSync,
+  mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
-  rmSync
+  rmSync,
+  writeFileSync
 } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {SourceMapConsumer, type RawSourceMap} from "source-map";
@@ -1151,11 +1155,180 @@ for (const [define, diagnostic] of [
   );
 }
 
+/**
+ * Verifies genes-qfj0: derived `@:genes.moduleFunction` metadata added by
+ * `ReactAnalyzerFunctionMacro` uses Haxe's empty position so warm-server
+ * editor hover requests inside `@:genes.reactHook` and `@:genes.reactComponent`
+ * bodies never match the synthetic binding-name literal, while real locals
+ * still answer and `GENES-MODULE-FUNCTION-COLLISION-005` still points at the
+ * Hook's authored source line.
+ */
+async function assertDerivedModuleFunctionHoverAndCollision(): Promise<void> {
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), "genes-react-hover-"));
+  try {
+    const srcDir = path.join(tempRoot, "src/gaps");
+    mkdirSync(srcDir, {recursive: true});
+    const hoverSource = [
+      "package gaps;",
+      "",
+      "import genes.react.React.useState;",
+      "import genes.react.Element;",
+      "",
+      "@:genes.reactHook",
+      "function useCounter(initial: Int): Int {",
+      "  final count = useState(initial);",
+      "  return count.value;",
+      "}",
+      "",
+      "@:genes.reactComponent",
+      "function CounterView(props: {final label: String;}): Element {",
+      "  final text = props.label;",
+      "  return cast text;",
+      "}",
+      "",
+      "class HookHover {",
+      "  static function main() {",
+      "    trace(useCounter);",
+      "    trace(CounterView);",
+      "  }",
+      "}",
+      ""
+    ].join("\n");
+    const hoverFile = path.join(srcDir, "HookHover.hx");
+    writeFileSync(hoverFile, hoverSource, "utf8");
+
+    const collisionSource = [
+      "package gaps;",
+      "",
+      "import genes.react.React.useState;",
+      "",
+      "final useCounter = 1;",
+      "",
+      "class HookHolder {",
+      "  @:genes.reactHook",
+      "  public static function useCounter(initial: Int): Int {",
+      "    final count = useState(initial);",
+      "    return count.value;",
+      "  }",
+      "}",
+      "",
+      "class HookCollision {",
+      "  static function main() {",
+      "    trace(useCounter);",
+      "    trace(HookHolder.useCounter);",
+      "  }",
+      "}",
+      ""
+    ].join("\n");
+    const collisionFile = path.join(srcDir, "HookCollision.hx");
+    writeFileSync(collisionFile, collisionSource, "utf8");
+
+    const baseArgs = [
+      "-lib", "genes-ts",
+      "-cp", path.join(tempRoot, "src"),
+      "-main", "gaps.HookHover",
+      "-js", path.join(tempRoot, "out/index.tsx"),
+      "-D", "genes.ts",
+      "-D", "genes.ts.no_extension",
+      "--macro", "genes.react.ReactDiagnosticsMacro.install()",
+      "--no-output"
+    ];
+
+    const server = await OwnedHaxeCompilerServer.start(repositoryRoot);
+    server.installSignalCleanup();
+    try {
+      const warmup = await server.compile(baseArgs,
+        "genes-qfj0 warmup", 180_000, repositoryRoot);
+      strictEqual(warmup.code, 0, `${warmup.stdout}\n${warmup.stderr}`);
+
+      const hoverAt = async (offset: number, label: string) => {
+        const payload = JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "display/hover",
+          params: {file: hoverFile, offset}
+        });
+        const response = await server.compile(
+          [...baseArgs, "--display", payload],
+          `genes-qfj0 ${label}`, 180_000, repositoryRoot);
+        const combined = `${response.stdout}${response.stderr}`.trim();
+        const parsed = JSON.parse(combined) as {
+          result?: {
+            result?: {
+              item?: {kind?: string; args?: {name?: string}};
+            } | null;
+          };
+        };
+        return parsed.result?.result ?? null;
+      };
+
+      // Semicolon after `useState(initial)` inside `@:genes.reactHook`.
+      const hookSemicolon = hoverSource.indexOf("useState(initial);")
+        + "useState(initial)".length;
+      strictEqual(
+        await hoverAt(hookSemicolon, "hook empty hover"),
+        null,
+        "warm hover at semicolon inside @:genes.reactHook must not answer synthetic Literal"
+      );
+
+      // Local `count` inside `return count.value;`.
+      const hookCount = hoverSource.indexOf("return count.value;")
+        + "return ".length;
+      const countHover = await hoverAt(hookCount, "hook local hover");
+      ok(countHover !== null, "warm hover on local `count` must answer");
+      strictEqual(countHover.item?.kind, "Local");
+      strictEqual(countHover.item?.args?.name, "count");
+
+      // Semicolon after `props.label` inside `@:genes.reactComponent`.
+      const compSemicolon = hoverSource.indexOf("props.label;")
+        + "props.label".length;
+      strictEqual(
+        await hoverAt(compSemicolon, "component empty hover"),
+        null,
+        "warm hover at semicolon inside @:genes.reactComponent must not answer synthetic Literal"
+      );
+
+      // Local `text` inside `return cast text;`.
+      const compText = hoverSource.indexOf("return cast text;")
+        + "return cast ".length;
+      const textHover = await hoverAt(compText, "component local hover");
+      ok(textHover !== null, "warm hover on local `text` must answer");
+      strictEqual(textHover.item?.kind, "Local");
+      strictEqual(textHover.item?.args?.name, "text");
+    } finally {
+      await server.stop();
+    }
+
+    // Collision diagnostic must still report the Hook's source line, not `?:1:`.
+    const collisionResult = spawnSync("haxe", [
+      "-lib", "genes-ts",
+      "-cp", path.join(tempRoot, "src"),
+      "-main", "gaps.HookCollision",
+      "-js", path.join(tempRoot, "out-collision/index.tsx"),
+      "-D", "genes.ts",
+      "-D", "genes.ts.no_extension",
+      "--macro", "genes.react.ReactDiagnosticsMacro.install()"
+    ], {cwd: repositoryRoot, encoding: "utf8"});
+    const collisionOutput = `${collisionResult.stdout}${collisionResult.stderr}`;
+    strictEqual(collisionResult.status, 1,
+      `Hook collision fixture must fail\n${collisionOutput}`);
+    ok(collisionOutput.includes("GENES-MODULE-FUNCTION-COLLISION-005"),
+      `Hook collision must report GENES-MODULE-FUNCTION-COLLISION-005\n${collisionOutput}`);
+    const expectedLine = collisionSource.split("\n").findIndex(
+      (line) => line.includes("public static function useCounter(")) + 1;
+    ok(collisionOutput.includes(`HookCollision.hx:${expectedLine}:`),
+      `Hook collision must point at HookCollision.hx:${expectedLine}\n${collisionOutput}`);
+  } finally {
+    rmSync(tempRoot, {recursive: true, force: true});
+  }
+}
+
 assertListKeyDiagnostics();
 assertStandaloneListKeyPass();
 await assertListKeyWarmServer([listKeyBuild]);
 await assertListKeyWarmServer(
   buildWithoutAudit("list-keys-pass-warm", ...listKeyPass));
+await assertDerivedModuleFunctionHoverAndCollision();
 
 for (const [define, diagnostic, label] of [
   [undefined, "GTS-REACT-HOOK-002", "genes.react.React.useId"],
