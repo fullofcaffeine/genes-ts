@@ -21,6 +21,19 @@ This document specifically describes the **TypeScript source output mode** (enab
   - **Opt-in:** minimal runtime / “TS-first” mode (less Haxe runtime surface).
 - Provide optional authoring sugar for modern JS/TS patterns (e.g. `@:async` + `await(...)`).
 
+## Abstract class methods
+
+A caller with an abstract base type can call its retained abstract methods.
+For example, Haxe's `abstract public function identity<T>(value: T): T;`
+becomes `abstract identity<T>(value: T): T;` on a TypeScript `abstract class`.
+TypeScript checks the result type and rejects direct construction of the base.
+Only the subclass supplies the JavaScript method at runtime.
+
+`tests/TestAbstractClass.hx` exercises dispatch through the base type.
+`yarn test:focus -- typescript-full` also checks the emitted declarations.
+A strict TypeScript consumer must reject a numeric result assigned to a string,
+direct construction of the base and a concrete subclass missing its methods.
+
 ## Local generic functions
 
 Local Haxe functions retain their declared type parameters in TypeScript:

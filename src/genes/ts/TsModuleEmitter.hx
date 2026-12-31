@@ -1554,6 +1554,10 @@ class TsModuleEmitter extends JsModuleEmitter {
     emitComment(cl.doc);
     emitPos(cl.pos);
     writeTopLevelExport(TypeUtil.className(cl), false, export, true);
+    #if (haxe_ver >= 4.2)
+    if (cl.isAbstract)
+      write('abstract ');
+    #end
     write('class ');
     write(TypeUtil.className(cl));
     if (cl.params != null && cl.params.length > 0)
@@ -1574,7 +1578,7 @@ class TsModuleEmitter extends JsModuleEmitter {
           final isCyclic = checkCycles(TypeUtil.moduleTypeModule(t));
           // Preserve Genes' runtime semantics (especially cycle handling) by
           // always extending a `Register.inherits(...)` base class. We then cast
-          // to the concrete superclass type so TS can see inherited members.
+          // to the declared superclass type so TS can see inherited members.
           write('(');
           write(runtimeTypeAccessor(TypeUtil.registerType));
           write('.inherits(');
@@ -1583,7 +1587,15 @@ class TsModuleEmitter extends JsModuleEmitter {
           write(runtimeTypeAccessor(t));
           if (isCyclic)
             write(', true');
-          write(') as typeof ');
+          write(')');
+          #if (haxe_ver >= 4.2)
+          // The helper returns a concrete constructor. Widen it to an
+          // extend-only constructor before projecting an abstract parent:
+          // typeof Parent preserves its generics, statics and required methods.
+          if (ref.get().isAbstract)
+            write(' as (abstract new (...args: never[]) => object)');
+          #end
+          write(' as typeof ');
           write(runtimeTypeAccessor(t));
           write(')');
           if (superParams != null)
@@ -1745,8 +1757,13 @@ class TsModuleEmitter extends JsModuleEmitter {
       if (!shouldEmitClassMethod(cl, field))
         continue;
       switch field.kind {
-        case Constructor | Method
-          #if (haxe_ver >= 4.2) if (!field.isAbstract) #end:
+        #if (haxe_ver >= 4.2)
+        case Method if (field.isAbstract):
+          writeMemberNewline(field.doc != null);
+          emitComment(field.doc);
+          emitClassMethodSignatures(cl, field);
+        #end
+        case Constructor | Method:
           switch field.expr {
             case null:
             case {expr: TFunction(f)}:
@@ -1755,8 +1772,10 @@ class TsModuleEmitter extends JsModuleEmitter {
               #end
               writeMemberNewline(field.doc != null);
               emitComment(field.doc);
-              if (!field.kind.equals(Constructor) && field.overloads.length > 0)
-                emitClassMethodOverloadSignatures(cl, field);
+              if (!field.kind.equals(Constructor) && field.overloads.length > 0) {
+                emitClassMethodSignatures(cl, field);
+                writeNewline();
+              }
               emitPos(field.pos);
               final isAsync = field.meta != null
                 && (field.meta.has(':jsAsync') || field.meta.has('jsAsync'));
@@ -2318,7 +2337,7 @@ class TsModuleEmitter extends JsModuleEmitter {
   }
 
   /**
-   * Emits the consumer-visible overload declarations before one class method.
+   * Emits the bodyless declarations for an abstract or overloaded method.
    *
    * Why: Haxe stores `@:overload` call signatures beside one runtime method.
    * Printing only the canonical implementation type makes valid Haxe calls
@@ -2327,13 +2346,11 @@ class TsModuleEmitter extends JsModuleEmitter {
    * body would silently replace the others.
    *
    * What/How: every alternate signature followed by the canonical signature is
-   * printed as a body-less TypeScript overload. The single implementation is
-   * emitted immediately afterwards with a compatible union signature. The
-   * signatures come from typed `Module.Field.overloads` facts rather than being
-   * reconstructed from rendered strings.
+   * printed from the typed field facts. Concrete overloads share one following
+   * implementation. Abstract declarations let callers use the base type while
+   * leaving dispatch entirely to the subclass at runtime.
    */
-  function emitClassMethodOverloadSignatures(cl: ClassType,
-      field: GenesField): Void {
+  function emitClassMethodSignatures(cl: ClassType, field: GenesField): Void {
     final signatures = field.overloads.copy();
     signatures.push(field);
     var first = true;
@@ -2342,6 +2359,10 @@ class TsModuleEmitter extends JsModuleEmitter {
         writeNewline();
       first = false;
       emitPos(signature.pos);
+      #if (haxe_ver >= 4.2)
+      if (field.isAbstract)
+        write('abstract ');
+      #end
       if (field.isStatic)
         write('static ');
       emitMemberName(field.isStatic ? staticName(cl,
@@ -2353,7 +2374,6 @@ class TsModuleEmitter extends JsModuleEmitter {
       emitFieldFunctionReturnType(signature);
       write(';');
     }
-    writeNewline();
   }
 
   /**

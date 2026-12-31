@@ -195,6 +195,20 @@ mkdirSync(
 writeFileSync(
   path.join(repoRoot, "tests/genes-ts/full/out/nullish-consumer/consumer.ts"),
   [
+    // Check the declarations an external consumer receives. TestAbstractClass.hx
+    // separately exercises the same calls in generated source and at runtime.
+    'import {AbstractClass, ConcreteClass} from "../dist/tests/TestAbstractClass.js";',
+    "const base: AbstractClass = new ConcreteClass();",
+    "const text: string = base.foo();",
+    "const value: number = base.identity(37);",
+    "// @ts-expect-error the result keeps the type of the argument",
+    "const wrong: string = base.identity(37);",
+    "// @ts-expect-error only concrete subclasses can be constructed",
+    "new AbstractClass();",
+    "// @ts-expect-error a concrete subclass must supply the abstract methods",
+    "class Incomplete extends AbstractClass {}",
+    "void text; void value; void wrong;",
+    "",
     'import {NullishMatrix, type NullishMatrixShape} from "../dist/tests/nullish/NullishMatrix.js";',
     "const required = {nullable: null, undefinable: undefined} as const;",
     "const valid: NullishMatrixShape = {...required, typescriptOptional: undefined, optionalUndefinable: undefined};",
