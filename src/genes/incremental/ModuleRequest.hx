@@ -8474,6 +8474,10 @@ class ModuleRequest {
               + TypeTools.toString(TInst(item.t, item.params)));
           buffer.add(cls.isExtern ? ' extern' : '');
           buffer.add(cls.isInterface ? ' interface' : '');
+          #if (haxe_ver >= 4.2)
+          // A subclass in another module projects its parent's constructor.
+          buffer.add(cls.isAbstract ? ' abstract' : '');
+          #end
           buffer.add(cls.isFinal ? ' final' : '');
           buffer.add(cls.init != null ? ' init' : '');
           buffer.add(cls.meta.has(':generic') ? GENERIC_MARK : '');
@@ -8586,6 +8590,9 @@ class ModuleRequest {
       + TypeTools.toString(field.type));
     buffer.add(field.isPublic ? ' public' : '');
     buffer.add(field.isFinal ? ' final' : '');
+    #if (haxe_ver >= 4.2)
+    buffer.add(field.isAbstract ? ' abstract' : '');
+    #end
     buffer.add(field.isExtern ? ' extern' : '');
     buffer.add(field.params.length > 0 ? ' params='
       + paramsText(field.params) : '');

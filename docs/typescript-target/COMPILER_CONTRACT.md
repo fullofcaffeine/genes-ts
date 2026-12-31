@@ -33,6 +33,13 @@ Only the subclass supplies the JavaScript method at runtime.
 `yarn test:focus -- typescript-full` also checks the emitted declarations.
 A strict TypeScript consumer must reject a numeric result assigned to a string,
 direct construction of the base and a concrete subclass missing its methods.
+A closed string enum abstract keeps its literal alternatives in the declared
+argument and result even after Haxe removes the constants.
+
+Changing a parent class to abstract can change how a subclass in a different
+file extends it. The compiler server refuses a preview of the parent alone.
+`yarn test:compiler-server:module --only=abstract-parent` checks that refusal
+with source maps disabled and compares the next full build with a cold build.
 
 ## Local generic functions
 

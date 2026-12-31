@@ -33,6 +33,7 @@ import genes.TemplateLiteralPlan.TemplateLiteralIntent;
 import genes.JsonTypeSupport;
 import genes.ModuleFunctionPlan.ModuleFunctionEntry;
 import genes.CallableSignaturePlan;
+import genes.ts.SignatureCache.CachedSig;
 import genes.ts.TsBoundaryPlan.TsRuntimeByteCacheRead;
 import genes.ts.TsBoundaryPlan.TsRuntimeByteCacheReadAction;
 import genes.ts.TsIndexedAccessPlan.TsIndexedReceiverProjection;
@@ -1761,7 +1762,8 @@ class TsModuleEmitter extends JsModuleEmitter {
         case Method if (field.isAbstract):
           writeMemberNewline(field.doc != null);
           emitComment(field.doc);
-          emitClassMethodSignatures(cl, field);
+          emitClassMethodSignatures(cl, field,
+            SignatureCache.getSig(cl, field.isStatic, field.name));
         #end
         case Constructor | Method:
           switch field.expr {
@@ -2350,7 +2352,8 @@ class TsModuleEmitter extends JsModuleEmitter {
    * implementation. Abstract declarations let callers use the base type while
    * leaving dispatch entirely to the subclass at runtime.
    */
-  function emitClassMethodSignatures(cl: ClassType, field: GenesField): Void {
+  function emitClassMethodSignatures(cl: ClassType, field: GenesField,
+      ?canonical: CachedSig): Void {
     final signatures = field.overloads.copy();
     signatures.push(field);
     var first = true;
@@ -2369,9 +2372,12 @@ class TsModuleEmitter extends JsModuleEmitter {
         field) : moduleFieldName(field));
       emitMethodTypeParams(signature);
       write('(');
-      emitFunctionTypeArguments(signature.type);
+      // The cache holds the declared method, never an alternate overload.
+      // Its enum literals may already have disappeared from the late type.
+      final captured = signature == field ? canonical : null;
+      emitFunctionTypeArguments(signature.type, captured);
       write('): ');
-      emitFieldFunctionReturnType(signature);
+      emitFieldFunctionReturnType(signature, captured);
       write(';');
     }
   }
@@ -2569,13 +2575,29 @@ class TsModuleEmitter extends JsModuleEmitter {
     }
   }
 
-  function emitFieldFunctionReturnType(field: GenesField): Void {
+  /** Use the same pre-DCE result type for method bodies and declarations. */
+  function emitCapturedReturnType(captured: Null<CachedSig>): Bool {
+    if (captured == null)
+      return false;
+    if (captured.retTsType != null)
+      write(captured.retTsType);
+    else if (captured.retSourceType != null)
+      TypeEmitter.emitCapturedSourceType(this, captured.retSourceType);
+    else
+      return false;
+    return true;
+  }
+
+  function emitFieldFunctionReturnType(field: GenesField,
+      ?captured: CachedSig): Void {
     final returnOverride = extractStringMeta(field.meta,
       ':ts.returnType') ?? extractStringMeta(field.meta, ':genes.returnType');
     if (returnOverride != null) {
       write(returnOverride);
       return;
     }
+    if (emitCapturedReturnType(captured))
+      return;
     switch field.type {
       case TFun(_, result):
         emitType(result);
@@ -5398,14 +5420,8 @@ class TsModuleEmitter extends JsModuleEmitter {
     }
     final cachedSig = (currentClass != null) ? SignatureCache.getSig(currentClass,
       field.isStatic, field.name) : null;
-    if (cachedSig != null && cachedSig.retTsType != null) {
-      write(cachedSig.retTsType);
+    if (emitCapturedReturnType(cachedSig))
       return;
-    }
-    if (cachedSig != null && cachedSig.retSourceType != null) {
-      TypeEmitter.emitCapturedSourceType(this, cachedSig.retSourceType);
-      return;
-    }
 
     if (currentClass != null && currentClass.module == 'haxe.Exception'
       && currentClass.name == 'Exception') {
@@ -5552,20 +5568,29 @@ class TsModuleEmitter extends JsModuleEmitter {
     writeNewline();
   }
 
-  function emitFunctionTypeArguments(type: Type) {
+  function emitFunctionTypeArguments(type: Type, ?captured: CachedSig) {
     switch type {
       case TFun(args, _):
+        final cachedArgs = captured != null
+          && captured.args.length == args.length ? captured.args : null;
         final noOptionalUntil = TypeUtil.lastRequiredParameterIndex(args);
         for (i in joinIt(0...args.length, write.bind(', '))) {
           final arg = args[i];
+          final cached = cachedArgs == null ? null : cachedArgs[i];
           if (genes.util.TypeUtil.isRest(arg.t))
             write('...');
           emitLocalIdent(arg.name != "" ? arg.name : 'arg');
-          final nullish = NullishContract.forParameter(arg.t, arg.opt && i > noOptionalUntil);
+          final sourceType = cached == null ? null : cached.sourceType;
+          final nullish = NullishContract.forParameter(sourceType ?? arg.t, arg.opt && i > noOptionalUntil);
           if (nullish.emitOptionalSyntax)
             write('?');
           write(': ');
-          emitType(nullish.emittedType);
+          if (cached != null && cached.tsType != null)
+            write(cached.tsType);
+          else if (sourceType != null)
+            TypeEmitter.emitCapturedSourceType(this, nullish.emittedType);
+          else
+            emitType(nullish.emittedType);
         }
       default:
     }
