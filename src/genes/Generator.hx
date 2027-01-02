@@ -2061,6 +2061,8 @@ class Generator {
         || LibraryProfile.isEnabled()) {
         genes.PublicSurface.install();
         genes.ts.SignatureCache.install();
+      } else {
+        genes.PublicSurface.installInterfaces();
       }
       if (!alreadyInstalled)
         Context.onAfterTyping(_ -> AfterTypingPasses.beginWaveUnwrap());

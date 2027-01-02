@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "types": ["node", "react", "react-dom"],
+    "declaration": true,
+    "sourceMap": true,
+    "rootDir": "./out/hyphenated-props/ts/src-gen",
+    "outDir": "./out/hyphenated-props/ts/dist",
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": false,
+    "jsx": "react-jsx"
+  },
+  "include": [
+    "out/hyphenated-props/ts/src-gen/**/*.ts",
+    "out/hyphenated-props/ts/src-gen/**/*.tsx"
+  ]
+}

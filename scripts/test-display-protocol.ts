@@ -550,6 +550,29 @@ const authoredQuestions: ReadonlyArray<Question> = [
     check: expectNoAnswer
   },
   {
+    name: "hover on an undeclared aria name of a component",
+    method: "display/hover",
+    marker: "<Badge label={greeting} aria-label={greeting} />",
+    edit: {
+      from: "<Badge label={greeting} />",
+      to: "<Badge label={greeting} aria-label={greeting} />"
+    },
+    cursor: 28,
+    check: expectNoAnswer
+  },
+  {
+    name: "hover on the value of an undeclared aria name of a component",
+    method: "display/hover",
+    marker: "aria-label={greeting}",
+    edit: {
+      from: "<Badge label={greeting} />",
+      to: "<Badge label={greeting} aria-label={greeting} />"
+    },
+    cursor: 14,
+    check: expectHover("Local", "greeting", "String", "aria-label={greeting}",
+      "greeting")
+  },
+  {
     name: "hover between attributes",
     method: "display/hover",
     marker: "<Badge label={greeting}  />",

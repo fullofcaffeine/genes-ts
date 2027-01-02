@@ -1,0 +1,11 @@
+-lib genes-ts
+
+# The same tags in classic JavaScript output.
+-cp tests/genes-ts/snapshot/react/hyphenated-props
+--main HyphenatedPropsMain
+
+-js tests/genes-ts/snapshot/react/out/hyphenated-props/classic/index.js
+-D genes.react.inline_markup
+-D js-es=6
+
+-dce full

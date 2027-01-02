@@ -24,6 +24,20 @@ typedef NativeFieldProps = {
   final ariaControls: String;
 }
 
+/** A list is not a value that any `data-*` attribute accepts. */
+typedef WrongDataSpreadProps = {
+  final label: String;
+  @:native("data-rows")
+  final dataRows: Array<String>;
+}
+
+/** Without `@:ts.optional`, Haxe gives the absent field the type `Null<T>`. */
+typedef OptionalDataSpreadProps = {
+  @:optional
+  @:native("data-id")
+  final dataId: String;
+}
+
 typedef TextChildProps = {
   final children: String;
 }
@@ -422,6 +436,44 @@ class Negative {
     final value = <Button label="Save" label="Again" />;
     #elseif hxx_negative_native_component_wrong
     final value = <NativeField aria-controls={42} />;
+    #elseif hxx_negative_hyphenated_value
+    final wrong = {text: "not a string, number or Boolean"};
+    final value = <Button label="Save" aria-label={wrong} />;
+    #elseif hxx_negative_hyphenated_null
+    // The same rule as for `<button aria-label={null}>`.
+    final value = <Button label="Save" aria-label={null} />;
+    #elseif hxx_negative_hyphenated_nullable
+    final maybe: Null<String> = null;
+    final value = <Button label="Save" aria-label={maybe} />;
+    #elseif hxx_negative_hyphenated_optional_spread
+    final props: OptionalDataSpreadProps = {};
+    final value = <Button label="Save" {...props} />;
+    #elseif hxx_negative_hyphenated_callback
+    final value = <Button label="Save" data-run={requiresValue} />;
+    #elseif hxx_negative_hyphenated_other_family
+    final value = <Button label="Save" x-label="wrong" />;
+    #elseif hxx_negative_hyphenated_camel_case
+    final value = <Button label="Save" ariaLabel="wrong" />;
+    #elseif hxx_negative_hyphenated_twice
+    final value = <Button label="Save" data-id="1" data-id="2" />;
+    #elseif hxx_negative_hyphenated_declared_twice
+    final props: NativeFieldProps = {ariaControls: "again"};
+    final value = <NativeField aria-controls="panel" {...props} />;
+    #elseif hxx_negative_hyphenated_declared_missing
+    final value = <NativeField aria-label="no replacement for aria-controls" />;
+    #elseif hxx_negative_hyphenated_spread
+    final props: WrongDataSpreadProps = {label: "Save", dataRows: ["1"]};
+    final value = <Button {...props} />;
+    #elseif hxx_negative_hyphenated_all_providers
+    final value = <Button label="Save" data-count="1" />;
+    #elseif hxx_positive_hyphenated_all_providers
+    final value = <Button label="Save" data-count={1} aria-label="one" />;
+    #elseif hxx_negative_hyphenated_no_contract
+    // This component is extern, so the fixture has no intrinsic tag here. The
+    // provider of this case declares none.
+    final value = <ExactElementComponent aria-label="untyped" />;
+    #elseif hxx_negative_hyphenated_provider_prefix
+    final value = <Button label="Save" qa-id="1" />;
     #elseif hxx_negative_unexpected_child
     final value = <Button label="Save">wrong</Button>;
     #elseif hxx_negative_wrong_child

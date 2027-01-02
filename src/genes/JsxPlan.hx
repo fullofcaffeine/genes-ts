@@ -615,6 +615,7 @@ class JsxPlan {
     final pos: Position;
   }> = [];
   final requiredNestedChildren = new ObjectMap<TypedExpr, Bool>();
+  final undeclaredAttributesByTag = new ObjectMap<TypedExpr, Array<String>>();
   var intentCount = 0;
   var dynamicIntrinsic = false;
   var collectingCarrierUses = false;
@@ -715,6 +716,21 @@ class JsxPlan {
     return requiredNestedChildren.exists(tagExpression(tag));
   }
 
+  /**
+   * Returns the `aria-*` and `data-*` names that a component tag sets although
+   * the component does not declare them, in source order.
+   *
+   * Why: TypeScript accepts such a name in JSX syntax without a check. The
+   * property object of `createElement` has no such rule, so there TypeScript
+   * reports a name that the component's props type does not have. HXX has
+   * already checked the names and their values, so the createElement printer
+   * needs only the list to give TypeScript a complete props type.
+   */
+  public function undeclaredAttributes(tag: JsxTagIntent): Array<String> {
+    final names = undeclaredAttributesByTag.get(tagExpression(tag));
+    return names == null ? [] : names;
+  }
+
   public static function build(module: Module): JsxPlan {
     final plan = new JsxPlan();
     if (!hasAnyJsxMarker(module))
@@ -767,6 +783,13 @@ class JsxPlan {
         switch intent {
           case ElementIntent(tag, _, _, _):
             plan.requiredNestedChildren.set(tagExpression(tag), true);
+          default:
+        }
+      if (validation.undeclaredAttributes.length > 0)
+        switch intent {
+          case ElementIntent(tag, _, _, _):
+            plan.undeclaredAttributesByTag.set(tagExpression(tag),
+              validation.undeclaredAttributes);
           default:
         }
       plan.intentCount++;

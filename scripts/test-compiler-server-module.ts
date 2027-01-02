@@ -427,6 +427,8 @@ type Group = {
    * (genes-f8vc.14.7).
    */
   readonly dce?: "std" | "full";
+  /** Omit debug maps to isolate a type change from source position changes. */
+  readonly sourceMaps?: boolean;
   /** The `--main` class of the full requests; `mr.Main` when not given. */
   readonly main?: string;
   /**
@@ -6027,6 +6029,26 @@ function holderReviewGroups(): ReadonlyArray<Group> {
 
 const groups: ReadonlyArray<Group> = [
   { name: "base", steps: baseSteps },
+  {
+    // Panel extends Base in a different file. A preview of Base alone cannot
+    // update the constructor type used by the generated Panel.
+    name: "abstract-parent",
+    // Keep the method in both requests. Otherwise Haxe adds @:keep only
+    // when typing the subclass override in the full build.
+    files: {
+      "mr/Base.hx": readFileSync(path.join(template, "src/mr/Base.hx"), "utf8")
+        .replace("public function describe", "@:keep public function describe")
+    },
+    sourceMaps: false,
+    steps: [
+      {
+        id: "make the parent abstract without changing any member",
+        apply: () => edit("Base.hx", "class Base {", "abstract class Base {"),
+        module: "mr.Base",
+        expect: "public-shape-changed"
+      }
+    ]
+  },
   ...sameBytesGroups(),
   ...chainGroups(),
   ...stdGroups(),
@@ -6931,6 +6953,7 @@ function folder(name: string): string {
 
 let groupArgs: ReadonlyArray<string> = [];
 let groupDce: "std" | "full" = "full";
+let groupSourceMaps = true;
 let groupMain = "mr.Main";
 /** `Group.programRoots` of the running group; a step may change it (a changed include argument). */
 let groupProgramRoots: ReadonlyArray<string> = [];
@@ -6976,7 +6999,7 @@ function commonArguments(program = false): string[] {
     "-cp", groupRelativeClassPath ? "src" : path.join(workspace, "src"),
     "-D", "js-es=6",
     "-dce", groupDce,
-    "-debug",
+    ...(groupSourceMaps ? ["-debug"] : []),
     "-D", "genes.ts",
     "-D", `genes.source_map_root=${tempRoot}`,
     ...groupArgs,
@@ -7354,6 +7377,7 @@ function prepare(group: Group): void {
   }
   groupArgs = group.extraArgs ?? [];
   groupDce = group.dce ?? "full";
+  groupSourceMaps = group.sourceMaps ?? true;
   groupMain = group.main ?? "mr.Main";
   groupArgsBeforeGenes = group.argsBeforeGenes ?? [];
   groupProgramRoots = group.programRoots ?? [];

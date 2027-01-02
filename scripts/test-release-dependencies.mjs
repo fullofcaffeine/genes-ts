@@ -111,8 +111,8 @@ console.log('Dependency compatibility passed: installed URI resolution, the HTTP
 // eslint and its config loaders call Minimatch; rimraf calls glob.
 for (const consumer of ['eslint', '@eslint/config-array', '@eslint/eslintrc', 'rimraf']) {
   const fromConsumer = createRequire(require.resolve(consumer));
-  assert.equal(fromConsumer('minimatch/package.json').version, '11.0.10', consumer);
-  assert.equal(fromConsumer('glob/package.json').version, '14.0.6', consumer);
+  assert.equal(fromConsumer('minimatch/package.json').version, '11.0.26', consumer);
+  assert.equal(fromConsumer('glob/package.json').version, '15.0.14', consumer);
 }
 const minimatch = createRequire(require.resolve('eslint'))('minimatch');
 const {Minimatch} = minimatch;
@@ -144,7 +144,7 @@ assert.doesNotThrow(() => qs.stringify({a:[{toString:'x'}]}, {arrayFormat:'comma
 
 // The tooling release scripts list archives with tar.
 const tar = require('tar');
-assert.equal(require('tar/package.json').version, '8.0.5', 'direct root tar');
+assert.equal(require('tar/package.json').version, '8.2.2', 'direct root tar');
 const tarFixtureRoot = mkdtempSync(join(tmpdir(), 'genes-tar-'));
 try {
   mkdirSync(join(tarFixtureRoot, 'package'));

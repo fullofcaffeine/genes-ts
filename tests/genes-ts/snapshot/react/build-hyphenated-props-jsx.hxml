@@ -1,0 +1,11 @@
+-lib genes-ts
+
+# The same tags as JSX in JavaScript, without types.
+-cp tests/genes-ts/snapshot/react/hyphenated-props
+--main HyphenatedPropsMain
+
+-js tests/genes-ts/snapshot/react/out/hyphenated-props/jsx/src-gen/index.jsx
+-D genes.react.inline_markup
+-D js-es=6
+
+-dce full

@@ -46,11 +46,11 @@ typedef ClassParts = {
  * are never printed come sorted at the end (see "Order" below):
  *
  * - the declaration key;
- * - a class: parent class and interface names, `extern`, `interface`, whether
+ * - a class: parent class and interface names, `extern`, `interface`, `abstract`, whether
  *   `__init__` exists, the constructor with its metadata, and for each kept
  *   field its name, its full kind (read access, write access, method kind;
  *   dead-code elimination changes the access kind of a property when it
- *   removes an accessor), whether it is public, its metadata, and the
+ *   removes an accessor), whether it is public or abstract, its metadata, and the
  *   metadata of each overload signature;
  * - an enum: `extern`, the constructor names in order, each with its metadata;
  * - a typedef or abstract: the key;
@@ -397,6 +397,10 @@ class ModuleFingerprint {
       buffer.add(' extern');
     if (cls.isInterface)
       buffer.add(' interface');
+    #if (haxe_ver >= 4.2)
+    if (cls.isAbstract)
+      buffer.add(' abstract');
+    #end
     if (cls.init != null)
       buffer.add(' init');
     final read = parts != null ? parts : classParts(cls);
@@ -862,6 +866,10 @@ class ModuleFingerprint {
     addFieldKind(buffer, field.kind);
     if (field.isPublic)
       buffer.add(' public');
+    #if (haxe_ver >= 4.2)
+    if (field.isAbstract)
+      buffer.add(' abstract');
+    #end
     addMeta(buffer, field.meta);
     addConstraintText(buffer, field.params);
     addAnonymousText(buffer, field.type);

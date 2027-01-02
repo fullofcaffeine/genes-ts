@@ -10,6 +10,7 @@ import haxe.macro.TypedExprTools;
 import sys.FileSystem;
 import sys.io.File;
 import genes.AfterTypingPasses.AfterTypingClass;
+import genes.PublicSurface;
 import genes.incremental.GenerationCache.CachedModule;
 import genes.incremental.HaxeArguments.HaxeArgument;
 import genes.incremental.IncrementalRequest;
@@ -3227,11 +3228,17 @@ class ModuleRequest {
    * reads only the surfaces of its own classes and of their parents and
    * interfaces, which the walk still captures. The audit passed for a kept
    * class in an earlier request.
+   *
+   * An interface keeps the `publicSurface` pass. The HXX checker reads the
+   * props interface of a component of any module, and a capture on first use
+   * comes after dead-code elimination, which removes unread fields.
    */
   public static function skipsClassPass(pass: String,
       current: AfterTypingClass, types: Array<ModuleType>): Bool {
     final module = target();
     if (module == null || SKIPPED_PASSES.indexOf(pass) < 0)
+      return false;
+    if (current.type.isInterface && pass == PublicSurface.PASS)
       return false;
     final stamp = current.stamp;
     if (stamp == null || stamp.arrival != Kept || current.type.module == module)
@@ -8635,6 +8642,10 @@ class ModuleRequest {
               + TypeTools.toString(TInst(item.t, item.params)));
           buffer.add(cls.isExtern ? ' extern' : '');
           buffer.add(cls.isInterface ? ' interface' : '');
+          #if (haxe_ver >= 4.2)
+          // A subclass in another module projects its parent's constructor.
+          buffer.add(cls.isAbstract ? ' abstract' : '');
+          #end
           buffer.add(cls.isFinal ? ' final' : '');
           buffer.add(cls.init != null ? ' init' : '');
           buffer.add(cls.meta.has(':generic') ? GENERIC_MARK : '');
@@ -8747,6 +8758,9 @@ class ModuleRequest {
       + TypeTools.toString(field.type));
     buffer.add(field.isPublic ? ' public' : '');
     buffer.add(field.isFinal ? ' final' : '');
+    #if (haxe_ver >= 4.2)
+    buffer.add(field.isAbstract ? ' abstract' : '');
+    #end
     buffer.add(field.isExtern ? ' extern' : '');
     buffer.add(field.params.length > 0 ? ' params='
       + paramsText(field.params) : '');

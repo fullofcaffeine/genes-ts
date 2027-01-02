@@ -33,6 +33,7 @@ import genes.TemplateLiteralPlan.TemplateLiteralIntent;
 import genes.JsonTypeSupport;
 import genes.ModuleFunctionPlan.ModuleFunctionEntry;
 import genes.CallableSignaturePlan;
+import genes.ts.SignatureCache.CachedSig;
 import genes.ts.TsBoundaryPlan.TsRuntimeByteCacheRead;
 import genes.ts.TsBoundaryPlan.TsRuntimeByteCacheReadAction;
 import genes.ts.TsIndexedAccessPlan.TsIndexedReceiverProjection;
@@ -1308,12 +1309,14 @@ class TsModuleEmitter extends JsModuleEmitter {
     // overrides an earlier optional spread value.
     final childrenBelongInProps = jsxPlan != null
       && jsxPlan.nestedChildrenSupplyRequiredProperty(tag);
+    final undeclared = jsxPlan == null ? [] : jsxPlan.undeclaredAttributes(tag);
     write(runtime);
     write('.createElement');
-    if (functionPropsType != null) {
+    if (functionPropsType != null || undeclared.length > 0) {
       write('<');
-      // The JSX plan retains this exact Haxe specialization before DCE.
-      TypeEmitter.emitCapturedSourceType(this, functionPropsType);
+      emitComponentPropsType(runtime, tag, functionPropsType);
+      if (undeclared.length > 0)
+        emitUndeclaredAttributesType(undeclared);
       write('>');
     }
     write('(');
@@ -1393,6 +1396,27 @@ class TsModuleEmitter extends JsModuleEmitter {
       return;
     write(' satisfies ');
     write('(');
+    emitComponentPropsType(runtime, tag, functionPropsType);
+    // React's `key` belongs to Attributes rather than a component's ordinary
+    // property object. HXX validates it separately and createElement accepts
+    // the same intersection, matching JSX syntax without widening other props.
+    write(' & ');
+    write(runtime);
+    write('.Attributes');
+    // In TSX, TypeScript allows `data-*` / `aria-*` attributes by default.
+    // In low-level `createElement(...)` mode, we add explicit mapped types so
+    // real-world attributes don't get blocked by excess property checks. For a
+    // component that does not declare them, `createElement` itself needs the
+    // names too; see `emitUndeclaredAttributesType`.
+    write(' & { [K in `data-$${string}`]?: string | number | boolean | null | undefined }');
+    write(' & { [K in `aria-$${string}`]?: string | number | boolean | null | undefined }');
+    write(')');
+    write(')');
+  }
+
+  /** Prints the props type of a tag, without the attributes that React adds. */
+  function emitComponentPropsType(runtime: String, tag: JsxTagIntent,
+      functionPropsType: Null<Type>): Void {
     if (functionPropsType == null) {
       write(runtime);
       // React treats `ref` as a checked property of intrinsic elements and,
@@ -1407,19 +1431,31 @@ class TsModuleEmitter extends JsModuleEmitter {
       // The JSX plan retains this exact Haxe specialization before DCE.
       TypeEmitter.emitCapturedSourceType(this, functionPropsType);
     }
-    // React's `key` belongs to Attributes rather than a component's ordinary
-    // property object. HXX validates it separately and createElement accepts
-    // the same intersection, matching JSX syntax without widening other props.
-    write(' & ');
-    write(runtime);
-    write('.Attributes');
-    // In TSX, TypeScript allows `data-*` / `aria-*` attributes by default.
-    // In low-level `createElement(...)` mode, we add explicit mapped types so
-    // real-world attributes don't get blocked by excess property checks.
-    write(' & { [K in `data-$${string}`]?: string | number | boolean | null | undefined }');
-    write(' & { [K in `aria-$${string}`]?: string | number | boolean | null | undefined }');
-    write(')');
-    write(')');
+  }
+
+  /**
+   * Adds `aria-*` and `data-*` names that the component does not declare to the
+   * props type argument of `createElement`.
+   *
+   * Why: without an explicit argument, TypeScript infers the props type from
+   * the component alone. It then rejects the extra names in the property
+   * object, although it accepts them in JSX syntax. It also rejects a spread
+   * that shares no name with a component whose props are all optional.
+   *
+   * What: `createElement<P & Partial<Record<"aria-label", ...>>>(Button, ...)`.
+   * This is a check and not a cast: TypeScript still proves that the component
+   * accepts the wider props type. That holds because each added name is
+   * optional.
+   *
+   * How: the names are listed one by one, so the argument allows only names
+   * that the tag sets. The value type is the one that the `satisfies` check
+   * after the property object uses for these two families.
+   */
+  function emitUndeclaredAttributesType(names: Array<String>): Void {
+    write(' & Partial<Record<');
+    for (name in join(names, write.bind(' | ')))
+      emitString(name);
+    write(', string | number | boolean | null | undefined>>');
   }
 
   /**
@@ -1519,6 +1555,10 @@ class TsModuleEmitter extends JsModuleEmitter {
     emitComment(cl.doc);
     emitPos(cl.pos);
     writeTopLevelExport(TypeUtil.className(cl), false, export, true);
+    #if (haxe_ver >= 4.2)
+    if (cl.isAbstract)
+      write('abstract ');
+    #end
     write('class ');
     write(TypeUtil.className(cl));
     if (cl.params != null && cl.params.length > 0)
@@ -1539,7 +1579,7 @@ class TsModuleEmitter extends JsModuleEmitter {
           final isCyclic = checkCycles(TypeUtil.moduleTypeModule(t));
           // Preserve Genes' runtime semantics (especially cycle handling) by
           // always extending a `Register.inherits(...)` base class. We then cast
-          // to the concrete superclass type so TS can see inherited members.
+          // to the declared superclass type so TS can see inherited members.
           write('(');
           write(runtimeTypeAccessor(TypeUtil.registerType));
           write('.inherits(');
@@ -1548,7 +1588,15 @@ class TsModuleEmitter extends JsModuleEmitter {
           write(runtimeTypeAccessor(t));
           if (isCyclic)
             write(', true');
-          write(') as typeof ');
+          write(')');
+          #if (haxe_ver >= 4.2)
+          // The helper returns a concrete constructor. Widen it to an
+          // extend-only constructor before projecting an abstract parent:
+          // typeof Parent preserves its generics, statics and required methods.
+          if (ref.get().isAbstract)
+            write(' as (abstract new (...args: never[]) => object)');
+          #end
+          write(' as typeof ');
           write(runtimeTypeAccessor(t));
           write(')');
           if (superParams != null)
@@ -1710,8 +1758,14 @@ class TsModuleEmitter extends JsModuleEmitter {
       if (!shouldEmitClassMethod(cl, field))
         continue;
       switch field.kind {
-        case Constructor | Method
-          #if (haxe_ver >= 4.2) if (!field.isAbstract) #end:
+        #if (haxe_ver >= 4.2)
+        case Method if (field.isAbstract):
+          writeMemberNewline(field.doc != null);
+          emitComment(field.doc);
+          emitClassMethodSignatures(cl, field,
+            SignatureCache.getSig(cl, field.isStatic, field.name));
+        #end
+        case Constructor | Method:
           switch field.expr {
             case null:
             case {expr: TFunction(f)}:
@@ -1720,8 +1774,10 @@ class TsModuleEmitter extends JsModuleEmitter {
               #end
               writeMemberNewline(field.doc != null);
               emitComment(field.doc);
-              if (!field.kind.equals(Constructor) && field.overloads.length > 0)
-                emitClassMethodOverloadSignatures(cl, field);
+              if (!field.kind.equals(Constructor) && field.overloads.length > 0) {
+                emitClassMethodSignatures(cl, field);
+                writeNewline();
+              }
               emitPos(field.pos);
               final isAsync = field.meta != null
                 && (field.meta.has(':jsAsync') || field.meta.has('jsAsync'));
@@ -2283,7 +2339,7 @@ class TsModuleEmitter extends JsModuleEmitter {
   }
 
   /**
-   * Emits the consumer-visible overload declarations before one class method.
+   * Emits the bodyless declarations for an abstract or overloaded method.
    *
    * Why: Haxe stores `@:overload` call signatures beside one runtime method.
    * Printing only the canonical implementation type makes valid Haxe calls
@@ -2292,13 +2348,12 @@ class TsModuleEmitter extends JsModuleEmitter {
    * body would silently replace the others.
    *
    * What/How: every alternate signature followed by the canonical signature is
-   * printed as a body-less TypeScript overload. The single implementation is
-   * emitted immediately afterwards with a compatible union signature. The
-   * signatures come from typed `Module.Field.overloads` facts rather than being
-   * reconstructed from rendered strings.
+   * printed from the typed field facts. Concrete overloads share one following
+   * implementation. Abstract declarations let callers use the base type while
+   * leaving dispatch entirely to the subclass at runtime.
    */
-  function emitClassMethodOverloadSignatures(cl: ClassType,
-      field: GenesField): Void {
+  function emitClassMethodSignatures(cl: ClassType, field: GenesField,
+      ?canonical: CachedSig): Void {
     final signatures = field.overloads.copy();
     signatures.push(field);
     var first = true;
@@ -2307,18 +2362,24 @@ class TsModuleEmitter extends JsModuleEmitter {
         writeNewline();
       first = false;
       emitPos(signature.pos);
+      #if (haxe_ver >= 4.2)
+      if (field.isAbstract)
+        write('abstract ');
+      #end
       if (field.isStatic)
         write('static ');
       emitMemberName(field.isStatic ? staticName(cl,
         field) : moduleFieldName(field));
       emitMethodTypeParams(signature);
       write('(');
-      emitFunctionTypeArguments(signature.type);
+      // The cache holds the declared method, never an alternate overload.
+      // Its enum literals may already have disappeared from the late type.
+      final captured = signature == field ? canonical : null;
+      emitFunctionTypeArguments(signature.type, captured);
       write('): ');
-      emitFieldFunctionReturnType(signature);
+      emitFieldFunctionReturnType(signature, captured);
       write(';');
     }
-    writeNewline();
   }
 
   /**
@@ -2514,13 +2575,29 @@ class TsModuleEmitter extends JsModuleEmitter {
     }
   }
 
-  function emitFieldFunctionReturnType(field: GenesField): Void {
+  /** Use the same pre-DCE result type for method bodies and declarations. */
+  function emitCapturedReturnType(captured: Null<CachedSig>): Bool {
+    if (captured == null)
+      return false;
+    if (captured.retTsType != null)
+      write(captured.retTsType);
+    else if (captured.retSourceType != null)
+      TypeEmitter.emitCapturedSourceType(this, captured.retSourceType);
+    else
+      return false;
+    return true;
+  }
+
+  function emitFieldFunctionReturnType(field: GenesField,
+      ?captured: CachedSig): Void {
     final returnOverride = extractStringMeta(field.meta,
       ':ts.returnType') ?? extractStringMeta(field.meta, ':genes.returnType');
     if (returnOverride != null) {
       write(returnOverride);
       return;
     }
+    if (emitCapturedReturnType(captured))
+      return;
     switch field.type {
       case TFun(_, result):
         emitType(result);
@@ -5352,14 +5429,8 @@ class TsModuleEmitter extends JsModuleEmitter {
     }
     final cachedSig = (currentClass != null) ? SignatureCache.getSig(currentClass,
       field.isStatic, field.name) : null;
-    if (cachedSig != null && cachedSig.retTsType != null) {
-      write(cachedSig.retTsType);
+    if (emitCapturedReturnType(cachedSig))
       return;
-    }
-    if (cachedSig != null && cachedSig.retSourceType != null) {
-      TypeEmitter.emitCapturedSourceType(this, cachedSig.retSourceType);
-      return;
-    }
 
     if (currentClass != null && currentClass.module == 'haxe.Exception'
       && currentClass.name == 'Exception') {
@@ -5506,20 +5577,29 @@ class TsModuleEmitter extends JsModuleEmitter {
     writeNewline();
   }
 
-  function emitFunctionTypeArguments(type: Type) {
+  function emitFunctionTypeArguments(type: Type, ?captured: CachedSig) {
     switch type {
       case TFun(args, _):
+        final cachedArgs = captured != null
+          && captured.args.length == args.length ? captured.args : null;
         final noOptionalUntil = TypeUtil.lastRequiredParameterIndex(args);
         for (i in joinIt(0...args.length, write.bind(', '))) {
           final arg = args[i];
+          final cached = cachedArgs == null ? null : cachedArgs[i];
           if (genes.util.TypeUtil.isRest(arg.t))
             write('...');
           emitLocalIdent(arg.name != "" ? arg.name : 'arg');
-          final nullish = NullishContract.forParameter(arg.t, arg.opt && i > noOptionalUntil);
+          final sourceType = cached == null ? null : cached.sourceType;
+          final nullish = NullishContract.forParameter(sourceType ?? arg.t, arg.opt && i > noOptionalUntil);
           if (nullish.emitOptionalSyntax)
             write('?');
           write(': ');
-          emitType(nullish.emittedType);
+          if (cached != null && cached.tsType != null)
+            write(cached.tsType);
+          else if (sourceType != null)
+            TypeEmitter.emitCapturedSourceType(this, nullish.emittedType);
+          else
+            emitType(nullish.emittedType);
         }
       default:
     }
