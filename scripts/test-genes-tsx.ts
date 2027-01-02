@@ -1267,7 +1267,10 @@ for (const [moduleName, expected] of [
     packageFieldInChild: "<section><b>2</b></section>",
     local: "<u>3</u>",
     imported: "<i>6</i>",
-    componentType: '<meter data-source="class" value="4"></meter>'
+    componentType: '<meter data-source="class" value="4"></meter>',
+    localDynamicTag: '<h2 class="heading">Title</h2>',
+    aliasedOverEnum: "<b>7</b>",
+    narrowImportOverEnum: "<b>button:8</b>"
   };
   const moduleTagsTranscript = (output: string): unknown => {
     const line = output.trim().split(/\r?\n/).at(-1) ?? "";

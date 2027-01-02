@@ -211,6 +211,28 @@ the standard `List` class. Before, this tag failed with `GTS-HXX-TAG-002`
 because the class is not a component. HXX does not choose between the two
 names; the import that the message suggests makes step 1 find the function.
 
+A capitalized tag that resolves to a string enum-abstract value, a constant
+`String`, or an imported static `String` field fails at the tag with
+`GTS-HXX-TAG-007` instead of turning into an HTML element:
+
+```text
+[GTS-HXX-TAG-007] Tag `<Link>` resolves to the string value `"link"` from enum
+abstract `ui.ButtonVariant` (module `ui.Button`), not a component. Capitalized
+HXX tags name components. Import the component under another name (for example
+`import pack.Link as LinkComponent;`), or import only the needed types instead
+of `import ui.Button;` (including in `import.hx`).
+```
+
+In Haxe, importing a module that declares `enum abstract ButtonVariant(String)
+{ final Link = "link"; }` (directly or in a folder's `import.hx`) brings the
+value `Link` into scope and shadows an imported component `import ui.Link;`.
+Without this check, `<Link href="/x">Go</Link>` would emit the HTML element
+`<link href="/x">Go</link>` with no error. Fix it by aliasing the component
+import (`import ui.Link as LinkComponent;`) or importing only the needed types
+(`import ui.Button.Button;`) instead of the whole module. Local `String`
+variables and current-module non-inline `String` fields (such as
+`final Tag = "h2"; <Tag>Title</Tag>`) stay supported as dynamic intrinsic tags.
+
 Not covered: dotted tags (`<ui.Badge>` is an intrinsic tag name), modules of a
 parent package or of a wildcard import (`import ui.*;` does not import
 module-level fields in Haxe either), and editor completion of such names.

@@ -1026,7 +1026,7 @@ class JsxPlan {
 
   function tagIntent(expression: TypedExpr): JsxTagIntent {
     return switch unwrap(expression).expr {
-      case TConst(TString(name)):
+      case TConst(TString(name)) if (isStringType(expression.t)):
         IntrinsicTag(name, expression);
       default:
         if (isStringType(expression.t)) DynamicIntrinsicTag(expression) else

@@ -1,6 +1,6 @@
 import {deepStrictEqual, ok, strictEqual} from "node:assert";
 import {execFileSync, spawnSync, type ExecFileSyncOptions} from "node:child_process";
-import {existsSync, readFileSync, rmSync} from "node:fs";
+import {existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import path from "node:path";
 import {runGeneratedTypeScriptMatrix} from "./toolchains.js";
@@ -110,4 +110,140 @@ for (const [name, defines, diagnostic, location] of negatives) {
   }
 }
 
-console.log(`leading-comments:ok (reviewed TS + classic source, typed TS lanes, runtime, ${negatives.length} negatives)`);
+// genes-7zgc: a `LeadingComment.value` call converted to an abstract from
+// `String` inside default HXX inline markup (`<div><p>{...}</p></div>`) must
+// keep its comment directly before the hoisted call in both TSX and classic
+// JavaScript (emitting each comment exactly once and passing strict TypeScript
+// 5/6/7). Nested `LeadingComment.value` calls split across two hoisted temps
+// must preserve outer-to-inner order on the innermost hoisted call, while
+// user-authored `tmp` locals (both separate declarations and `{ final tmp =
+// impureSetup(); sideEffect(); tmp; }` blocks) must NOT relocate onto the
+// user declaration.
+function assertJsxAbstractChildLeadingComment(): void {
+  const reproRoot = path.join(fixtureRoot, "out/jsx-abstract-repro");
+  rmSync(reproRoot, {recursive: true, force: true});
+  const srcDir = path.join(reproRoot, "src/repro");
+  mkdirSync(srcDir, {recursive: true});
+  writeFileSync(path.join(srcDir, "I18n.hx"), [
+    "package repro;",
+    '@:jsRequire("@wordpress/i18n", "__") extern function __(message: String, domain: String): String;',
+    '@:jsRequire("@wordpress/i18n", "sprintf") extern function sprintf(format: String, value: String): String;',
+    ""
+  ].join("\n"), "utf8");
+  writeFileSync(path.join(srcDir, "Child.hx"), [
+    "package repro;",
+    "abstract Child(String) from String to String {}",
+    "abstract WrapperChild(String) from Child to String {}",
+    ""
+  ].join("\n"), "utf8");
+  writeFileSync(path.join(srcDir, "Main.hx"), [
+    "package repro;",
+    "import genes.LeadingComment;",
+    "import genes.react.Element;",
+    "import repro.Child.WrapperChild;",
+    "import repro.I18n.__;",
+    "import repro.I18n.sprintf;",
+    "class Main {",
+    "  static var setupCalls = 0;",
+    "  static function impureSetup(): String { setupCalls++; return \"setup\"; }",
+    "  static function sideEffect(): Void { setupCalls++; }",
+    "  public static function view(name: String): Element {",
+    "    final tmp = __(\"separate local\", \"d\");",
+    "    final blockResult = LeadingComment.value(\"translators: block-result\", {",
+    "      final tmp = impureSetup();",
+    "      sideEffect();",
+    "      tmp;",
+    "    });",
+    "    return <div>",
+    "      <p>{(LeadingComment.value(\"translators: c1\", __(\"a JSX child\", \"d\")) : Child)}</p>",
+    "      <p>{((LeadingComment.value(\"translators: c2\", __(\"double checked\", \"d\")) : String) : Child)}</p>",
+    "      <p>{sprintf(LeadingComment.value(\"translators: c3\", __(\"Hi %1$s\", \"d\")), name)}</p>",
+    "      <p>{(LeadingComment.value(\"translators: c4\", tmp) : Child)}</p>",
+    "      <p>{(LeadingComment.value(\"translators: outer\", (LeadingComment.value(\"@__PURE__\", __(\"nested child\", \"d\")) : Child)) : WrapperChild)}</p>",
+    "      <p>{blockResult}</p>",
+    "    </div>;",
+    "  }",
+    "  static function main() { trace(view(\"x\")); }",
+    "}",
+    ""
+  ].join("\n"), "utf8");
+  writeFileSync(path.join(reproRoot, "ambient.d.ts"), [
+    'declare module "@wordpress/i18n" {',
+    "  export function __(message: string, domain: string): string;",
+    "  export function sprintf(format: string, value: string): string;",
+    "}",
+    ""
+  ].join("\n"), "utf8");
+  writeFileSync(path.join(reproRoot, "tsconfig.json"), JSON.stringify({
+    compilerOptions: {
+      target: "ES2022",
+      module: "NodeNext",
+      moduleResolution: "NodeNext",
+      jsx: "react-jsx",
+      strict: true,
+      noEmit: true,
+      skipLibCheck: true
+    },
+    include: ["ambient.d.ts", "out-ts/src-gen/**/*.ts", "out-ts/src-gen/**/*.tsx"]
+  }, null, 2), "utf8");
+
+  const countOccurrences = (haystack: string, needle: string): number =>
+    haystack.split(needle).length - 1;
+
+  for (const profile of [
+    {
+      name: "ts",
+      args: ["-D", "genes.ts", "-D", "genes.ts.jsx_import_source=react"],
+      out: "out-ts/src-gen/index.tsx",
+      file: "out-ts/src-gen/repro/Main.tsx"
+    },
+    {
+      name: "classic",
+      args: ["-D", "genes.react.inline_markup"],
+      out: "out-classic/index.js",
+      file: "out-classic/repro/Main.js"
+    }
+  ] as const) {
+    run("haxe", [
+      "-lib", "genes-ts",
+      "-cp", path.join(reproRoot, "src"),
+      "-main", "repro.Main",
+      ...profile.args,
+      "-D", "js-es=6",
+      "-js", path.join(reproRoot, profile.out)
+    ]);
+    const emitted = readFileSync(path.join(reproRoot, profile.file), "utf8");
+    for (const marker of [
+      "/* translators: c1 */",
+      "/* translators: c2 */",
+      "/* translators: c3 */",
+      "/* translators: c4 */",
+      "/* translators: outer */",
+      "/* @__PURE__ */",
+      "/* translators: block-result */"
+    ]) {
+      strictEqual(countOccurrences(emitted, marker), 1,
+        `${profile.name}: ${marker} must appear exactly once:\n${emitted}`);
+    }
+    ok(emitted.includes('/* translators: c1 */ __("a JSX child", "d")'),
+      `${profile.name}: c1 comment must stay directly before __("a JSX child", "d"):\n${emitted}`);
+    ok(emitted.includes('/* translators: c2 */ __("double checked", "d")'),
+      `${profile.name}: c2 comment must stay directly before __("double checked", "d"):\n${emitted}`);
+    ok(emitted.includes('sprintf(/* translators: c3 */ __("Hi %1$s", "d"), name)'),
+      `${profile.name}: c3 comment must stay directly before __("Hi %1$s", "d"):\n${emitted}`);
+    ok(!emitted.includes('/* translators: c4 */ __("separate local", "d")'),
+      `${profile.name}: c4 comment on separate user local must not move onto its declaration:\n${emitted}`);
+    ok(emitted.includes('/* translators: c4 */ tmp'),
+      `${profile.name}: c4 comment must stay on separate user local tmp:\n${emitted}`);
+    ok(emitted.includes('/* translators: outer */ /* @__PURE__ */ __("nested child", "d")'),
+      `${profile.name}: nested comments across hoisted temps must stay outer-to-inner on __("nested child", "d"):\n${emitted}`);
+    ok(!emitted.includes('/* translators: block-result */ Main.impureSetup()'),
+      `${profile.name}: block-result comment must not relocate onto user-authored local tmp = impureSetup():\n${emitted}`);
+  }
+
+  runGeneratedTypeScriptMatrix("tests/leading-comments/out/jsx-abstract-repro/tsconfig.json");
+}
+
+assertJsxAbstractChildLeadingComment();
+
+console.log(`leading-comments:ok (reviewed TS + classic source, typed TS lanes, runtime, JSX abstract children, ${negatives.length} negatives)`);

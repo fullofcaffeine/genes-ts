@@ -33,3 +33,9 @@ function local(): Element {
 function componentType(): Element {
   return <Gauge level={4} />;
 }
+
+/** A local `String` variable stays supported as a dynamic intrinsic tag. */
+function localDynamicTag(): Element {
+  final Tag = "h2";
+  return <Tag className="heading">Title</Tag>;
+}

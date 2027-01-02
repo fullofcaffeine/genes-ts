@@ -249,6 +249,8 @@ async function assertCompilerServerReuse(): Promise<void> {
 
 const displayFixture =
   "tests/async-await-evidence/src/asyncawaitevidence/DisplayPositions.hx";
+const displayLibFixture =
+  "tests/async-await-evidence/src/asyncawaitevidence/DisplayLib.hx";
 
 /** Types `DisplayPositions` without writing output. */
 const displayArguments: ReadonlyArray<string> = [
@@ -281,14 +283,30 @@ function assertHoverNamesLocal(label: string, answer: unknown, name: string): vo
   strictEqual(answer.item.args.name, name, `${label}: named another local`);
 }
 
-/** Requires one definition that starts on the zero-based `line`. */
-function assertDefinitionLine(label: string, answer: unknown, line: number): void {
+/** Requires a hover answer that names the class field `name`. */
+function assertHoverNamesClassField(label: string, answer: unknown, name: string): void {
+  ok(isRecord(answer) && isRecord(answer.item) && isRecord(answer.item.args)
+    && isRecord(answer.item.args.field),
+  `${label}: expected a class-field hover item, got ${JSON.stringify(answer)}`);
+  strictEqual(answer.item.kind, "ClassField", `${label}: expected a class field`);
+  strictEqual(answer.item.args.field.name, name, `${label}: named another class field`);
+}
+
+/** Requires one definition that points at `fileSuffix` on the zero-based `line`. */
+function assertDefinitionLocation(
+  label: string,
+  answer: unknown,
+  fileSuffix: string,
+  line: number
+): void {
   ok(Array.isArray(answer) && answer.length === 1,
     `${label}: expected one location, got ${JSON.stringify(answer)}`);
   const location: unknown = answer[0];
-  ok(isRecord(location) && isRecord(location.range)
-    && isRecord(location.range.start),
-    `${label}: expected a range, got ${JSON.stringify(location)}`);
+  ok(isRecord(location) && typeof location.file === "string"
+    && isRecord(location.range) && isRecord(location.range.start),
+  `${label}: expected a location with file and range, got ${JSON.stringify(location)}`);
+  ok(location.file.replaceAll("\\", "/").endsWith(fileSuffix),
+    `${label}: expected file ending with ${fileSuffix}, got ${location.file}`);
   strictEqual(location.range.start.line, line,
     `${label}: points at another line`);
 }
@@ -318,9 +336,12 @@ function assertDefinitionLine(label: string, answer: unknown, line: number): voi
  */
 async function assertWarmDisplayAnswers(): Promise<void> {
   const source = readFileSync(path.join(repoRoot, displayFixture), "utf8");
+  const libSource = readFileSync(path.join(repoRoot, displayLibFixture), "utf8");
   const locals = [
     { field: "withNestedFunction", name: "nestedFound" },
     { field: "asyncMethod", name: "asyncFound" },
+    { field: "asyncMethod", name: "doubled" },
+    { field: "asyncFunctionValue", name: "anonAsyncFound" },
     { field: "functionValue", name: "valueFound" },
     { field: "functionProperty", name: "propertyFound" }
   ];
@@ -362,7 +383,108 @@ async function assertWarmDisplayAnswers(): Promise<void> {
           if (method === "display/hover")
             assertHoverNamesLocal(`${kind} ${label}`, answer, local.name);
           else
-            assertDefinitionLine(`${kind} ${label}`, answer, declarationLine);
+            assertDefinitionLocation(`${kind} ${label}`, answer, "DisplayPositions.hx", declarationLine);
+        }
+      }
+    }
+    // genes-562s.21: `return find(id);` inside an `@:async` method must resolve
+    // both `find` (imported static method) and `id` (argument local) for hover
+    // and go-to-definition, cold and warm.
+    const returnCallIndex = source.lastIndexOf("return find(id);");
+    ok(returnCallIndex >= 0, `${displayFixture}: lost return find(id);`);
+    const findUse = returnCallIndex + "return ".length;
+    const idUse = returnCallIndex + "return find(".length;
+    const findDecl = libSource.indexOf("public static function find(");
+    ok(findDecl >= 0, `${displayLibFixture}: lost DisplayLib.find declaration`);
+    const findDeclLine = libSource.slice(0, findDecl).split("\n").length - 1;
+    const idDecl = source.indexOf("function asyncReturnCall(id: String)");
+    ok(idDecl >= 0, `${displayFixture}: lost asyncReturnCall declaration`);
+    const idDeclLine = source.slice(0, idDecl).split("\n").length - 1;
+    for (const target of [
+      { kind: "field" as const, name: "find", offset: findUse, file: "DisplayLib.hx", line: findDeclLine },
+      { kind: "local" as const, name: "id", offset: idUse, file: "DisplayPositions.hx", line: idDeclLine }
+    ]) {
+      for (const method of ["display/hover", "display/definition"]) {
+        const label = `${method} on ${target.name} in return find(id) of asyncReturnCall`;
+        const request = JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method,
+          params: { file: displayFixture, offset: target.offset, wasAutoTriggered: false }
+        });
+        const cold = spawnSync(compiler.binary,
+          [...displayArguments, "--display", request],
+          { cwd: repoRoot, encoding: "utf8" });
+        const warm = await server.compile(
+          [...displayArguments, "--display", request],
+          `Warm ${label}`,
+          120_000
+        );
+        for (const [kind, output] of [
+          ["cold", `${cold.stdout}${cold.stderr}`],
+          ["warm", `${warm.stdout}${warm.stderr}`]
+        ]) {
+          const answer = displayAnswer(`${kind} ${label}`, output);
+          if (method === "display/hover") {
+            if (target.kind === "field")
+              assertHoverNamesClassField(`${kind} ${label}`, answer, target.name);
+            else
+              assertHoverNamesLocal(`${kind} ${label}`, answer, target.name);
+          } else {
+            assertDefinitionLocation(`${kind} ${label}`, answer, target.file, target.line);
+          }
+        }
+      }
+    }
+    // genes-562s.21: synthetic wrapper nodes (`NativeAsyncMarker.*`,
+    // `js.Syntax.code('undefined')`, `null`, expected-type check) must use
+    // empty sentinel positions so `display/definition` and
+    // `display/typeDefinition` at `|return`, `re|turn`, bare `|return;`, and
+    // `@:async |function` return `[]` without crashing with
+    // `Unknown identifier : genes`/`js` or jumping into `NativeAsyncMarker.hx`.
+    const bareReturnIndex = source.lastIndexOf("return;");
+    ok(bareReturnIndex >= 0, `${displayFixture}: lost bare return;`);
+    const asyncFnExprIndex = source.lastIndexOf("@:async function(value: Int)");
+    ok(asyncFnExprIndex >= 0, `${displayFixture}: lost @:async function`);
+    const asyncFnKeywordOffset = asyncFnExprIndex + "@:async ".length;
+    for (const boundary of [
+      { label: "|return in return find(id)", offset: returnCallIndex },
+      { label: "re|turn in return find(id)", offset: returnCallIndex + 2 },
+      { label: "|return; in asyncVoidReturn", offset: bareReturnIndex },
+      { label: "re|turn; in asyncVoidReturn", offset: bareReturnIndex + 2 },
+      { label: "@:async |function in asyncFunctionValue", offset: asyncFnKeywordOffset }
+    ]) {
+      for (const method of ["display/definition", "display/typeDefinition"]) {
+        const label = `${method} at ${boundary.label}`;
+        const request = JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method,
+          params: { file: displayFixture, offset: boundary.offset, wasAutoTriggered: false }
+        });
+        const cold = spawnSync(compiler.binary,
+          [...displayArguments, "--display", request],
+          { cwd: repoRoot, encoding: "utf8" });
+        const warm = await server.compile(
+          [...displayArguments, "--display", request],
+          `Warm ${label}`,
+          120_000
+        );
+        for (const [kind, output] of [
+          ["cold", `${cold.stdout}${cold.stderr}`],
+          ["warm", `${warm.stdout}${warm.stderr}`]
+        ]) {
+          strictEqual(output.includes("Unknown identifier"), false,
+            `${kind} ${label}: crashed with Unknown identifier:\n${output}`);
+          strictEqual(output.includes("NativeAsyncMarker"), false,
+            `${kind} ${label}: leaked internal NativeAsyncMarker:\n${output}`);
+          const answer = displayAnswer(`${kind} ${label}`, output);
+          if (method === "display/definition")
+            deepStrictEqual(answer, [],
+              `${kind} ${label}: expected empty locations, got ${JSON.stringify(answer)}`);
+          else
+            ok(Array.isArray(answer),
+              `${kind} ${label}: expected location array, got ${JSON.stringify(answer)}`);
         }
       }
     }

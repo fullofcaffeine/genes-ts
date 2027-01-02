@@ -352,6 +352,7 @@ class CleanRuleProbe {
     final localMeta = ~/(\b(v|variable|local|tvar)|\.v)\.meta\b/;
     final allowedMeta = [
       'DependencyPlanBuilder.hx' => 2,
+      'TsBoundaryPlan.hx' => 2,
       'TsModuleEmitter.hx' => 4,
       'TsNarrowingPlan.hx' => 10,
       'DefinitionEmitter.hx' => 1
