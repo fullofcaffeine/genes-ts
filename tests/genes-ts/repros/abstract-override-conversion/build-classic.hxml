@@ -1,0 +1,5 @@
+-lib genes-ts
+-cp tests/genes-ts/repros/abstract-override-conversion/src
+-main Main
+-dce full
+-js tests/genes-ts/repros/abstract-override-conversion/out/classic/index.js
